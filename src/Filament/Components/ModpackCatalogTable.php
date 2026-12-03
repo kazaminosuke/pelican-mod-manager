@@ -172,18 +172,6 @@ final class ModpackCatalogTable extends Component implements HasActions, HasSche
         $this->resetTable();
     }
 
-    public function setProvider(string $provider): void
-    {
-        $available = $this->providerTabs();
-        if (!array_key_exists($provider, $available) || $this->provider === $provider) {
-            return;
-        }
-
-        $this->provider = $provider;
-        $this->tableFilters = [];
-        $this->resetTable();
-    }
-
     public function toggleCatalogView(): void
     {
         $this->changeCatalogView(
