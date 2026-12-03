@@ -74,7 +74,8 @@ final class ModpackProvisioning
                 || !in_array($row->state, [self::WAITING, self::RUNNING], true) || now()->gte($row->deadline)) {
                 throw new ModpackException('The managed loader installation is no longer available.');
             }
-            $this->row($fresh)->update(['state' => self::RUNNING]);
+            // The window before this request also covers node creation and image pulls.
+            $this->row($fresh)->update(['state' => self::RUNNING, 'deadline' => now()->addMinutes(self::PROVISIONING_TIMEOUT_MINUTES)]);
 
             return json_decode($row->installer, true, 16, JSON_THROW_ON_ERROR);
         });

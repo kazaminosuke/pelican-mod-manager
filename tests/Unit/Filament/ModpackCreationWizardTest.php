@@ -489,7 +489,9 @@ final class ModpackCreationWizardTest extends TestCase
             $details = app(ServerDetailsController::class);
             self::assertFalse($details($request, $server)->getData()->settings->skip_egg_scripts);
             self::assertTrue($server->fresh()->skip_scripts);
+            DB::table('mod_manager_provisioning')->where('server_id', 42)->update(['deadline' => now()->addMinute()]);
             self::assertStringContainsString('maven.fabricmc.net', $controller->index($request, $server)->getData()->script);
+            self::assertTrue(now()->addMinutes(19)->lt(DB::table('mod_manager_provisioning')->where('server_id', 42)->value('deadline')));
             $callback = InstallationDataRequest::create('/install', 'POST', ['successful' => $scenario !== 'managed_loader_failed']);
             $callback->attributes->set('node', $node);
             self::assertSame(204, $controller->store($callback, $server)->getStatusCode());
