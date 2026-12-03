@@ -37,20 +37,4 @@ final class ModpackDescriptor
         public readonly ?string $dateModified = null,
         public readonly ?string $author = null,
     ) {}
-
-    public function optionKey(): string
-    {
-        return $this->provider.':'.$this->id;
-    }
-
-    public function optionLabel(): string
-    {
-        $provider = match ($this->provider) {
-            'ftb' => 'FTB',
-            'atlauncher' => 'ATLauncher',
-            default => ucfirst($this->provider),
-        };
-
-        return $this->title.' ('.$provider.')';
-    }
 }
