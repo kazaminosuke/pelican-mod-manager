@@ -5,6 +5,7 @@ namespace Kazaminosuke\ModManager\Tests\Unit\Filament;
 use DOMDocument;
 use DOMXPath;
 use Filament\Facades\Filament;
+use Filament\Forms\Components\Select;
 use Filament\Support\Facades\FilamentView;
 use Filament\Tables\View\TablesRenderHook;
 use Illuminate\Foundation\Testing\TestCase;
@@ -316,7 +317,10 @@ final class ModpackCatalogTableTest extends TestCase
         self::assertStringContainsString('1.21.1', $planHtml);
         self::assertStringContainsString('NeoForge', $planHtml);
         self::assertStringContainsString('Java 21', $planHtml);
-        self::assertStringContainsString('NeoForge Server', $planHtml);
+        // Filament 5.12+ loads closure options through getOptionsForJs() instead of rendering them inline.
+        $eggSelect = $create->instance()->getSchemaComponent('mountedActionSchema0.egg_id');
+        self::assertInstanceOf(Select::class, $eggSelect);
+        self::assertStringContainsString('NeoForge Server', implode("\n", $eggSelect->getOptions()));
         self::assertStringContainsString('Server compatibility could not be verified for this release.', $planHtml);
         self::assertStringContainsString('I want to try installing this release.', $planHtml);
 
