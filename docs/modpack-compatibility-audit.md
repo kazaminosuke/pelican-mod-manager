@@ -68,7 +68,7 @@ Modpack 専用サーバーには `skip_scripts=true` を保存します。認証
 
 | ローダー | インストーラー | 主な確認対象 |
 | --- | --- | --- |
-| Fabric | 公式 Fabric Installer 1.1.2、SHA-256 固定 | 起動 JAR、Loader、Intermediary、Minecraft 本体 |
+| Fabric | 公式 Fabric Installer 1.1.2、SHA-256 固定 | 起動 JAR、Loader、Minecraft 本体。難読化された 1.x 系は Intermediary も確認（26.1 以降は Fabric Meta が含めないため対象外） |
 | Forge | 固定ビルドの Forge Maven 配布物 | 旧版は起動 JAR、1.17 以降は `unix_args.txt` と参照 JAR |
 | NeoForge | 固定ビルドの NeoForge Maven 配布物 | `unix_args.txt` と参照 JAR。1.20.1 は `net/neoforged/forge` 系 |
 | Quilt | 公式 Quilt Installer 0.15.1、SHA-256 固定 | 起動 JAR と固定ビルド。公式 Egg にロード用の版変数がなくても導入可能 |
