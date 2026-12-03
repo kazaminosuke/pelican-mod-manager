@@ -76,13 +76,18 @@ final class ModpackRuntime
 
             return;
         }
+        // Fabric Meta adds Intermediary only for obfuscated releases; Minecraft 26.1+ ships unobfuscated.
+        $intermediary = version_compare($minecraft, '26', '<')
+            ? "libraries/net/fabricmc/intermediary/$minecraft/intermediary-$minecraft.jar" : null;
         if (!preg_match('~libraries/net/fabricmc/fabric-loader/([A-Za-z0-9.+_-]+)/fabric-loader-\1\.jar~', $manifest, $match)
             || ($build !== null && $match[1] !== $build)
-            || !str_contains($manifest, "libraries/net/fabricmc/intermediary/$minecraft/intermediary-$minecraft.jar")) {
+            || ($intermediary !== null && !str_contains($manifest, $intermediary))) {
             throw new ModpackException('The installed Fabric launcher does not reference this Minecraft and loader build.');
         }
         $this->requireJar($repo, $server, $match[0]);
-        $this->requireJar($repo, $server, "libraries/net/fabricmc/intermediary/$minecraft/intermediary-$minecraft.jar");
+        if ($intermediary !== null) {
+            $this->requireJar($repo, $server, $intermediary);
+        }
         $this->requireJar($repo, $server, 'minecraft-server.jar');
     }
 

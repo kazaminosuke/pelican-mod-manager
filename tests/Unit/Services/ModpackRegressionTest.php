@@ -248,6 +248,29 @@ final class ModpackRegressionTest extends TestCase
         $runtime->assertInstalled($server, $repo, $loader, $minecraft, $build, []);
     }
 
+    public function test_fabric_launcher_requires_intermediary_only_for_obfuscated_minecraft(): void
+    {
+        $wings = new DeploymentWings();
+        $loader = 'libraries/net/fabricmc/fabric-loader/0.18.4/fabric-loader-0.18.4.jar';
+        $launcher = $this->zip([
+            'META-INF/MANIFEST.MF' => "Main-Class: net.fabricmc.loader.impl.launch.server.FabricServerLauncher\r\n"
+                ."Class-Path: $loader\r\n",
+        ]);
+        try {
+            $wings->files = ['server.jar' => (string) file_get_contents($launcher), $loader => "PK\x03\x04", 'minecraft-server.jar' => "PK\x03\x04"];
+        } finally {
+            unlink($launcher);
+        }
+
+        $server = (new Server())->forceFill(['startup' => 'java -jar {{SERVER_JARFILE}}']);
+        $repo = $this->createStub(DaemonFileRepository::class);
+        $runtime = new ModpackRuntime($wings);
+        $runtime->assertInstalled($server, $repo, 'fabric', '26.1', '0.18.4', []);
+        $this->expectException(ModpackException::class);
+        $this->expectExceptionMessage('does not reference this Minecraft');
+        $runtime->assertInstalled($server, $repo, 'fabric', '1.21.11', '0.18.4', []);
+    }
+
     public function test_quilt_launcher_mappings_must_match_minecraft(): void
     {
         $wings = new DeploymentWings();
