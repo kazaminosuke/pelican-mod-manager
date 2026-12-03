@@ -20,6 +20,7 @@ use Kazaminosuke\ModManager\Services\ModpackCatalog;
 use Kazaminosuke\ModManager\Support\CatalogFields;
 use Kazaminosuke\ModManager\Support\CatalogTileColumns;
 use Kazaminosuke\ModManager\Support\PluginBackgroundRunner;
+use Livewire\Features\SupportLockedProperties\CannotUpdateLockedPropertyException;
 use Livewire\Livewire;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -383,6 +384,16 @@ final class ModpackCatalogTableTest extends TestCase
         self::assertStringContainsString('selectModpackRelease', $serverJoinedJs);
         self::assertStringContainsString('9620701', $serverJoinedJs);
         self::assertStringContainsString('true', $serverJoinedJs);
+
+        // The server scope and parent state paths come from the embedding page only.
+        foreach (['mode' => ModpackCatalogTable::MODE_CREATE, 'serverId' => 11, 'targetStatePath' => 'data.egg_id'] as $property => $value) {
+            try {
+                $server->set($property, $value);
+                self::fail("[$property] accepted a browser update.");
+            } catch (CannotUpdateLockedPropertyException) {
+            }
+        }
+        self::assertSame(10, $server->get('serverId'));
     }
 
     public function test_explicit_all_version_filter_omits_minecraft_version_constraint(): void

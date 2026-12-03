@@ -45,6 +45,7 @@ use Kazaminosuke\ModManager\Support\Compatibility\CompatibilityResult;
 use Kazaminosuke\ModManager\Support\Compatibility\ProvisioningMode;
 use Kazaminosuke\ModManager\Support\JavaRuntimeImage;
 use Kazaminosuke\ModManager\Support\ProjectIconUrl;
+use Livewire\Attributes\Locked;
 use Livewire\Attributes\Reactive;
 use Livewire\Component;
 use Throwable;
@@ -70,20 +71,27 @@ final class ModpackCatalogTable extends Component implements HasActions, HasSche
 
     public const MODE_SERVER = 'server';
 
+    #[Locked]
     public string $mode = self::MODE_CREATE;
 
     public string $provider = ModpackProvider::Modrinth->value;
 
+    #[Locked]
     public ?int $serverId = null;
 
+    #[Locked]
     public string $targetStatePath = '';
 
+    #[Locked]
     public ?string $titleStatePath = null;
 
+    #[Locked]
     public ?string $versionStatePath = null;
 
+    #[Locked]
     public ?string $eggStatePath = null;
 
+    #[Locked]
     public ?string $confirmStatePath = null;
 
     public string $catalogView = CatalogTileColumns::VIEW_LIST;
