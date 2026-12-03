@@ -32,7 +32,6 @@ use Kazaminosuke\ModManager\Services\ModpackCatalog;
 use Kazaminosuke\ModManager\Services\ModpackInstallCoordinator;
 use Kazaminosuke\ModManager\Services\ModpackProvisioning;
 use Kazaminosuke\ModManager\Services\ModpackProvisioningPlanner;
-use Kazaminosuke\ModManager\Services\ServerEggMigration;
 use Kazaminosuke\ModManager\Services\VersionLookupCoordinator;
 use Kazaminosuke\ModManager\Sources\AtlauncherModpackSource;
 use Kazaminosuke\ModManager\Sources\CurseForgeSource;
@@ -120,7 +119,6 @@ class ModManagerServiceProvider extends ServiceProvider
             ModpackCatalog::class,
             ModpackProvisioningPlanner::class,
             InstalledEggCatalog::class,
-            ServerEggMigration::class,
             ModpackInstallCoordinator::class,
             ModManagerDiagnostics::class,
         ] as $service) {
