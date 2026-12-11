@@ -3,12 +3,12 @@
 namespace Kazaminosuke\ModManager\Services;
 
 use App\Enums\ContainerStatus;
+use App\Enums\ServerState;
 use App\Models\Server;
 use App\Models\ServerVariable;
 use App\Repositories\Daemon\DaemonServerRepository;
 use App\Services\Eggs\EggChangerService;
 use App\Services\Servers\ReinstallServerService;
-use BackedEnum;
 use Kazaminosuke\ModManager\Exceptions\ModpackException;
 use Throwable;
 
@@ -70,45 +70,65 @@ final class ServerEggMigration
 
     private function assertTransferable(Server $server): void
     {
-        $status = $this->statusValue($server);
-        if (in_array($status, ['installing', 'suspended', 'restoring_backup'], true)) {
-            throw new ModpackException('This server cannot change eggs while its status is '.$status.'.');
+        $status = $server->status;
+        if ($status === ServerState::Installing || $status === ServerState::Suspended || $status === ServerState::RestoringBackup) {
+            throw new ModpackException('This server cannot change eggs while its status is '.$status->value.'.');
         }
     }
 
     private function stopIfRunning(Server $server): void
     {
         $repository = app(DaemonServerRepository::class)->setServer($server);
-        $state = (string) ($repository->getDetails()['state'] ?? '');
-        if (!in_array($state, [
-            ContainerStatus::Running->value,
-            ContainerStatus::Starting->value,
-            ContainerStatus::Restarting->value,
-            ContainerStatus::Paused->value,
-        ], true)) {
+        $state = $this->confirmedContainerState($repository);
+        if ($this->isStopped($state)) {
             return;
         }
 
-        app(DaemonServerRepository::class)->setServer($server)->power('stop');
+        if ($state !== ContainerStatus::Stopping) {
+            if (!in_array($state, [
+                ContainerStatus::Running,
+                ContainerStatus::Starting,
+                ContainerStatus::Restarting,
+                ContainerStatus::Paused,
+            ], true)) {
+                throw new ModpackException('The server is not ready to change eggs while its container state is '.$state->value.'.');
+            }
+
+            $repository->power('stop');
+        }
+
         $deadline = time() + 45;
         do {
             sleep(1);
-            $state = (string) (app(DaemonServerRepository::class)->setServer($server)->getDetails()['state'] ?? '');
-        } while (time() < $deadline && !in_array($state, [
-            ContainerStatus::Offline->value,
-            ContainerStatus::Exited->value,
-            ContainerStatus::Dead->value,
-            ContainerStatus::Missing->value,
-        ], true));
+            $state = $this->confirmedContainerState($repository);
+        } while (time() < $deadline && !$this->isStopped($state));
 
-        if (!in_array($state, [
-            ContainerStatus::Offline->value,
-            ContainerStatus::Exited->value,
-            ContainerStatus::Dead->value,
-            ContainerStatus::Missing->value,
-        ], true)) {
+        if (!$this->isStopped($state)) {
             throw new ModpackException('The server did not stop, so its egg was not changed.');
         }
+    }
+
+    private function confirmedContainerState(DaemonServerRepository $repository): ContainerStatus
+    {
+        // Panel's getDetails() uses Missing both when Wings cannot be reached
+        // and when the target server does not exist. Neither means stopped.
+        $value = $repository->getDetails()['state'] ?? null;
+        $state = is_string($value) ? ContainerStatus::tryFrom($value) : null;
+        if ($state === null || $state === ContainerStatus::Missing) {
+            throw new ModpackException('Wings could not confirm the server state, so its egg was not changed.');
+        }
+
+        return $state;
+    }
+
+    private function isStopped(ContainerStatus $state): bool
+    {
+        return in_array($state, [
+            ContainerStatus::Created,
+            ContainerStatus::Offline,
+            ContainerStatus::Exited,
+            ContainerStatus::Dead,
+        ], true);
     }
 
     /**
@@ -170,12 +190,5 @@ final class ServerEggMigration
         } catch (Throwable $exception) {
             report($exception);
         }
-    }
-
-    private function statusValue(Server $server): string
-    {
-        $status = $server->status;
-
-        return $status instanceof BackedEnum ? (string) $status->value : (string) ($status ?? '');
     }
 }

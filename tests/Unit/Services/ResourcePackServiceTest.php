@@ -99,4 +99,71 @@ final class ResourcePackServiceTest extends TestCase
 
         (new ResourcePackService())->getInstalled($server, $repository);
     }
+
+    public function test_failed_metadata_write_restores_the_original_server_properties(): void
+    {
+        $server = new Server();
+        $repository = Mockery::mock(DaemonFileRepository::class);
+        $ok = new Response(new PsrResponse(204));
+        $old = "level-name=custom-world\nmotd=Keep this\nresource-pack=https://example.test/old.zip\n";
+
+        $repository->shouldReceive('setServer')->once()->with($server)->andReturnSelf();
+        $repository->shouldReceive('getContent')->once()->with('server.properties')->andReturn($old);
+        $repository->shouldReceive('putContent')->once()->ordered()->with('server.properties', Mockery::on(
+            fn (string $content): bool => str_contains($content, 'https://example.test/new.zip')
+                && str_contains($content, 'level-name=custom-world')
+        ))->andReturn($ok);
+        $repository->shouldReceive('putContent')->once()->ordered()->with(ResourcePackService::METADATA_FILENAME, Mockery::type('string'))
+            ->andReturn(new Response(new PsrResponse(500)));
+        $repository->shouldReceive('putContent')->once()->ordered()->with('server.properties', $old)->andReturn($ok);
+
+        $this->expectException(\Exception::class);
+        $this->expectExceptionMessage(ResourcePackService::METADATA_FILENAME);
+
+        (new ResourcePackService())->installOrUpdate(
+            $server, $repository,
+            ['source' => 'modrinth', 'project_id' => 'pack-id', 'slug' => 'pack-slug', 'title' => 'Pack'],
+            ['id' => 'version-id', 'version_number' => '2.0'],
+            ['filename' => 'new.zip', 'url' => 'https://example.test/new.zip', 'hashes' => ['sha1' => str_repeat('a', 40)]],
+        );
+    }
+
+    public function test_failed_metadata_delete_restores_the_original_server_properties(): void
+    {
+        $server = new Server();
+        $repository = Mockery::mock(DaemonFileRepository::class);
+        $ok = new Response(new PsrResponse(204));
+        $old = "motd=Keep this\nresource-pack=https://example.test/old.zip\nresource-pack-sha1=".str_repeat('a', 40)."\n";
+
+        $repository->shouldReceive('setServer')->once()->with($server)->andReturnSelf();
+        $repository->shouldReceive('getContent')->once()->with('server.properties')->andReturn($old);
+        $repository->shouldReceive('putContent')->once()->ordered()->with('server.properties', Mockery::on(
+            fn (string $content): bool => str_contains($content, 'motd=Keep this')
+                && !str_contains($content, 'https://example.test/old.zip')
+        ))->andReturn($ok);
+        $repository->shouldReceive('deleteFiles')->once()->ordered()->with('/', [ResourcePackService::METADATA_FILENAME])
+            ->andReturn(new Response(new PsrResponse(500)));
+        $repository->shouldReceive('putContent')->once()->ordered()->with('server.properties', $old)->andReturn($ok);
+
+        $this->expectException(\Exception::class);
+        $this->expectExceptionMessage(ResourcePackService::METADATA_FILENAME);
+
+        (new ResourcePackService())->uninstall($server, $repository);
+    }
+
+    public function test_invalid_resource_pack_hash_is_rejected_before_any_wings_request(): void
+    {
+        $server = new Server();
+        $repository = Mockery::mock(DaemonFileRepository::class);
+        $repository->shouldNotReceive('setServer');
+
+        $this->expectExceptionMessage('Resource pack provider did not return a valid SHA-1 hash.');
+
+        (new ResourcePackService())->installOrUpdate(
+            $server, $repository,
+            ['source' => 'modrinth', 'project_id' => 'pack-id', 'slug' => 'pack-slug', 'title' => 'Pack'],
+            ['id' => 'version-id', 'version_number' => '2.0'],
+            ['filename' => 'new.zip', 'url' => 'https://example.test/new.zip', 'hashes' => ['sha1' => 'invalid']],
+        );
+    }
 }

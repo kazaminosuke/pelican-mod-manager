@@ -37,6 +37,7 @@ final class InstallModpack
         public readonly string $leaseToken,
         public readonly string $versionId = '',
         public readonly int $deferUntil = 0,
+        public readonly bool $requiresPreparation = false,
     ) {}
 
     public function uniqueId(): string
@@ -57,6 +58,26 @@ final class InstallModpack
         }
 
         if (!$leases->refresh($this->serverId, $type, $this->leaseToken)) {
+            return null;
+        }
+
+        // The queue entry is persisted before changing the server's egg.
+        // A worker that claims it early must wait for that exact preparation
+        // to succeed, and an unconfirmed job must not touch server files.
+        if ($this->requiresPreparation && !$operations->modpackPreparationIsReady($this->leaseToken)) {
+            if (time() < $this->deferUntil) {
+                return 30;
+            }
+
+            $operations->fail(
+                $this->serverId,
+                $type,
+                InstalledOperationManager::OPERATION_MODPACK,
+                'modpack_preparation_unconfirmed',
+                ['message' => 'The server preparation was not confirmed, so the modpack files were not written.'],
+                $this->leaseToken,
+            );
+
             return null;
         }
 

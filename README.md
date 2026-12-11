@@ -31,8 +31,8 @@ server's `resourcepacks/` directory: the provider's direct URL and SHA-1 are wri
 
 ## Requirements
 
-- Pelican Panel (`main`, Filament 5.6+)
-- PHP 8.3 - 8.5
+- Pelican Panel v1.0.0 (Laravel 13, Filament 5.12)
+- PHP 8.4 or 8.5
 - A request-isolated HTTP runtime such as PHP-FPM. Laravel Octane and other
   long-lived HTTP workers are not currently supported.
 - **Pelican scheduler.** Installed-file scans, bulk updates, and cache warming
