@@ -3,12 +3,12 @@
 namespace Kazaminosuke\ModManager\Services;
 
 use App\Enums\ContainerStatus;
+use App\Enums\ServerState;
 use App\Models\Server;
 use App\Models\ServerVariable;
 use App\Repositories\Daemon\DaemonServerRepository;
 use App\Services\Eggs\EggChangerService;
 use App\Services\Servers\ReinstallServerService;
-use BackedEnum;
 use Kazaminosuke\ModManager\Exceptions\ModpackException;
 use Throwable;
 
@@ -70,9 +70,9 @@ final class ServerEggMigration
 
     private function assertTransferable(Server $server): void
     {
-        $status = $this->statusValue($server);
-        if (in_array($status, ['installing', 'suspended', 'restoring_backup'], true)) {
-            throw new ModpackException('This server cannot change eggs while its status is '.$status.'.');
+        $status = $server->status;
+        if ($status === ServerState::Installing || $status === ServerState::Suspended || $status === ServerState::RestoringBackup) {
+            throw new ModpackException('This server cannot change eggs while its status is '.$status->value.'.');
         }
     }
 
@@ -170,12 +170,5 @@ final class ServerEggMigration
         } catch (Throwable $exception) {
             report($exception);
         }
-    }
-
-    private function statusValue(Server $server): string
-    {
-        $status = $server->status;
-
-        return $status instanceof BackedEnum ? (string) $status->value : (string) ($status ?? '');
     }
 }

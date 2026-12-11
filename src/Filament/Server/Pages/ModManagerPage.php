@@ -44,7 +44,6 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\HtmlString;
 use Illuminate\Support\Str;
@@ -2348,11 +2347,8 @@ class ModManagerPage extends Page implements HasTable
         $safeFilename = $this->getUninstallFilename($record);
         $folder = ModManager::getProjectFolder($server, $fileRepository, $type);
 
-        Http::daemon($server->node)
-            ->post("/api/servers/{$server->uuid}/files/delete", [
-                'root' => '/',
-                'files' => [$folder.'/'.$safeFilename],
-            ])
+        $fileRepository->setServer($server)
+            ->deleteFiles('/', [$folder.'/'.$safeFilename])
             ->throw();
 
         // Reflect only the removed file; this runs under the operation lease.

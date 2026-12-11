@@ -58,9 +58,6 @@ jobs:
           cd pelican
           composer install --no-interaction --no-suggest --no-progress --no-scripts
 
-      - name: Setup .env file
-        run: cp pelican/.env.example pelican/.env
-
       - name: Move plugin files
         run: |
           mkdir -p pelican/plugins/pelican-mod-manager
@@ -73,7 +70,7 @@ jobs:
       - name: Run PHPStan Analysis
         run: |
           cd pelican
-          vendor/bin/phpstan analyse --memory-limit=-1 --error-format=github
+          vendor/bin/phpstan analyse --configuration=plugins/pelican-mod-manager/phpstan.neon.dist --memory-limit=-1 --error-format=github
 
   tests:
     name: Unit tests
