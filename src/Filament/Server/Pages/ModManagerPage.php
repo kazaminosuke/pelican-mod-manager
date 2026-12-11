@@ -595,10 +595,6 @@ class ModManagerPage extends Page implements HasTable
     public function mount(): void
     {
         $this->refreshInstalledScanDataReady();
-        // HasTabs resolves and then caches getTabs() while choosing the default
-        // tab. Read the persisted scan result first, otherwise that first
-        // cached definition permanently misses the Installed count badge for
-        // the whole component request (including after a browser reload).
         $this->loadDefaultActiveTab();
         $this->restoreCatalogStateFromUrl();
         $this->normalizeCatalogMultiSelectState();
@@ -967,24 +963,11 @@ class ModManagerPage extends Page implements HasTable
         }
     }
 
-    /**
-     * Keep the tab definition coherent with the durable scan cache. Filament's
-     * HasTabs trait memoizes getTabs() in $cachedTabs, so merely changing the
-     * public count property cannot update an already-rendered Installed badge.
-     */
     protected function setInstalledScanResult(?InstalledScanResult $scanResult): void
     {
         $this->loadedInstalledScanResult = $scanResult;
-        $installedFilesCount = $scanResult?->diskFileCount;
-        $changed = $this->installedFilesCount !== $installedFilesCount
-            || $this->installedScanDataReady !== ($scanResult !== null);
-
         $this->installedScanDataReady = $scanResult !== null;
-        $this->installedFilesCount = $installedFilesCount;
-
-        if ($changed) {
-            unset($this->cachedTabs);
-        }
+        $this->installedFilesCount = $scanResult?->diskFileCount;
     }
 
     /** @return array<string, string> */
@@ -1541,20 +1524,20 @@ class ModManagerPage extends Page implements HasTable
         $tabs = [];
 
         if (count($sources) <= 1) {
-            $tabs['all'] = Tab::make($sources[0]?->getLabel() ?? trans('pelican-mod-manager::strings.page.view_all'));
+            $tabs['all'] = Tab::make(($sources[0] ?? null)?->getLabel() ?? trans('pelican-mod-manager::strings.page.view_all'));
         } else {
             foreach ($sources as $source) {
                 $tabs[$source->getKey()->value] = Tab::make($source->getLabel());
             }
         }
 
-        $installedTab = Tab::make(trans('pelican-mod-manager::strings.page.view_installed'));
-        if ($this->installedFilesCount !== null && $this->installedFilesCount >= 0) {
-            $installedTab = $installedTab->badge($this->installedFilesCount);
-        }
-
         if ($this->canScanInstalledProjects()) {
-            $tabs['installed'] = $installedTab;
+            // Filament caches the tab definition. Read the current scan count
+            // at render time rather than changing Filament's internal cache.
+            $tabs['installed'] = Tab::make(trans('pelican-mod-manager::strings.page.view_installed'))
+                ->badge(fn (): ?int => $this->installedFilesCount !== null && $this->installedFilesCount >= 0
+                    ? $this->installedFilesCount
+                    : null);
         }
 
         return $tabs;
@@ -1643,8 +1626,6 @@ class ModManagerPage extends Page implements HasTable
                         $this->installedModsMetadata,
                     );
                 }
-
-                unset($this->cachedTabs);
 
                 return $this->installedModsMetadata;
             }
@@ -2359,7 +2340,6 @@ class ModManagerPage extends Page implements HasTable
             $this->forgetVersionCaches();
             $this->installedFilesCount = 0;
             $this->installedScanDataReady = true;
-            unset($this->cachedTabs);
             $this->flushCachedTableRecords();
 
             return;
