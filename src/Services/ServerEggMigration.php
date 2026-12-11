@@ -79,36 +79,56 @@ final class ServerEggMigration
     private function stopIfRunning(Server $server): void
     {
         $repository = app(DaemonServerRepository::class)->setServer($server);
-        $state = (string) ($repository->getDetails()['state'] ?? '');
-        if (!in_array($state, [
-            ContainerStatus::Running->value,
-            ContainerStatus::Starting->value,
-            ContainerStatus::Restarting->value,
-            ContainerStatus::Paused->value,
-        ], true)) {
+        $state = $this->confirmedContainerState($repository);
+        if ($this->isStopped($state)) {
             return;
         }
 
-        app(DaemonServerRepository::class)->setServer($server)->power('stop');
+        if ($state !== ContainerStatus::Stopping) {
+            if (!in_array($state, [
+                ContainerStatus::Running,
+                ContainerStatus::Starting,
+                ContainerStatus::Restarting,
+                ContainerStatus::Paused,
+            ], true)) {
+                throw new ModpackException('The server is not ready to change eggs while its container state is '.$state->value.'.');
+            }
+
+            $repository->power('stop');
+        }
+
         $deadline = time() + 45;
         do {
             sleep(1);
-            $state = (string) (app(DaemonServerRepository::class)->setServer($server)->getDetails()['state'] ?? '');
-        } while (time() < $deadline && !in_array($state, [
-            ContainerStatus::Offline->value,
-            ContainerStatus::Exited->value,
-            ContainerStatus::Dead->value,
-            ContainerStatus::Missing->value,
-        ], true));
+            $state = $this->confirmedContainerState($repository);
+        } while (time() < $deadline && !$this->isStopped($state));
 
-        if (!in_array($state, [
-            ContainerStatus::Offline->value,
-            ContainerStatus::Exited->value,
-            ContainerStatus::Dead->value,
-            ContainerStatus::Missing->value,
-        ], true)) {
+        if (!$this->isStopped($state)) {
             throw new ModpackException('The server did not stop, so its egg was not changed.');
         }
+    }
+
+    private function confirmedContainerState(DaemonServerRepository $repository): ContainerStatus
+    {
+        // Panel's getDetails() uses Missing both when Wings cannot be reached
+        // and when the target server does not exist. Neither means stopped.
+        $value = $repository->getDetails()['state'] ?? null;
+        $state = is_string($value) ? ContainerStatus::tryFrom($value) : null;
+        if ($state === null || $state === ContainerStatus::Missing) {
+            throw new ModpackException('Wings could not confirm the server state, so its egg was not changed.');
+        }
+
+        return $state;
+    }
+
+    private function isStopped(ContainerStatus $state): bool
+    {
+        return in_array($state, [
+            ContainerStatus::Created,
+            ContainerStatus::Offline,
+            ContainerStatus::Exited,
+            ContainerStatus::Dead,
+        ], true);
     }
 
     /**
