@@ -83,6 +83,7 @@ final class ModpackInstallCoordinator
 
         $changedEgg = $result->disposition === CompatibilityDisposition::EggChange
             || $result->disposition === CompatibilityDisposition::Variables;
+        $prepare = null;
         if ($changedEgg) {
             if (!$canChangeEgg) {
                 throw new ModpackException('You do not have permission to change the server egg or startup configuration.');
@@ -92,17 +93,21 @@ final class ModpackInstallCoordinator
                 throw new ModpackException('No target egg was selected.');
             }
 
-            $this->migration->apply(
-                $server,
-                $result->selected->id,
-                $result->variables,
-                $this->imageFor($result->selected->id, $descriptor->minecraftVersion, $descriptor->loader),
-                $result->reinstall,
-            );
-            $server->refresh();
+            $targetEggId = $result->selected->id;
+            $prepare = function () use ($server, $targetEggId, $descriptor, $result): void {
+                $this->migration->apply(
+                    $server,
+                    $targetEggId,
+                    $result->variables,
+                    $this->imageFor($targetEggId, $descriptor->minecraftVersion, $descriptor->loader),
+                    $result->reinstall,
+                );
+                $server->refresh();
+            };
         }
 
         if ($result->mode === ProvisioningMode::EggInstall) {
+            $prepare?->__invoke();
             $this->remember($server, $descriptor, $result);
 
             return [
@@ -117,7 +122,7 @@ final class ModpackInstallCoordinator
             $descriptor->provider,
             $descriptor->id,
             $descriptor->versionId,
-            $changedEgg ? 1200 : null,
+            prepare: $prepare,
         );
         if (!$dispatch['dispatched']) {
             throw new ModpackException('The modpack install could not be queued.');

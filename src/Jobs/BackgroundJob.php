@@ -141,6 +141,7 @@ final class BackgroundJob
             leaseToken: self::string($payload, 'lease_token'),
             versionId: self::optionalString($payload, 'version_id') ?? '',
             deferUntil: is_numeric($payload['defer_until'] ?? null) ? (int) $payload['defer_until'] : 0,
+            requiresPreparation: ($payload['requires_preparation'] ?? false) === true,
         );
 
         try {

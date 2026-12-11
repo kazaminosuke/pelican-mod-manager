@@ -3,6 +3,7 @@
 namespace Kazaminosuke\ModManager\Services;
 
 use App\Models\Server;
+use Closure;
 use DateTimeImmutable;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
@@ -824,8 +825,12 @@ final class InstalledOperationManager
         string $projectId,
         ?string $versionId = null,
         ?int $deferSeconds = null,
+        ?Closure $prepare = null,
     ): array {
         $serverId = $this->serverId($server);
+        if ($prepare !== null) {
+            $deferSeconds = max($deferSeconds ?? 0, InstalledOperationLease::TTL_SECONDS);
+        }
         $source = trim($source);
         $projectId = trim($projectId);
 
@@ -881,6 +886,7 @@ final class InstalledOperationManager
                     'lease_token' => $leaseToken,
                     'version_id' => $versionId !== null ? trim($versionId) : '',
                     'defer_until' => $deferSeconds !== null && $deferSeconds > 0 ? time() + $deferSeconds : 0,
+                    'requires_preparation' => $prepare !== null,
                 ],
             )) {
                 throw new \RuntimeException('Unable to start the modpack install.');
@@ -907,11 +913,34 @@ final class InstalledOperationManager
             ];
         }
 
+        if ($prepare !== null) {
+            try {
+                $prepare();
+                if (!$this->cache->put($this->modpackPreparationKey($leaseToken), true, InstalledOperationLease::TTL_SECONDS)) {
+                    throw new \RuntimeException('Unable to confirm that the modpack setup is ready.');
+                }
+            } catch (Throwable $exception) {
+                $this->fail($serverId, $projectType, self::OPERATION_MODPACK, 'modpack_preparation_failed', leaseToken: $leaseToken);
+
+                throw $exception;
+            }
+        }
+
         return [
             'dispatched' => true,
             'reason' => null,
             'state' => $state,
         ];
+    }
+
+    public function modpackPreparationIsReady(string $leaseToken): bool
+    {
+        return $this->cache->get($this->modpackPreparationKey($leaseToken)) === true;
+    }
+
+    private function modpackPreparationKey(string $leaseToken): string
+    {
+        return self::CACHE_PREFIX.':modpack_ready:'.$leaseToken;
     }
 
     /**
