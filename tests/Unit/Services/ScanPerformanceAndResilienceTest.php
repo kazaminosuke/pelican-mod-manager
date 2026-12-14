@@ -420,6 +420,76 @@ class ScanPerformanceAndResilienceTest extends TestCase
         self::assertSame($writesBefore, $repo->writes);
     }
 
+    public function test_spigot_lookup_budget_defers_instead_of_negative_caching_and_redownloading_the_tail(): void
+    {
+        $this->bootContainer();
+        $jar = $this->buildJar('Pending', '1.2.3', 'Tester');
+        $lookedUp = [];
+        $spigot = Mockery::mock(SpigotSource::class);
+        $spigot->shouldReceive('isConfigured', 'supportsProjectType')->andReturnTrue();
+        $spigot->shouldReceive('supportsHashLookup')->andReturnFalse();
+        $spigot->shouldReceive('identifyFromArchiveMetadata')->andReturnUsing(static function (array $metadata) use (&$lookedUp): ?array {
+            $lookedUp[] = $metadata['filename'];
+
+            return null;
+        });
+        $registry = Mockery::mock(ProjectSourceRegistry::class);
+        $registry->shouldReceive('availableFor')->andReturn([$spigot]);
+        $registry->shouldReceive('get')->with(ProjectSourceKey::Spigot)->andReturn($spigot);
+
+        $doc = InstalledMetadataDocument::empty();
+        $repo = Mockery::mock(InstalledMetadataRepository::class);
+        $repo->shouldReceive('read')->andReturnUsing(static function () use (&$doc): InstalledMetadataReadResult {
+            return new InstalledMetadataReadResult($doc, InstalledMetadataReadStatus::Current);
+        });
+        $repo->shouldReceive('mutate')->andReturnUsing(static function ($server, $files, $folder, Closure $apply) use (&$doc): bool {
+            $doc = $apply($doc);
+
+            return true;
+        });
+        $service = new class($registry, $repo, $jar) extends InstalledProjectService
+        {
+            public int $wingsGets = 0;
+
+            public function __construct(ProjectSourceRegistry $registry, InstalledMetadataRepository $repo, private readonly string $jar)
+            {
+                parent::__construct($registry, $repo);
+            }
+
+            protected function openDaemonFileStream(DaemonFileRepository $fileRepository, Server $server, string $path): object
+            {
+                $this->wingsGets++;
+
+                return Utils::streamFor($path === 'plugins/library.jar' ? 'not a plugin' : $this->jar);
+            }
+        };
+
+        $server = new Server();
+        $server->forceFill(['id' => 126]);
+        $listing = [['name' => 'library.jar', 'size' => 12, 'modified' => 'now', 'file' => true]];
+        foreach (range(1, 21) as $i) {
+            $listing[] = ['name' => "Plugin$i.jar", 'size' => strlen($jar), 'modified' => 'now', 'file' => true];
+        }
+        $files = Mockery::mock(DaemonFileRepository::class);
+        $files->shouldReceive('setServer')->andReturnSelf();
+        $files->shouldReceive('getDirectory')->with('plugins')->andReturn($listing);
+
+        self::assertTrue($service->scanAndImportModsResult($server, $files, ProjectType::Plugin)->successful);
+        self::assertCount(20, $lookedUp);
+        self::assertSame(22, $service->wingsGets);
+        $last = array_column($doc->unresolvedFiles(), null, 'filename')['Plugin21.jar'];
+        self::assertArrayNotHasKey('last_checked_at', $last);
+        self::assertSame('Pending', $last['pending_plugin_descriptor']['name']);
+
+        self::assertTrue($service->scanAndImportModsResult($server, $files, ProjectType::Plugin, revalidate: true)->successful);
+        self::assertCount(21, $lookedUp);
+        self::assertSame('Plugin21.jar', end($lookedUp));
+        self::assertSame(22, $service->wingsGets);
+        $last = array_column($doc->unresolvedFiles(), null, 'filename')['Plugin21.jar'];
+        self::assertArrayHasKey('last_checked_at', $last);
+        self::assertArrayNotHasKey('pending_plugin_descriptor', $last);
+    }
+
     /** @return array{0: Container, 1: CacheRepository} */
     private function bootContainer(): array
     {

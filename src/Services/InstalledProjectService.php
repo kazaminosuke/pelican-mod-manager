@@ -590,6 +590,8 @@ class InstalledProjectService
         }
 
         $reusedHashCount = 0;
+        /** @var array<string, BukkitPluginDescriptor|null> $preextractedDescriptors */
+        $preextractedDescriptors = [];
 
         foreach ($diskFiles as $key => $diskFile) {
             $existingInstalled = $installedByFilename[$key] ?? null;
@@ -629,6 +631,10 @@ class InstalledProjectService
             $filesToResolve[$filename] = $diskFile;
 
             if ($reusableHashes !== null) {
+                $pending = $indexed['pending_plugin_descriptor'] ?? null;
+                if ($type === ProjectType::Plugin && is_array($pending) && $pending !== []) {
+                    $preextractedDescriptors[$filename] = BukkitPluginDescriptor::fromArray([...$pending, 'filename' => $filename]);
+                }
                 $hashesByFilename[$filename] = $reusableHashes;
                 $reusedHashCount++;
             }
@@ -642,8 +648,6 @@ class InstalledProjectService
         $hashResolutionStartedAt = $this->debugTimingEnabled ? microtime(true) : 0.0;
         $hashComputationStartedAt = $hashResolutionStartedAt;
         $hashFailures = [];
-        /** @var array<string, BukkitPluginDescriptor|null> $preextractedDescriptors */
-        $preextractedDescriptors = [];
         $shouldExtractDescriptors = $type === ProjectType::Plugin && $this->canIdentifyFromArchiveMetadata($server, $type);
 
         $filesNeedingHash = [];
@@ -878,11 +882,16 @@ class InstalledProjectService
             $remainingFilenames = array_values(array_diff($remainingFilenames, array_keys($matchedEntries)));
         }
 
+        $deferredDescriptors = [];
         if ($type === ProjectType::Plugin && $remainingFilenames !== []) {
             if (!$pulseHeartbeat()) {
                 return InstalledScanResult::failed('scan_ownership_lost');
             }
 
+            // A manual rescan also revisits previous misses. Give the files
+            // that have not had a turn yet first access to the lookup budget.
+            $pending = array_filter($remainingFilenames, static fn (string $filename): bool => isset($unresolvedByFilename[strtolower($filename)]['pending_plugin_descriptor']));
+            $remainingFilenames = [...$pending, ...array_diff($remainingFilenames, $pending)];
             $archiveStartedAt = $this->debugTimingEnabled ? microtime(true) : 0.0;
             $archiveHadFailure = false;
             try {
@@ -898,6 +907,7 @@ class InstalledProjectService
                     $preextractedDescriptors,
                     $archiveHadFailure,
                     $pulseHeartbeat,
+                    $deferredDescriptors,
                 );
             } catch (Exception $exception) {
                 report($exception);
@@ -944,6 +954,7 @@ class InstalledProjectService
             $hashesByFilename,
             $installedByFilename,
             $unresolvedByFilename,
+            $deferredDescriptors,
         );
         $scannedInstalled = array_merge($scannedInstalled, $resolvedUnmatched['installed']);
         $scannedUnresolved = [...$resolvedUnmatched['unresolved'], ...$keptUnresolved];
@@ -1062,6 +1073,7 @@ class InstalledProjectService
      * @param  array<string, array{murmur2?: string, sha512?: string, sha256?: string}>  $hashesByFilename
      * @param  array<string, array<string, mixed>>  $installedByFilename
      * @param  array<string, array<string, mixed>>  $unresolvedByFilename
+     * @param  array<string, array<string, mixed>>  $deferredDescriptors
      * @return array{installed: array<int, array<string, mixed>>, unresolved: array<int, array<string, mixed>>}
      */
     protected function resolveUnmatchedScanFiles(
@@ -1072,6 +1084,7 @@ class InstalledProjectService
         array $hashesByFilename,
         array $installedByFilename,
         array $unresolvedByFilename,
+        array $deferredDescriptors = [],
     ): array {
         $installed = [];
         $unresolved = [];
@@ -1108,7 +1121,9 @@ class InstalledProjectService
 
             // Only a completed identification attempt counts as a check. A
             // file that could not be hashed or looked up is retried next scan.
-            if (!$transient) {
+            if (isset($deferredDescriptors[$filename])) {
+                $entry['pending_plugin_descriptor'] = $deferredDescriptors[$filename];
+            } elseif (!$transient) {
                 $entry['last_checked_at'] = $this->unresolvedLastCheckedAt($existingUnresolved, $entry);
             }
 
@@ -1617,6 +1632,7 @@ class InstalledProjectService
      * @param  array<string, array<string, mixed>>  $installedByFilename
      * @param  array<string, BukkitPluginDescriptor|null>  $preextractedDescriptors
      * @param  (Closure(bool=): bool)|null  $pulseHeartbeat
+     * @param  array<string, array<string, mixed>>  $deferredDescriptors
      * @return array<string, array<string, mixed>>
      */
     protected function identifyRemainingFromArchiveMetadata(
@@ -1631,6 +1647,7 @@ class InstalledProjectService
         array $preextractedDescriptors = [],
         bool &$hadFailure = false,
         ?Closure $pulseHeartbeat = null,
+        array &$deferredDescriptors = [],
     ): array {
         $source = $this->sourceRegistry->get(ProjectSourceKey::Spigot);
         if (!$source instanceof ArchiveMetadataIdentificationInterface
@@ -1674,7 +1691,19 @@ class InstalledProjectService
                 continue;
             }
 
+            // No descriptor means no Spigot lookup; it costs no budget.
+            if (array_key_exists($filename, $preextractedDescriptors) && $preextractedDescriptors[$filename] === null) {
+                continue;
+            }
+
             if ($examined >= self::ARCHIVE_IDENTIFICATION_MAX_FILES) {
+                // We already downloaded and hashed the JAR. Retain its small
+                // descriptor until the next scan, not a 24h negative result.
+                $descriptor = $preextractedDescriptors[$filename] ?? null;
+                $data = $descriptor?->toArray() ?? [];
+                $encoded = json_encode($data);
+                $deferredDescriptors[$filename] = is_string($encoded) && strlen($encoded) <= 4096 ? $data : [];
+
                 continue;
             }
 

@@ -216,6 +216,19 @@ class SpigotInstalledFlowTest extends TestCase
         self::assertSame('88', $entry['version_id']);
         self::assertSame('7.0.9', $entry['version_number']);
         self::assertSame('11431', (new SpigotFileIndex())->findBySha256($hash)['resource_id'] ?? null);
+        // A different resource dropped onto the previous filename must
+        // follow the new descriptor, never pin itself to the old resource.
+        $previous = $this->installedEntry('999', '1', '1.0', 'worldguard.jar');
+        $previous['file_signature'] = ['size' => 20, 'modified_at' => 'yesterday'];
+        $replaced = $service->identify(
+            ['worldguard.jar'],
+            ['worldguard.jar' => ['file_signature' => ['size' => 20, 'modified_at' => 'today']]],
+            ['worldguard.jar' => ['sha256' => $hash]],
+            ['worldguard.jar' => $previous],
+        );
+        self::assertSame('11431', $replaced['worldguard.jar']['project_id']);
+        Http::assertNotSent(fn ($request): bool => str_contains($request->url(), '/resources/999'));
+
         // Identification never probes a download.
         Http::assertNotSent(fn ($request): bool => str_contains($request->url(), '/download'));
         Http::assertNotSent(fn ($request): bool => str_contains($request->url(), '/search/resources/'));
