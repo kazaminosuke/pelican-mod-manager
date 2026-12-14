@@ -301,34 +301,49 @@ class ModManagerPagePayloadTest extends TestCase
         );
     }
 
-    public function test_persisted_scan_count_invalidates_the_memoized_tab_definition(): void
+    public function test_cached_installed_tab_badge_reads_current_scan_count(): void
     {
-        $page = new class extends ModManagerPage
-        {
-            public function primeTabsForTest(): void
+        $previousContainer = Container::getInstance();
+        $container = new Container();
+        $container->instance('translator', new Translator(new ArrayLoader(), 'en'));
+        Container::setInstance($container);
+
+        try {
+            $page = new class extends ModManagerPage
             {
-                $this->cachedTabs = [];
-            }
+                protected function getCatalogSources(): array
+                {
+                    return [];
+                }
 
-            public function applyScanResultForTest(?InstalledScanResult $scanResult): void
-            {
-                $this->setInstalledScanResult($scanResult);
-            }
+                protected function canScanInstalledProjects(): bool
+                {
+                    return true;
+                }
 
-            public function hasCachedTabsForTest(): bool
-            {
-                return isset($this->cachedTabs);
-            }
-        };
+                public function applyScanResultForTest(?InstalledScanResult $scanResult): void
+                {
+                    $this->setInstalledScanResult($scanResult);
+                }
+            };
 
-        $page->primeTabsForTest();
-        self::assertTrue($page->hasCachedTabsForTest());
+            $tab = $page->getCachedTabs()['installed'];
+            self::assertNull($tab->getBadge());
 
-        $page->applyScanResultForTest(InstalledScanResult::success([], 4));
+            $page->applyScanResultForTest(InstalledScanResult::success([], 4));
+            self::assertSame('4', $tab->getBadge());
+            self::assertTrue($page->installedScanDataReady);
 
-        self::assertSame(4, $page->installedFilesCount);
-        self::assertTrue($page->installedScanDataReady);
-        self::assertFalse($page->hasCachedTabsForTest());
+            $page->applyScanResultForTest(InstalledScanResult::success([], 0));
+            self::assertSame('0', $tab->getBadge());
+
+            $page->applyScanResultForTest(null);
+            self::assertNull($tab->getBadge());
+            self::assertFalse($page->installedScanDataReady);
+            self::assertSame($tab, $page->getCachedTabs()['installed']);
+        } finally {
+            Container::setInstance($previousContainer);
+        }
     }
 
     public function test_catalog_tab_keeps_polling_an_active_automatic_scan(): void

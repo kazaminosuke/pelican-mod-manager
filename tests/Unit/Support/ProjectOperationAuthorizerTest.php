@@ -3,11 +3,13 @@
 namespace Kazaminosuke\ModManager\Tests\Unit\Support;
 
 use App\Enums\SubuserPermission;
+use App\Models\Node;
 use App\Models\Server;
 use App\Models\User;
 use Illuminate\Config\Repository as LaravelConfigRepository;
 use Illuminate\Container\Container;
 use Illuminate\Database\Capsule\Manager as Capsule;
+use Illuminate\Database\Eloquent\Model;
 use Kazaminosuke\ModManager\Enums\ProjectOperation;
 use Kazaminosuke\ModManager\Models\ModManagerServerSetting;
 use Kazaminosuke\ModManager\Support\ProjectOperationAuthorizer;
@@ -66,6 +68,36 @@ class ProjectOperationAuthorizerTest extends TestCase
         self::assertTrue($this->allows($user, ProjectOperation::Update));
         self::assertFalse($this->allows($user, ProjectOperation::Install));
         self::assertFalse($this->allows($user, ProjectOperation::Delete));
+    }
+
+    public function test_manager_role_follows_panel_node_scope_for_project_actions_and_egg_edits(): void
+    {
+        $role = ['update minecraftModManager' => true];
+        $allowed = $this->user(permissions: $role);
+        $outsideScope = $this->user(permissions: $role, canTargetNode: false);
+
+        self::assertTrue($this->allows($allowed, ProjectOperation::Update));
+        self::assertTrue($this->allowsEggEdit($allowed));
+        self::assertFalse($this->allows($outsideScope, ProjectOperation::Update));
+        self::assertFalse($this->allows($outsideScope, ProjectOperation::Scan));
+        self::assertFalse($this->allowsEggEdit($outsideScope));
+
+        $subuser = $this->user(
+            permissions: $role + [SubuserPermission::FileCreate->value => true, SubuserPermission::FileDelete->value => true],
+            canTargetNode: false,
+        );
+        self::assertTrue($this->allows($subuser, ProjectOperation::Update, ['allow_user_project_update' => true]));
+    }
+
+    public function test_panel_demo_disables_mutating_plugin_actions(): void
+    {
+        $admin = $this->user(rootAdmin: true);
+
+        foreach (ProjectOperation::cases() as $operation) {
+            self::assertFalse($this->allows($admin, $operation, demo: true));
+        }
+
+        self::assertFalse($this->allowsEggEdit($admin, demo: true));
     }
 
     public function test_enabled_general_user_operation_requires_matching_native_file_permissions(): void
@@ -204,18 +236,20 @@ class ProjectOperationAuthorizerTest extends TestCase
     /**
      * @param array<string, bool> $config
      */
-    private function allowsEggEdit(User $user, array $config = []): bool
+    private function allowsEggEdit(User $user, array $config = [], bool $demo = false): bool
     {
         $previousContainer = Container::getInstance();
         $container = new Container();
         $container->instance('config', new LaravelConfigRepository([
             'pelican-mod-manager' => $config,
+            'panel' => ['demo' => $demo],
         ]));
         Container::setInstance($container);
 
         try {
             $server = new Server();
             $server->id = 1;
+            $server->setRelation('node', new Node());
 
             return (new ProjectOperationAuthorizer())->allowsEggProfileEdit($user, $server);
         } finally {
@@ -226,18 +260,20 @@ class ProjectOperationAuthorizerTest extends TestCase
     /**
      * @param array<string, bool> $config
      */
-    private function allows(User $user, ProjectOperation $operation, array $config = []): bool
+    private function allows(User $user, ProjectOperation $operation, array $config = [], bool $demo = false): bool
     {
         $previousContainer = Container::getInstance();
         $container = new Container();
         $container->instance('config', new LaravelConfigRepository([
             'pelican-mod-manager' => $config,
+            'panel' => ['demo' => $demo],
         ]));
         Container::setInstance($container);
 
         try {
             $server = new Server();
             $server->id = 1;
+            $server->setRelation('node', new Node());
 
             return (new ProjectOperationAuthorizer())->allows($user, $server, $operation);
         } finally {
@@ -246,19 +282,25 @@ class ProjectOperationAuthorizerTest extends TestCase
     }
 
     /** @param array<string, bool> $permissions */
-    private function user(bool $rootAdmin = false, array $permissions = []): User
+    private function user(bool $rootAdmin = false, array $permissions = [], bool $canTargetNode = true): User
     {
-        return new class($rootAdmin, $permissions) extends User
+        return new class($rootAdmin, $permissions, $canTargetNode) extends User
         {
             /** @param array<string, bool> $permissions */
             public function __construct(
                 private readonly bool $rootAdmin,
                 private readonly array $permissions,
+                private readonly bool $canTargetNode,
             ) {}
 
             public function isRootAdmin(): bool
             {
                 return $this->rootAdmin;
+            }
+
+            public function canTarget(Model $model): bool
+            {
+                return $model instanceof Node && $this->canTargetNode;
             }
 
             public function can($abilities, mixed $arguments = []): bool

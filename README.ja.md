@@ -31,8 +31,8 @@ CurseForgeに対応しています。インストール時にアーカイブを�
 
 ## 要件
 
-- Pelican Panel(`main`、Filament 5.6以上)
-- PHP 8.3〜8.5
+- Pelican Panel v1.0.0（Laravel 13、Filament 5.12）
+- PHP 8.4 または 8.5
 - PHP-FPMなど、HTTPリクエストごとに状態が分離されるruntime。Laravel Octaneなどの
   long-lived HTTP workerは現在サポート対象外です。
 - **Pelican のスケジューラ。** インストール済みファイルのスキャン、一括更新、キャッシュのウォーミングは

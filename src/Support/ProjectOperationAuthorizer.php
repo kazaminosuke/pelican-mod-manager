@@ -3,8 +3,10 @@
 namespace Kazaminosuke\ModManager\Support;
 
 use App\Enums\SubuserPermission;
+use App\Models\Node;
 use App\Models\Server;
 use App\Models\User;
+use Illuminate\Container\Container;
 use Kazaminosuke\ModManager\Enums\ProjectOperation;
 
 final class ProjectOperationAuthorizer
@@ -15,7 +17,7 @@ final class ProjectOperationAuthorizer
 
     public function allowsEggProfileEdit(?User $user, Server $server): bool
     {
-        if ($user === null) {
+        if ($user === null || $this->isDemo()) {
             return false;
         }
 
@@ -23,8 +25,8 @@ final class ProjectOperationAuthorizer
             return true;
         }
 
-        if ($user->can(ProjectOperation::Update->roleAbility())
-            || $user->can(ProjectOperation::Install->roleAbility())) {
+        if ($this->allowsRoleAbility($user, $server, ProjectOperation::Update)
+            || $this->allowsRoleAbility($user, $server, ProjectOperation::Install)) {
             return true;
         }
 
@@ -37,7 +39,7 @@ final class ProjectOperationAuthorizer
 
     public function allows(?User $user, Server $server, ProjectOperation $operation): bool
     {
-        if ($user === null) {
+        if ($user === null || $this->isDemo()) {
             return false;
         }
 
@@ -52,7 +54,7 @@ final class ProjectOperationAuthorizer
             return $this->allowsScan($user, $server);
         }
 
-        if ($user->can($operation->roleAbility())) {
+        if ($this->allowsRoleAbility($user, $server, $operation)) {
             return true;
         }
 
@@ -77,7 +79,7 @@ final class ProjectOperationAuthorizer
     private function allowsScan(User $user, Server $server): bool
     {
         foreach ([ProjectOperation::Install, ProjectOperation::Update, ProjectOperation::Delete] as $operation) {
-            if ($user->can($operation->roleAbility())) {
+            if ($this->allowsRoleAbility($user, $server, $operation)) {
                 return true;
             }
         }
@@ -89,6 +91,27 @@ final class ProjectOperationAuthorizer
         }
 
         return true;
+    }
+
+    private function allowsRoleAbility(User $user, Server $server, ProjectOperation $operation): bool
+    {
+        if (!$user->can($operation->roleAbility())) {
+            return false;
+        }
+
+        // Like Panel's ServerPolicy, admin role abilities are limited to the
+        // nodes the actor may target. The separate owner/subuser permission
+        // fallback below remains governed by Panel's native file permissions.
+        $node = $server->node;
+
+        return $node instanceof Node && $user->canTarget($node);
+    }
+
+    private function isDemo(): bool
+    {
+        // Scans also write tracker metadata, so all of these operations have
+        // to observe the same read-only demo policy as Panel's own actions.
+        return Container::getInstance()->bound('config') && (bool) config('panel.demo', false);
     }
 
     private function settings(): ServerModManagerSettings
