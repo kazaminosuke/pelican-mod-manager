@@ -48,7 +48,9 @@ final class ModpackRuntime
             'forge' => 'version.json',
             default => null,
         };
-        [$manifest, $embedded] = $this->launcherMetadata($repo, $server, $jar, $entry);
+        [$manifest, $raw] = $this->launcherMetadata($repo, $server, $jar, $entry);
+        $decoded = json_decode($raw, true);
+        $embedded = is_array($decoded) ? $decoded : [];
         if ($loader !== 'fabric') {
             $main = $loader === 'forge'
                 ? '(?:net\.minecraftforge\.|cpw\.mods\.fml\.relauncher\.)'
@@ -116,7 +118,20 @@ final class ModpackRuntime
             throw new ModpackException('The installed Forge or NeoForge startup arguments do not match this release.');
         }
 
-        // Official Forge and NeoForge args identify the build with FML flags.
+        // New Forge installers start a bootstrap shim instead of specifying FML flags.
+        if ($loader === 'forge' && preg_match('~(?:^|\s)-jar\s+(\S+)~', $args, $launcher)) {
+            $coordinate = $build === null ? '' : ModpackLoader::pinBuild('forge', $build, $minecraft);
+            if (!preg_match('~^'.preg_quote($minecraft, '~').'-[0-9][A-Za-z0-9.+_-]{0,95}$~D', $coordinate)
+                || $launcher[1] !== "forge-$coordinate-shim.jar"
+                || ($argsPath !== 'unix_args.txt' && $argsPath !== "$mavenPath/$coordinate/unix_args.txt")) {
+                throw new ModpackException('The installed Forge or NeoForge startup arguments do not match this release.');
+            }
+            $this->assertForgeShim($server, $repo, $launcher[1], $coordinate);
+
+            return;
+        }
+
+        // Traditional Forge and NeoForge args identify the build with FML flags.
         // The patched server JAR is loaded by FML and is absent from the classpath.
         $artifact = basename($mavenPath);
         $versionFlag = $artifact === 'neoforge' ? 'neoForgeVersion' : 'forgeVersion';
@@ -143,6 +158,22 @@ final class ModpackRuntime
             throw new ModpackException('The installed Forge or NeoForge startup arguments do not match this release.');
         }
         $this->requireJar($repo, $server, $match[0]);
+    }
+
+    private function assertForgeShim(Server $server, DaemonFileRepository $repo, string $jar, string $coordinate): void
+    {
+        [$manifest, $list] = $this->launcherMetadata($repo, $server, $jar, 'bootstrap-shim.list');
+        if (!preg_match('/^Main-Class: net\.minecraftforge\.bootstrap\.shim\.Main\r?$/m', $manifest)) {
+            throw new ModpackException('The installed JAR does not contain the Forge bootstrap shim.');
+        }
+        foreach (['server', 'universal'] as $type) {
+            $path = "net/minecraftforge/forge/$coordinate/forge-$coordinate-$type.jar";
+            $reference = "net.minecraftforge:forge:$coordinate:$type\t$path";
+            if (!preg_match('~^[a-f0-9]{64}\t'.preg_quote($reference, '~').'\r?$~m', $list)) {
+                throw new ModpackException('The Forge bootstrap shim does not reference the selected loader build.');
+            }
+            $this->requireJar($repo, $server, "libraries/$path");
+        }
     }
 
     private function assertQuiltLauncher(Server $server, DaemonFileRepository $repo, string $manifest, array $embedded, string $minecraft, ?string $build): void
@@ -208,7 +239,7 @@ final class ModpackRuntime
         }
     }
 
-    /** @return array{string, array} */
+    /** @return array{string, string} */
     private function launcherMetadata(DaemonFileRepository $repo, Server $server, string $jar, ?string $entry): array
     {
         $file = tmpfile();
@@ -232,9 +263,9 @@ final class ModpackRuntime
             try {
                 // Signed legacy Forge JAR manifests can exceed 64 KB.
                 $manifest = preg_replace('/\r?\n /', '', (string) $archive->getFromName('META-INF/MANIFEST.MF', 512 * 1024));
-                $loader = $entry === null ? null : json_decode((string) $archive->getFromName($entry, 65536), true);
+                $metadata = $entry === null ? '' : (string) $archive->getFromName($entry, 65536);
 
-                return [$manifest, is_array($loader) ? $loader : []];
+                return [$manifest, $metadata];
             } finally {
                 $archive->close();
             }

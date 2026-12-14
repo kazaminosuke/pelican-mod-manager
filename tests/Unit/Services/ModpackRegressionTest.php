@@ -300,6 +300,59 @@ final class ModpackRegressionTest extends TestCase
         }
     }
 
+    public function test_forge_shim_requires_the_pinned_launcher_and_both_runtime_artifacts(): void
+    {
+        $wings = new DeploymentWings();
+        $runtime = new ModpackRuntime($wings);
+        $repo = $this->createStub(DaemonFileRepository::class);
+        $coordinate = '26.3-66.1.11';
+        $base = "net/minecraftforge/forge/$coordinate";
+        $shim = "forge-$coordinate-shim.jar";
+        $files = ['unix_args.txt' => "-XX:+UseCompactObjectHeaders -jar $shim\n"];
+        $list = '';
+        foreach (['server', 'universal'] as $type) {
+            $path = "$base/forge-$coordinate-$type.jar";
+            $files["libraries/$path"] = "PK\x03\x04$type";
+            $list .= hash('sha256', $files["libraries/$path"])."\tnet.minecraftforge:forge:$coordinate:$type\t$path\n";
+        }
+        $main = 'net.minecraftforge.bootstrap.shim.Main';
+        $files[$shim] = $this->forgeShim($main, $list);
+        $wings->files = $files;
+        $server = (new Server())->forceFill(['startup' => 'java @unix_args.txt nogui']);
+        $runtime->assertInstalled($server, $repo, 'forge', '26.3', $coordinate, []);
+        $nested = "libraries/$base/unix_args.txt";
+        $wings->files[$nested] = $files['unix_args.txt'];
+        $runtime->assertInstalled((new Server())->forceFill(['startup' => "java @$nested"]), $repo, 'forge', '26.3', '66.1.11', []);
+
+        foreach ([$shim, "libraries/$base/forge-$coordinate-server.jar", "libraries/$base/forge-$coordinate-universal.jar"] as $missing) {
+            $wings->files = $files;
+            unset($wings->files[$missing]);
+            try {
+                $runtime->assertInstalled($server, $repo, 'forge', '26.3', $coordinate, []);
+                self::fail("The incomplete installation without $missing must not be accepted.");
+            } catch (ModpackException $error) {
+                self::assertStringContainsString($missing, $error->getMessage());
+            }
+        }
+        foreach ([
+            $this->forgeShim('net.minecraftforge.bootstrap.Main', $list),
+            $this->forgeShim($main, str_replace("$coordinate:server", '26.3-66.1.10:server', $list)),
+            $this->forgeShim($main, str_replace('universal.jar', 'server.jar', $list)),
+        ] as $invalid) {
+            $wings->files = [$shim => $invalid] + $files;
+            try {
+                $runtime->assertInstalled($server, $repo, 'forge', '26.3', $coordinate, []);
+                self::fail('A different launcher or mismatched library list must not verify a Forge installation.');
+            } catch (ModpackException $error) {
+                self::assertStringContainsString('Forge bootstrap shim', $error->getMessage());
+            }
+        }
+        $wings->files = $files;
+        $this->expectException(ModpackException::class);
+        $this->expectExceptionMessage('startup arguments do not match');
+        $runtime->assertInstalled($server, $repo, 'forge', '26.3', '66.1.10', []);
+    }
+
     public function test_fabric_launcher_requires_intermediary_only_for_obfuscated_minecraft(): void
     {
         $wings = new DeploymentWings();
@@ -416,6 +469,19 @@ final class ModpackRegressionTest extends TestCase
 
         return ['identity' => $hash, 'sha256' => $hash, 'size' => strlen($bytes), 'hashes' => [],
             'file_id' => null, 'project_id' => null, 'open' => static fn () => Utils::streamFor($bytes), 'url' => null];
+    }
+
+    private function forgeShim(string $main, string $list): string
+    {
+        $zip = $this->zip([
+            'META-INF/MANIFEST.MF' => "Main-Class: $main\r\n",
+            'bootstrap-shim.list' => $list,
+        ]);
+        try {
+            return (string) file_get_contents($zip);
+        } finally {
+            unlink($zip);
+        }
     }
 
     private function zip(array $entries): string
