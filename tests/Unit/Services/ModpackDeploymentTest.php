@@ -118,6 +118,28 @@ final class ModpackDeploymentTest extends TestCase
         self::assertNull($store->data['recovery']);
     }
 
+    public function test_interrupted_upload_removes_partial_staging_file_and_preserves_inventory(): void
+    {
+        $wings = new DeploymentWings();
+        $store = new DeploymentInventory();
+        $service = new ModpackDeployment($wings, $store);
+        $server = new Server();
+        $repo = $this->createStub(DaemonFileRepository::class);
+        $service->run($server, $repo, $this->release('1'), ['mods/a.bin' => $this->file('old')], null, false, null, static fn () => null);
+        $wings->interruptUpload = true;
+
+        try {
+            $service->run($server, $repo, $this->release('2'), ['mods/a.bin' => $this->file('replacement')], null, false, 'test backup', static fn () => null);
+            self::fail('Wings failure expected.');
+        } catch (ConnectionException $error) {
+            self::assertSame('simulated interrupted Wings upload', $error->getMessage());
+        }
+
+        self::assertSame(['mods/a.bin' => 'old'], $wings->files);
+        self::assertSame('1', $store->data['inventory']['version_id']);
+        self::assertNull($store->data['recovery']);
+    }
+
     public function test_crash_journal_can_only_be_cleared_after_restoration_is_verified(): void
     {
         $server = new Server();
@@ -416,6 +438,8 @@ final class DeploymentWings extends WingsRemoteFilesystem
 
     public int $uploads = 0;
 
+    public bool $interruptUpload = false;
+
     public int $reads = 0;
 
     public ?string $failMove = null;
@@ -454,6 +478,10 @@ final class DeploymentWings extends WingsRemoteFilesystem
     public function putStream(DaemonFileRepository $fileRepository, Server $server, string $path, StreamInterface $contents): void
     {
         $this->uploads++;
+        if ($this->interruptUpload) {
+            $this->files[$path] = $contents->read(4);
+            throw new ConnectionException('simulated interrupted Wings upload');
+        }
         $this->files[$path] = $contents->getContents();
     }
 

@@ -546,12 +546,12 @@ final class ModpackDeployment
         if ($item['open'] !== null) {
             $stream = ($item['open'])();
             try {
-                $this->wings->putStream($repo, $server, $directory.'/'.$temp, $stream);
-            } finally {
-                $stream->close();
-            }
+                try {
+                    $this->wings->putStream($repo, $server, $directory.'/'.$temp, $stream);
+                } finally {
+                    $stream->close();
+                }
 
-            try {
                 return $this->inspect($server, $repo, $directory.'/'.$temp, $expected, $item['size'], $jar)['sha256'];
             } catch (Throwable $error) {
                 $this->wings->deleteQuietly($repo, $server, $directory, $temp);

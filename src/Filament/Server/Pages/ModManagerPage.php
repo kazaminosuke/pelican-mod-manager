@@ -4573,7 +4573,7 @@ class ModManagerPage extends Page implements HasTable
             return null;
         }
 
-        $name = trim((string) ($current['name'] ?? ''));
+        $name = trim((string) ($current['title'] ?? $current['name'] ?? ''));
 
         return $name !== '' ? $name : $current['pack_id'];
     }
