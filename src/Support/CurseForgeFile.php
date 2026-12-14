@@ -6,6 +6,8 @@ final readonly class CurseForgeFile
 {
     public const STAGING_DIRECTORY = '.mod-manager-curseforge';
 
+    private const MANUAL_REASONS = ['distribution', 'download_forbidden', 'download_unavailable'];
+
     /** @param array<string, string> $hashes */
     public function __construct(
         public int $projectId,
@@ -21,10 +23,20 @@ final readonly class CurseForgeFile
 
     public function canUpload(): bool
     {
-        return $this->reason === 'distribution'
+        return in_array($this->reason, self::MANUAL_REASONS, true)
+            && $this->url === null
             && $this->filename !== null
             && str_ends_with(strtolower($this->filename), '.jar')
             && $this->hashes !== [];
+    }
+
+    public function pendingReason(): string
+    {
+        if (in_array($this->reason, self::MANUAL_REASONS, true) && !$this->canUpload()) {
+            return 'unverifiable';
+        }
+
+        return $this->reason === 'distribution' ? 'missing_upload' : ($this->reason ?? 'metadata_missing');
     }
 
     public function stagingPath(): string

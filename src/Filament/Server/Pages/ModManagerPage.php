@@ -2169,7 +2169,7 @@ class ModManagerPage extends Page implements HasTable
         }
         $dependency = $source->getInstallFile((int) $projectId, (int) $fileId);
         if ($dependency->url === null && !$dependency->canUpload()) {
-            throw new CurseForgeManualFileException($dependency, $dependency->reason === 'distribution' ? 'unverifiable' : ($dependency->reason ?? 'metadata_missing'));
+            throw new CurseForgeManualFileException($dependency, $dependency->pendingReason());
         }
 
         return $dependency;

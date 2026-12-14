@@ -42,12 +42,12 @@ final class CurseForgeManualFiles
     public function verifiedSnapshot(Server $server, DaemonFileRepository $repository, CurseForgeFile $file, int $remainingBytes = self::MAX_FILE_BYTES, ?array $uploads = null): StreamInterface
     {
         if (!$file->canUpload()) {
-            throw new CurseForgeManualFileException($file, $file->reason === 'distribution' ? 'unverifiable' : ($file->reason ?? 'metadata_missing'));
+            throw new CurseForgeManualFileException($file, $file->pendingReason());
         }
         $uploads ??= $this->uploads($server, $repository);
         $listed = $uploads[basename($file->stagingPath())] ?? null;
         if ($listed === null) {
-            throw new CurseForgeManualFileException($file, 'missing_upload');
+            throw new CurseForgeManualFileException($file, $file->pendingReason());
         }
         $size = $this->checkedSize($file, $this->wings->listedFileSize($listed), $remainingBytes);
 

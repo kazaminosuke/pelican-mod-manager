@@ -7,14 +7,16 @@
                 <p role="alert">{{ __('pelican-mod-manager::strings.curseforge_manual.retry_failed') }}</p>
             @endif
             @if (array_filter(array_column($plan['files'], 'staging_path')) !== [])
-                <p>{{ __('pelican-mod-manager::strings.curseforge_manual.' . ($managed ? 'managed_upload_instructions' : 'upload_instructions')) }}</p>
-                @unless ($managed)
+                @if ($managed)
+                    <p>{{ __('pelican-mod-manager::strings.curseforge_manual.' . ($canUpload ? 'managed_upload_instructions' : 'managed_upload_permission')) }}</p>
+                @else
+                    <p>{{ __('pelican-mod-manager::strings.curseforge_manual.upload_instructions') }}</p>
                     <div>
                         <x-filament::button tag="a" :href="$filesUrl" target="_blank" rel="noopener noreferrer" color="gray">
                             {{ __('pelican-mod-manager::strings.curseforge_manual.open_files') }}
                         </x-filament::button>
                     </div>
-                @endunless
+                @endif
             @endif
             <ul class="flex flex-col gap-3">
                 @foreach ($plan['files'] as $file)

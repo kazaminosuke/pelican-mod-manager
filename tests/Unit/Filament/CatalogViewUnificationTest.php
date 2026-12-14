@@ -46,6 +46,7 @@ use Kazaminosuke\ModManager\Tests\Unit\Services\DeploymentWings;
 use Livewire\Livewire;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
+use PHPUnit\Framework\Attributes\TestWith;
 
 #[RunTestsInSeparateProcesses]
 final class CatalogViewUnificationTest extends TestCase
@@ -882,7 +883,9 @@ final class CatalogViewUnificationTest extends TestCase
         self::assertNull($workflow->review($server));
     }
 
-    public function test_managed_curseforge_upload_is_verified_while_the_server_is_installing(): void
+    #[TestWith(['distribution', 'Automatic download is restricted.'])]
+    #[TestWith(['download_forbidden', 'denied access to the download URL (403)'])]
+    public function test_managed_curseforge_upload_is_verified_while_the_server_is_installing(string $reason, string $message): void
     {
         require_once __DIR__.'/../Services/ModpackDeploymentTest.php';
 
@@ -902,12 +905,12 @@ final class CatalogViewUnificationTest extends TestCase
         $jar->close();
         $bytes = file_get_contents($path);
         unlink($path);
-        $file = new CurseForgeFile(123, 456, filename: 'mod.jar', size: strlen($bytes), hashes: ['sha1' => sha1($bytes)], reason: 'distribution');
+        $file = new CurseForgeFile(123, 456, filename: 'mod.jar', size: strlen($bytes), hashes: ['sha1' => sha1($bytes)], reason: $reason);
         $queue = app(PluginBackgroundRunner::class);
         $operations = app(InstalledOperationManager::class);
         self::assertTrue($operations->dispatchModpackInstall(10, ProjectType::Mod, 'curseforge', '789', '112', ['managed_initial' => true])['dispatched']);
         $operations->pauseCurseForgeModpack(10, $queue->spawned[0]['payload']['lease_token'], '789', '112',
-            ['managed_initial' => true], [$file->details(true, 'missing_upload')]);
+            ['managed_initial' => true], [$file->details(true, $file->pendingReason())]);
         $provisioning = app(ModpackProvisioning::class);
         $leases = app(InstalledOperationLease::class);
         $provisioning->expireStale($operations, $leases);
@@ -917,7 +920,15 @@ final class CatalogViewUnificationTest extends TestCase
         $wings = new DeploymentWings();
         $this->app->instance(WingsRemoteFilesystem::class, $wings);
 
+        $readOnly = view('pelican-mod-manager::components.curseforge-manual', [
+            'plan' => $operations->waitingCurseForgeModpack(10),
+            'managed' => true, 'canUpload' => false, 'failed' => false,
+        ])->render();
+        self::assertStringContainsString('Ask an administrator to upload', $readOnly);
+        self::assertStringNotContainsString('Upload JAR', $readOnly);
+
         $page = Livewire::test(ModManagerPage::class)
+            ->assertSee($message)
             ->assertSee('Upload JAR')
             ->assertDontSee('Open server Files');
         $page->callAction('uploadCurseForgeDependency', data: [

@@ -201,6 +201,104 @@ class CurseForgeSourceResourcePackDistributionTest extends TestCase
         self::assertFalse($file->canUpload());
     }
 
+    #[DataProvider('downloadUrlErrors')]
+    public function test_only_a_verified_jar_can_be_supplied_when_the_download_url_is_denied(int $status, bool $hasHash, string $reason, bool $manual): void
+    {
+        Http::preventStrayRequests();
+        Http::fake([
+            'api.curseforge.com/v1/mods/10/files/20' => Http::response(['data' => [
+                'id' => 20, 'modId' => 10, 'fileName' => 'exact.jar', 'downloadUrl' => null,
+                'hashes' => [['algo' => 1, 'value' => $hasHash ? str_repeat('a', 40) : 'invalid']],
+            ]]),
+            'api.curseforge.com/v1/mods' => Http::response(['data' => [[
+                'id' => 10, 'allowModDistribution' => true,
+                'links' => ['websiteUrl' => 'https://www.curseforge.com/minecraft/mc-mods/exact'],
+            ]]]),
+            'api.curseforge.com/v1/mods/10/files/20/download-url' => Http::response(['data' => ''], $status),
+        ]);
+
+        $file = $this->source()->getInstallFile(10, 20);
+        self::assertNull($file->url);
+        self::assertSame('https://www.curseforge.com/minecraft/mc-mods/exact/files/20', $file->page);
+        self::assertSame($reason, $file->pendingReason());
+        self::assertSame($manual, $file->canUpload());
+        self::assertSame($manual ? '.mod-manager-curseforge/10-20.jar' : null, $file->details(true)['staging_path']);
+        Http::assertSentCount(3);
+    }
+
+    public static function downloadUrlErrors(): array
+    {
+        return [
+            [403, true, 'download_forbidden', true],
+            [200, true, 'download_unavailable', true],
+            [403, false, 'unverifiable', false],
+            [404, true, 'api_not_found', false],
+            [410, true, 'api_not_found', false],
+            [429, true, 'api_rate_limited', false],
+            [500, true, 'api_error', false],
+        ];
+    }
+
+    public function test_a_file_metadata_denial_does_not_block_other_dependencies_or_allow_unverified_uploads(): void
+    {
+        Http::preventStrayRequests();
+        Http::fake([
+            'api.curseforge.com/v1/mods/files' => Http::response(['data' => []]),
+            'api.curseforge.com/v1/mods/10/files/20' => Http::response([], 403),
+            'api.curseforge.com/v1/mods/11/files/21' => Http::response(['data' => [
+                'id' => 21, 'modId' => 11, 'fileName' => 'other.jar', 'downloadUrl' => 'https://edge.forgecdn.net/other.jar',
+            ]]),
+        ]);
+        $files = $this->source()->dependencyFiles([['project_id' => 10, 'file_id' => 20], ['project_id' => 11, 'file_id' => 21]]);
+
+        self::assertSame('api_forbidden', $files['10/20']->pendingReason());
+        self::assertFalse($files['10/20']->canUpload());
+        self::assertSame('https://edge.forgecdn.net/other.jar', $files['11/21']->url);
+        Http::assertSentCount(3);
+    }
+
+    public function test_an_unavailable_file_is_not_retried_and_rate_limiting_stops_further_url_requests(): void
+    {
+        Http::preventStrayRequests();
+        $metadata = ['modId' => 10, 'fileName' => 'mod.jar', 'hashes' => [['algo' => 1, 'value' => str_repeat('a', 40)]]];
+        Http::fake([
+            'api.curseforge.com/v1/mods/files' => Http::response(['data' => [
+                ['id' => 20, 'isAvailable' => false, 'downloadUrl' => 'https://edge.forgecdn.net/old.jar'] + $metadata,
+                ['id' => 21] + $metadata,
+                ['id' => 22] + $metadata,
+            ]]),
+            'api.curseforge.com/v1/mods' => Http::response(['data' => []]),
+            'api.curseforge.com/v1/mods/10/files/*/download-url' => Http::response([], 429),
+        ]);
+        $files = $this->source()->dependencyFiles([
+            ['project_id' => 10, 'file_id' => 20], ['project_id' => 10, 'file_id' => 21], ['project_id' => 10, 'file_id' => 22],
+        ]);
+
+        self::assertSame('file_unavailable', $files['10/20']->reason);
+        self::assertNull($files['10/20']->url);
+        self::assertFalse($files['10/20']->canUpload());
+        self::assertSame('api_rate_limited', $files['10/21']->reason);
+        self::assertSame('api_rate_limited', $files['10/22']->reason);
+        Http::assertSentCount(3);
+    }
+
+    public function test_a_rate_limited_project_lookup_is_not_mislabelled_as_a_distribution_block(): void
+    {
+        Http::preventStrayRequests();
+        Http::fake([
+            'api.curseforge.com/v1/mods/10/files/20' => Http::response(['data' => [
+                'id' => 20, 'modId' => 10, 'fileName' => 'mod.jar', 'downloadUrl' => null,
+                'hashes' => [['algo' => 1, 'value' => str_repeat('a', 40)]],
+            ]]),
+            'api.curseforge.com/v1/mods' => Http::response([], 429),
+        ]);
+
+        $file = $this->source()->getInstallFile(10, 20);
+        self::assertSame('api_rate_limited', $file->pendingReason());
+        self::assertFalse($file->canUpload());
+        Http::assertSentCount(2);
+    }
+
     private function source(): CurseForgeSource
     {
         $cache = new LaravelCacheRepository(new ArrayStore());

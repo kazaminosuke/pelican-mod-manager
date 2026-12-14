@@ -81,6 +81,8 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
      */
     protected const BULK_FILES_CHUNK_SIZE = 100;
 
+    private const PROVIDER_STOP_REASONS = ['api_rate_limited', 'api_authentication'];
+
     /**
      * CurseForge's ModsSearchSortField enum values used by the catalog sort
      * dropdown (1 Featured, 2 Popularity, 3 LastUpdated, 4 Name, 5 Author,
@@ -492,10 +494,12 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
                 $reason = null;
                 if ($file === null && $stopReason === null) {
                     try {
-                        $file = $this->getJson("/mods/{$projectId}/files/{$fileId}", timeoutSeconds: $this->remainingTimeout($deadline))['data'] ?? null;
+                        $file = $this->getJson("/mods/{$projectId}/files/{$fileId}", timeoutSeconds: min(10.0, $this->remainingTimeout($deadline)))['data'] ?? null;
                     } catch (Throwable $exception) {
                         $reason = $this->installFileFailureReason($exception);
-                        if ($reason !== 'api_not_found') {
+                        // A denial on this exact file's metadata URL says
+                        // nothing about other IDs in a successful batch.
+                        if (!in_array($reason, ['api_not_found', 'api_forbidden'], true)) {
                             $stopReason = $reason;
                         }
                     }
@@ -524,13 +528,20 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
                             $projects[(int) ($project['id'] ?? 0)] = $project;
                         }
                     }
-                } catch (Throwable) {
-                    // File identity and hashes do not depend on display metadata.
+                } catch (Throwable $exception) {
+                    // Display metadata is optional, but a provider-wide limit is not.
+                    $reason = $this->installFileFailureReason($exception);
+                    if (in_array($reason, self::PROVIDER_STOP_REASONS, true)) {
+                        $stopReason = $reason;
+                    }
                 }
             }
 
             foreach ($files as $key => $file) {
-                $resolved[$key] = $this->resolveInstallFile($file, $projects[(int) $file['modId']] ?? [], $deadline);
+                $resolved[$key] = $this->resolveInstallFile($file, $projects[(int) $file['modId']] ?? [], $deadline, $stopReason);
+                if (in_array($resolved[$key]->reason, self::PROVIDER_STOP_REASONS, true)) {
+                    $stopReason = $resolved[$key]->reason;
+                }
             }
         }
 
@@ -539,55 +550,39 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
 
     public function getInstallFile(int $projectId, int $fileId): CurseForgeFile
     {
-        if (!$this->isConfigured()) {
-            return new CurseForgeFile($projectId, $fileId, reason: 'api_unconfigured');
-        }
+        $files = $this->dependencyFiles([['project_id' => $projectId, 'file_id' => $fileId]]);
 
-        try {
-            $file = $this->getJson("/mods/{$projectId}/files/{$fileId}")['data'] ?? null;
-        } catch (Throwable $exception) {
-            return new CurseForgeFile($projectId, $fileId, reason: $this->installFileFailureReason($exception));
-        }
-
-        if ($file === null) {
-            return new CurseForgeFile($projectId, $fileId, reason: 'metadata_missing');
-        }
-
-        if (!is_array($file) || (int) ($file['id'] ?? 0) !== $fileId || (int) ($file['modId'] ?? 0) !== $projectId) {
-            return new CurseForgeFile($projectId, $fileId, reason: 'metadata_mismatch');
-        }
-
-        $project = [];
-        if (!ProjectArchive::isSafeHttpsDownloadUrl($file['downloadUrl'] ?? null)) {
-            try {
-                $projects = $this->getBulkMods([(string) $projectId], 5.0)['data'] ?? [];
-                foreach ($projects as $candidate) {
-                    if (is_array($candidate) && (int) ($candidate['id'] ?? 0) === $projectId) {
-                        $project = $candidate;
-                        break;
-                    }
-                }
-            } catch (Throwable) {
-                // Display metadata is optional when the file identity is confirmed.
-            }
-        }
-
-        return $this->resolveInstallFile($file, $project);
+        return $files["{$projectId}/{$fileId}"];
     }
 
     /** @param array<string, mixed> $file @param array<string, mixed> $project */
-    private function resolveInstallFile(array $file, array $project, ?float $deadline = null): CurseForgeFile
+    private function resolveInstallFile(array $file, array $project, float $deadline, ?string $stopReason): CurseForgeFile
     {
         $distribution = $project['allowModDistribution'] ?? null;
-        if (!ProjectArchive::isSafeHttpsDownloadUrl($file['downloadUrl'] ?? null) && $distribution !== false
-            && (!array_key_exists('downloadUrl', $file) || $distribution === true)) {
+        if (($file['isAvailable'] ?? true) === false) {
+            return $this->normalizeInstallFile($file, $project, 'file_unavailable');
+        }
+        if ($distribution === false) {
+            return $this->normalizeInstallFile($file, $project, 'distribution');
+        }
+        if (ProjectArchive::isSafeHttpsDownloadUrl($file['downloadUrl'] ?? null)) {
+            return $this->normalizeInstallFile($file, $project);
+        }
+        if ($stopReason !== null) {
+            return $this->normalizeInstallFile($file, $project, $stopReason);
+        }
+        if (!array_key_exists('downloadUrl', $file) || $distribution === true) {
             $projectId = (int) $file['modId'];
             $fileId = (int) $file['id'];
             try {
-                $timeout = $deadline === null ? 5.0 : min(5.0, $this->remainingTimeout($deadline));
-                $file['downloadUrl'] = $this->officialFileDownloadUrl($projectId, $fileId, $timeout) ?? ($file['downloadUrl'] ?? '');
+                $timeout = min(5.0, $this->remainingTimeout($deadline));
+                $file['downloadUrl'] = $this->officialFileDownloadUrl($projectId, $fileId, $timeout);
             } catch (Throwable $exception) {
-                return new CurseForgeFile($projectId, $fileId, reason: $this->installFileFailureReason($exception));
+                // Unlike a metadata denial, a denial here leaves the exact
+                // file identity and hashes available for manual verification.
+                $reason = $this->installFileFailureReason($exception);
+
+                return $this->normalizeInstallFile($file, $project, $reason === 'api_forbidden' ? 'download_forbidden' : $reason);
             }
         }
 
@@ -596,15 +591,7 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
 
     private function officialFileDownloadUrl(int $projectId, int $fileId, float $timeout = 5.0): ?string
     {
-        try {
-            $url = $this->getJson("/mods/{$projectId}/files/{$fileId}/download-url", timeoutSeconds: $timeout)['data'] ?? null;
-        } catch (RequestException $exception) {
-            if (!in_array($exception->response->status(), [403, 404, 410], true)) {
-                throw $exception;
-            }
-
-            return null;
-        }
+        $url = $this->getJson("/mods/{$projectId}/files/{$fileId}/download-url", timeoutSeconds: $timeout)['data'] ?? null;
 
         return ProjectArchive::isSafeHttpsDownloadUrl($url) ? $url : null;
     }
@@ -626,7 +613,7 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
     }
 
     /** @param array<string, mixed> $file @param array<string, mixed> $project */
-    private function normalizeInstallFile(array $file, array $project): CurseForgeFile
+    private function normalizeInstallFile(array $file, array $project, ?string $failure = null): CurseForgeFile
     {
         $name = $file['fileName'] ?? null;
         $filename = is_string($name) ? ProjectArchive::safeRelative($name) : null;
@@ -635,12 +622,13 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
             $filename = null;
         }
         $url = $file['downloadUrl'] ?? null;
-        $canDownload = $filename !== null && ProjectArchive::isSafeHttpsDownloadUrl($url);
+        $canDownload = $failure === null && $filename !== null && ProjectArchive::isSafeHttpsDownloadUrl($url);
         $reason = match (true) {
+            in_array($failure, self::PROVIDER_STOP_REASONS, true) => $failure,
             $filename === null => 'invalid_filename',
+            $failure !== null => $failure,
             $canDownload => null,
-            ($project['allowModDistribution'] ?? null) === false,
-            array_key_exists('downloadUrl', $file) && $url === null && ($project['allowModDistribution'] ?? null) !== true => 'distribution',
+            $url === null, $url === '' => 'download_unavailable',
             default => 'metadata_missing',
         };
         $id = (int) $file['id'];
@@ -848,7 +836,15 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
         }
 
         if (($url === null || $url === '') && $projectId !== null) {
-            $url = $this->officialFileDownloadUrl((int) $projectId, (int) $id);
+            try {
+                $url = $this->officialFileDownloadUrl((int) $projectId, (int) $id);
+            } catch (RequestException $exception) {
+                if (!in_array($exception->response->status(), [403, 404, 410], true)) {
+                    throw $exception;
+                }
+
+                return null;
+            }
         }
 
         if (!ProjectArchive::isSafeHttpsDownloadUrl($url)) {
