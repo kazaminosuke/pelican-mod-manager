@@ -11,6 +11,8 @@ use Illuminate\Support\Facades\Facade;
 use Illuminate\Translation\ArrayLoader;
 use Illuminate\Translation\Translator;
 use Kazaminosuke\ModManager\Contracts\ProjectSourceInterface;
+use Kazaminosuke\ModManager\Enums\InstalledUpdateStatus;
+use Kazaminosuke\ModManager\Enums\ProjectOperation;
 use Kazaminosuke\ModManager\Enums\ProjectSourceKey;
 use Kazaminosuke\ModManager\Enums\ProjectType;
 use Kazaminosuke\ModManager\Filament\Server\Pages\ModManagerPage;
@@ -34,6 +36,8 @@ final class TestableModManagerPage extends ModManagerPage
     public bool $returnNullInstalledOperationForTest = false;
 
     public int $installedScanRefreshesForTest = 0;
+
+    public ?bool $mayUpdateForTest = null;
 
     /** @param array<int, ProjectSourceInterface> $sources */
     public function __construct(private readonly array $sources = []) {}
@@ -124,6 +128,22 @@ final class TestableModManagerPage extends ModManagerPage
     public function formatExternalProjectDateForTest(mixed $value): string
     {
         return $this->formatExternalProjectDate($value);
+    }
+
+    protected function canManageCurrentProjectOperation(ProjectOperation $operation): bool
+    {
+        return $operation === ProjectOperation::Update && $this->mayUpdateForTest !== null
+            ? $this->mayUpdateForTest
+            : parent::canManageCurrentProjectOperation($operation);
+    }
+
+    /** @param array<string, mixed> $record */
+    public function availableUpdateDescriptionForTest(array $record): ?string
+    {
+        $this->mayUpdateForTest = true;
+        $this->updateStatusByKey['modrinth:project'] = InstalledUpdateStatus::Available;
+
+        return $this->projectRowDescription(['project_id' => 'project'] + $record);
     }
 
     public function truncateProjectDescriptionForTest(string $value): string
@@ -575,6 +595,14 @@ class ModManagerPagePayloadTest extends TestCase
         self::assertSame('', $page->formatExternalProjectDateForTest('not-a-date'));
         self::assertSame('', $page->formatExternalProjectDateForTest(''));
         self::assertNotSame('', $page->formatExternalProjectDateForTest('2026-08-01T00:00:00Z'));
+    }
+
+    public function test_update_icon_does_not_duplicate_version_text_in_project_description(): void
+    {
+        $page = new TestableModManagerPage();
+
+        self::assertSame('Project summary', $page->availableUpdateDescriptionForTest(['description' => 'Project summary']));
+        self::assertNull($page->availableUpdateDescriptionForTest([]));
     }
 
     public function test_installed_search_and_description_helpers_are_unicode_safe(): void

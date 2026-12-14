@@ -2768,7 +2768,7 @@ class ModManagerPage extends Page implements HasTable
     }
 
     /**
-     * Include the result beside the project, not just on an icon hidden from
+     * Keep status text when the update icon cannot convey it, including for
      * read-only users. Both list and tile previews render plain escaped text.
      *
      * @param array<string, mixed> $record
@@ -2787,7 +2787,8 @@ class ModManagerPage extends Page implements HasTable
         $source = $record['source'] ?? ProjectSourceKey::Modrinth->value;
         $key = "$source:$projectId";
         $status = $this->updateStatusByKey[$key] ?? null;
-        if ($status === null) {
+        if ($status === null || ($status === InstalledUpdateStatus::Available
+            && $this->canManageCurrentProjectOperation(ProjectOperation::Update))) {
             return $description;
         }
 
