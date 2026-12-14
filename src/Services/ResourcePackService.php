@@ -60,6 +60,35 @@ final class ResourcePackService
     }
 
     /**
+     * Only report a managed pack as active while the actual Minecraft
+     * settings agree with its provenance. A manually changed URL must never
+     * inherit the old project's actions, nor should we fetch arbitrary URLs.
+     *
+     * @return array<string, mixed>|null
+     */
+    public function getActive(Server $server, DaemonFileRepository $fileRepository): ?array
+    {
+        $installed = $this->getInstalled($server, $fileRepository);
+        if ($installed === null) {
+            return null;
+        }
+
+        $properties = $fileRepository->setServer($server)->getContent('server.properties');
+        $settings = [];
+        foreach (preg_split('/\r\n|\n|\r/', $properties) ?: [] as $line) {
+            if (preg_match('/^\s*(resource-pack(?:-sha1)?)\s*[=:]\s*(.*)$/', $line, $matches) === 1) {
+                // Java Properties re-escapes delimiters when Minecraft saves.
+                $settings[$matches[1]] = strtr(trim($matches[2]), ['\\:' => ':', '\\=' => '=', '\\\\' => '\\']);
+            }
+        }
+
+        return ($settings['resource-pack'] ?? '') === $installed['url']
+            && strtolower($settings['resource-pack-sha1'] ?? '') === $installed['sha1']
+            ? $installed
+            : null;
+    }
+
+    /**
      * @param array<string, mixed> $record
      * @param array<string, mixed> $versionData
      * @param array<string, mixed> $primaryFile

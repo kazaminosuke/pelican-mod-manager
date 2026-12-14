@@ -13,12 +13,16 @@ use Illuminate\Support\Facades\Facade;
 use Kazaminosuke\ModManager\Contracts\ProjectSourceInterface;
 use Kazaminosuke\ModManager\Enums\ProjectSourceKey;
 use Kazaminosuke\ModManager\Enums\ProjectType;
+use Kazaminosuke\ModManager\Filament\Server\Pages\ModManagerPage;
 use Kazaminosuke\ModManager\Repositories\InstalledMetadataRepository;
+use Kazaminosuke\ModManager\Services\InstalledOperationManager;
 use Kazaminosuke\ModManager\Services\InstalledProjectService;
 use Kazaminosuke\ModManager\Support\InstalledMetadataDocument;
 use Kazaminosuke\ModManager\Support\InstalledMetadataReadResult;
 use Kazaminosuke\ModManager\Support\InstalledMetadataReadStatus;
+use Kazaminosuke\ModManager\Support\InstalledOperationLease;
 use Kazaminosuke\ModManager\Support\InstalledScanResult;
+use Kazaminosuke\ModManager\Support\PluginBackgroundRunner;
 use Kazaminosuke\ModManager\Support\ProjectSourceRegistry;
 use Mockery;
 use PHPUnit\Framework\TestCase;
@@ -92,6 +96,180 @@ final class InstalledScanRevalidationTest extends TestCase
         self::assertSame(['mystery.jar', 'added.jar'], $result->unknownFiles);
         self::assertSame(3, $result->diskFileCount);
         self::assertSame(1, $scan['service']->hashedFiles);
+    }
+
+    public function test_idle_installed_page_detects_external_plugin_and_refreshes_after_one_background_scan(): void
+    {
+        $scan = $this->scanFixture(lookupCalls: 1);
+        $server = $scan['server'];
+        $files = $scan['files'];
+        $files->shouldReceive('getDirectory')->with('plugins')->times(3)->andReturn(
+            [],
+            [['name' => 'Added.JAR', 'file' => true, 'size' => 30, 'modified' => 'now']],
+        );
+        $service = $scan['service'];
+        $baseline = $service->scanAndImportModsResult($server, $files, ProjectType::Plugin);
+        self::assertTrue($baseline->isFresh());
+        self::assertSame(0, $baseline->diskFileCount);
+
+        $runner = PluginBackgroundRunner::fake();
+        $leases = new InstalledOperationLease($this->cache);
+        $manager = new InstalledOperationManager($this->cache, app('config'), $leases, $runner);
+        $filament = Mockery::mock();
+        $filament->shouldReceive('getTenant')->andReturn($server);
+        app()->instance('filament', $filament);
+        app()->instance(InstalledOperationManager::class, $manager);
+        app()->instance(InstalledProjectService::class, $service);
+        app()->instance(DaemonFileRepository::class, $files);
+
+        $page = new class extends ModManagerPage
+        {
+            public bool $allowed = true;
+
+            public int $flushes = 0;
+
+            public static function detectProjectType(Server $server): ?ProjectType
+            {
+                return ProjectType::Plugin;
+            }
+
+            public function polling(): array
+            {
+                return $this->tablePollingAttributes();
+            }
+
+            public function loadCachedCount(): void
+            {
+                $this->refreshInstalledScanDataReady();
+            }
+
+            protected function canScanInstalledProjects(): bool
+            {
+                return $this->allowed;
+            }
+
+            protected function actorUserIdForScan(): ?int
+            {
+                return 7;
+            }
+
+            protected function currentLivewireCallMethods(): array
+            {
+                return ['pollInstalledChanges'];
+            }
+
+            public function skipRender($html = null)
+            {
+                return $this;
+            }
+
+            public function flushCachedTableRecords(): void
+            {
+                $this->flushes++;
+            }
+        };
+        $page->activeTab = 'installed';
+        $page->loadCachedCount();
+        $page->allowed = false;
+        self::assertSame([], $page->polling());
+        $page->pollInstalledChanges();
+        self::assertCount(0, $runner->spawned);
+
+        $page->allowed = true;
+        self::assertSame(['wire:poll.20s.visible' => 'pollInstalledChanges'], $page->polling());
+        $page->pollInstalledChanges();
+        self::assertSame(['wire:poll.2s' => 'pollInstalledOperation'], $page->polling());
+        self::assertCount(1, $runner->spawned);
+        self::assertSame(0, $service->hashedFiles, 'A directory probe never downloads plugin contents.');
+        self::assertSame(0, $page->installedFilesCount, 'Keep the last result until the worker commits.');
+
+        $payload = $runner->spawned[0]['payload'];
+        self::assertFalse($payload['force']);
+        self::assertSame(7, $payload['actor_user_id']);
+        $claim = $manager->claimQueuedScan(42, ProjectType::Plugin, $payload['dispatch_token']);
+        self::assertSame('claimed', $claim['status']);
+        self::assertTrue($claim['state']->isBackground());
+        $result = $service->scanAndImportModsResult($server, $files, ProjectType::Plugin, revalidate: true);
+        self::assertTrue($result->successful);
+        self::assertSame(['Added.JAR'], $result->unknownFiles);
+        self::assertSame(1, $service->hashedFiles);
+        $manager->complete(42, ProjectType::Plugin, InstalledOperationManager::OPERATION_SCAN, [], $claim['lease_token']);
+        $manager->releasePendingDispatch(42, ProjectType::Plugin, InstalledOperationManager::OPERATION_SCAN, $payload['dispatch_token']);
+        $page->pollInstalledOperation();
+        self::assertSame(1, $page->installedFilesCount);
+        self::assertSame(1, $page->flushes);
+        self::assertSame(['wire:poll.20s.visible' => 'pollInstalledChanges'], $page->polling());
+    }
+
+    public function test_same_count_replacement_bypasses_freshness_without_downloading_unchanged_files(): void
+    {
+        $scan = $this->scanFixture(lookupCalls: 1);
+        $service = $scan['service'];
+        $previous = $service->scanAndImportModsResult($scan['server'], $scan['files'], ProjectType::Mod);
+        self::assertNotNull($previous->directoryFingerprint);
+        $response = [
+            ['name' => 'mystery.jar', 'size' => 20, 'modified' => '2026-07-02T00:00:00Z', 'file' => true],
+            ['name' => 'sodium.jar', 'size' => 10, 'modified' => '2026-07-01T00:00:00Z', 'file' => true],
+            ['name' => 'config.jar', 'directory' => true],
+            ['name' => 'config.json'],
+            ['name' => 'link.jar', 'symlink' => true],
+            ['name' => 'disabled.jar.disabled'],
+        ];
+        $changed = $response;
+        $changed[1]['modified'] = '2026-09-01T00:00:00Z';
+        $files = Mockery::mock(DaemonFileRepository::class);
+        $files->shouldReceive('setServer')->andReturnSelf();
+        $files->shouldReceive('getDirectory')->with('mods')->times(3)->andReturn($response, $changed);
+
+        self::assertSame($previous->directoryFingerprint, $service->probeDirectory($scan['server'], $files, ProjectType::Mod));
+        $newFingerprint = $service->probeDirectory($scan['server'], $files, ProjectType::Mod);
+        self::assertNotSame($previous->directoryFingerprint, $newFingerprint);
+        self::assertSame(0, $service->hashedFiles);
+
+        $result = $service->scanAndImportModsResult($scan['server'], $files, ProjectType::Mod, revalidate: true);
+        self::assertSame(1, $service->hashedFiles);
+        self::assertSame(2, $result->diskFileCount);
+        self::assertSame(['mystery.jar', 'sodium.jar'], $result->unknownFiles);
+        self::assertSame([], $scan['written']()->installedMods());
+        self::assertSame($newFingerprint, $result->directoryFingerprint);
+    }
+
+    public function test_external_deletion_of_the_last_tracked_file_drops_it_without_a_download(): void
+    {
+        $scan = $this->scanFixture(lookupCalls: 0);
+        $service = $scan['service'];
+        $previous = $service->scanAndImportModsResult($scan['server'], $scan['files'], ProjectType::Mod);
+        $files = Mockery::mock(DaemonFileRepository::class);
+        $files->shouldReceive('setServer')->andReturnSelf();
+        $files->shouldReceive('getDirectory')->with('mods')->andReturn([]);
+
+        self::assertNotSame($previous->directoryFingerprint, $service->probeDirectory($scan['server'], $files, ProjectType::Mod));
+        $result = $service->scanAndImportModsResult($scan['server'], $files, ProjectType::Mod, revalidate: true);
+
+        self::assertSame(0, $service->hashedFiles);
+        self::assertSame(0, $result->diskFileCount);
+        self::assertSame([], $scan['written']()->installedMods());
+        self::assertSame([], $scan['written']()->unresolvedFiles());
+    }
+
+    public function test_datapack_check_uses_current_world_and_only_regular_zip_files(): void
+    {
+        $service = $this->scriptedService([]);
+        $server = $this->server();
+        $files = Mockery::mock(DaemonFileRepository::class);
+        $files->shouldReceive('setServer')->andReturnSelf();
+        $files->shouldReceive('getContent')->once()->with('server.properties')->andReturn("level-name=myworld\n");
+        $files->shouldReceive('getDirectory')->with('myworld/datapacks')->times(4)->andReturn(
+            [],
+            [['name' => 'not-a-pack.jar'], ['name' => 'folder.zip', 'file' => false]],
+            [['name' => 'pack.ZIP', 'size' => 42, 'modified' => 'now']],
+            ['error' => 'unavailable'],
+        );
+        $empty = $service->probeDirectory($server, $files, ProjectType::Datapack);
+        self::assertNotNull($empty);
+        self::assertSame($empty, $service->probeDirectory($server, $files, ProjectType::Datapack));
+        self::assertNotSame($empty, $service->probeDirectory($server, $files, ProjectType::Datapack));
+        self::assertNull($service->probeDirectory($server, $files, ProjectType::Datapack));
     }
 
     public function test_file_recorded_by_an_install_is_trusted_by_its_signature(): void
@@ -291,6 +469,7 @@ final class InstalledScanRevalidationTest extends TestCase
         $source->shouldReceive('findVersionsByHash')->times($lookupCalls)->andReturn([]);
         $registry = Mockery::mock(ProjectSourceRegistry::class);
         $registry->shouldReceive('availableFor')->andReturn([$source]);
+        $registry->shouldReceive('get')->with(ProjectSourceKey::Spigot)->andReturnNull();
 
         return [
             'service' => new RevalidationTestService($registry, $metadata),

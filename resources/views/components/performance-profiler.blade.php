@@ -35,7 +35,7 @@
 
         const HISTORY_KEY = 'mmrPerfHistory';
         const MAX_HISTORY = 25;
-        const POLL_METHODS = new Set(['pollInstalledOperation', 'pollEnrichment']);
+        const POLL_METHODS = new Set(['pollInstalledOperation', 'pollEnrichment', 'pollInstalledChanges']);
         const IMAGE_SELECTOR = '.mmr-table-scroll-ctn .mmr-project-icon-cell .fi-ta-image img';
         const initial = @json($initial);
         const panel = document.getElementById('mmr-perf');

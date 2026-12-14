@@ -73,6 +73,7 @@ use Kazaminosuke\ModManager\ModManagerPlugin;
 use Kazaminosuke\ModManager\Services\CurseForgeManualFiles;
 use Kazaminosuke\ModManager\Services\InstalledOperationManager;
 use Kazaminosuke\ModManager\Services\InstalledProjectMutationService;
+use Kazaminosuke\ModManager\Services\InstalledProjectService;
 use Kazaminosuke\ModManager\Services\ModpackCatalog;
 use Kazaminosuke\ModManager\Services\ModpackDeployment;
 use Kazaminosuke\ModManager\Services\ModpackInstallCoordinator;
@@ -262,6 +263,10 @@ class ModManagerPage extends Page implements HasTable
 
     /** Enable polling only while an Installed operation needs observation. */
     public bool $pollInstalledOperations = false;
+
+    /** Detect a scan completed by another browser even when the count is unchanged. */
+    #[Locked]
+    public ?string $installedInventorySignature = null;
 
     /**
      * Enable a coarser, independent poll only while the Installed tab has
@@ -583,7 +588,7 @@ class ModManagerPage extends Page implements HasTable
         }
 
         foreach ($methods as $method) {
-            if (!in_array($method, ['pollInstalledOperation', 'pollEnrichment'], true)) {
+            if (!in_array($method, ['pollInstalledOperation', 'pollEnrichment', 'pollInstalledChanges'], true)) {
                 return true;
             }
         }
@@ -624,6 +629,7 @@ class ModManagerPage extends Page implements HasTable
         $this->catalogPage = $this->normalizeCatalogPage($this->catalogPage, $this->source);
         $this->paginators[self::TABLE_PAGINATOR_NAME] = $this->catalogPage;
         $this->refreshInstalledOperationState();
+        $this->scheduleInstalledDirectoryCheck();
 
         $this->catalogWarmPending = true;
     }
@@ -993,6 +999,7 @@ class ModManagerPage extends Page implements HasTable
 
     protected function setInstalledScanResult(?InstalledScanResult $scanResult): void
     {
+        $this->installedInventorySignature = $scanResult === null ? null : hash('sha256', serialize($scanResult->toCachePayload()));
         $this->loadedInstalledScanResult = $scanResult;
         $this->installedScanDataReady = $scanResult !== null;
         $this->installedFilesCount = $scanResult?->diskFileCount;
@@ -1111,6 +1118,7 @@ class ModManagerPage extends Page implements HasTable
         $this->refreshInstalledScanDataReady();
         $this->warmInstalledStateIfMissing();
         $this->refreshInstalledOperationState();
+        $this->scheduleInstalledDirectoryCheck();
 
         // Category IDs and the Modrinth-only environment filter are scoped to
         // a source tab, so discard them before Filament rebuilds the form.
@@ -1619,7 +1627,7 @@ class ModManagerPage extends Page implements HasTable
 
             if ($type === ProjectType::ResourcePack) {
                 $generation = CacheVersion::hydration($server);
-                $cacheKey = "installed_metadata_display:v2:{$server->id}:resourcepack:{$generation}";
+                $cacheKey = "installed_metadata_display:v3:{$server->id}:resourcepack:{$generation}";
                 $cached = Cache::get($cacheKey);
 
                 if (is_array($cached)) {
@@ -1629,12 +1637,12 @@ class ModManagerPage extends Page implements HasTable
                     $this->installedMetadataReadFailed = false;
                 } else {
                     try {
-                        $installed = app(ResourcePackService::class)->getInstalled($server, $fileRepository);
+                        $installed = app(ResourcePackService::class)->getActive($server, $fileRepository);
                         $this->installedModsMetadata = $installed === null ? [] : [$installed];
                         $this->installedFilesCount = $installed === null ? 0 : 1;
                         $this->installedScanDataReady = true;
                         $this->installedMetadataReadFailed = false;
-                        Cache::put($cacheKey, $this->installedModsMetadata, now()->addHour());
+                        Cache::put($cacheKey, $this->installedModsMetadata, InstalledOperationManager::DIRECTORY_PROBE_INTERVAL_SECONDS);
                     } catch (Exception $exception) {
                         if (function_exists('report') && app()->bound(ExceptionHandler::class)) {
                             report($exception);
@@ -1647,6 +1655,7 @@ class ModManagerPage extends Page implements HasTable
                 }
 
                 if ($this->installedScanDataReady) {
+                    $this->installedInventorySignature = hash('sha256', serialize($this->installedModsMetadata));
                     app(InstalledMetadataIndex::class)->prime(
                         $server,
                         ProjectType::ResourcePack,
@@ -2360,7 +2369,14 @@ class ModManagerPage extends Page implements HasTable
         ProjectType $type,
     ): void {
         if ($type === ProjectType::ResourcePack) {
-            app(ResourcePackService::class)->uninstall($server, $fileRepository);
+            $packs = app(ResourcePackService::class);
+            $active = $packs->getActive($server, $fileRepository);
+            if ($active === null || $active['source'] !== ($record['source'] ?? null)
+                || $active['project_id'] !== ($record['project_id'] ?? null)) {
+                throw new Exception('The active resource pack has changed.');
+            }
+
+            $packs->uninstall($server, $fileRepository);
             $this->forgetInstalledModsMetadata();
             $this->forgetVersionCaches();
             $this->installedFilesCount = 0;
@@ -5149,6 +5165,10 @@ class ModManagerPage extends Page implements HasTable
             return ['wire:poll.10s' => 'pollEnrichment'];
         }
 
+        if ($this->activeTab === 'installed' && $this->canScanInstalledProjects()) {
+            return ['wire:poll.20s.visible' => 'pollInstalledChanges'];
+        }
+
         return [];
     }
 
@@ -5352,6 +5372,70 @@ class ModManagerPage extends Page implements HasTable
         $this->installedScanCompletion = $state->toCachePayload();
     }
 
+    /** Let the cached table paint first, without waiting for Wings on mount or a tab change. */
+    private function scheduleInstalledDirectoryCheck(): void
+    {
+        if ($this->loadedInstalledScanResult !== null && !$this->pollInstalledOperations && $this->canScanInstalledProjects()) {
+            $this->js('$wire.pollInstalledChanges()');
+        }
+    }
+
+    public function pollInstalledChanges(): void
+    {
+        // A post-render check may be bundled with Filament's deferred
+        // loadTable or another action. Never suppress that action's render.
+        if (!$this->checkInstalledChanges() && $this->currentLivewireCallMethods() === ['pollInstalledChanges']) {
+            $this->skipRender();
+        }
+    }
+
+    private function checkInstalledChanges(): bool
+    {
+        if ($this->pollInstalledOperations || !$this->canScanInstalledProjects()) {
+            return false;
+        }
+
+        /** @var Server $server */
+        $server = Filament::getTenant();
+        $type = static::detectProjectType($server);
+        $actor = $this->actorUserIdForScan();
+        if (!$type || !$actor) {
+            return false;
+        }
+
+        $before = $this->installedInventorySignature;
+        if ($type === ProjectType::ResourcePack && app(InstalledOperationLease::class)->isHeld((int) $server->getKey(), $type)) {
+            return false;
+        }
+
+        $this->refreshInstalledScanDataReady();
+        if ($type->usesArchiveMetadata()) {
+            $state = app(InstalledOperationManager::class)->watchInstalledDirectory(
+                $server,
+                $type,
+                $this->loadedInstalledScanResult,
+                $actor,
+                static fn (): ?string => app(InstalledProjectService::class)->probeDirectory(
+                    $server,
+                    app(DaemonFileRepository::class),
+                    $type,
+                ),
+            );
+            if ($state?->isActive()) {
+                $this->setInstalledOperationState($state);
+            }
+        }
+
+        if ($before !== $this->installedInventorySignature) {
+            $this->forgetVersionCaches();
+            $this->flushCachedTableRecords();
+
+            return true;
+        }
+
+        return $this->pollInstalledOperations;
+    }
+
     public function pollInstalledOperation(): void
     {
         $previousOperation = $this->installedOperation;
@@ -5469,6 +5553,12 @@ class ModManagerPage extends Page implements HasTable
             $this->installedEnrichmentSignature = $signature;
             $this->flushCachedTableRecords();
 
+            return;
+        }
+
+        // Reuse the active timer while enrichment is pending instead of
+        // starving directory checks or adding a second concurrent timer.
+        if ($this->checkInstalledChanges()) {
             return;
         }
 

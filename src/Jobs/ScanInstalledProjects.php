@@ -191,6 +191,7 @@ final class ScanInstalledProjects
                 $force,
                 $onProgress,
                 $heartbeat,
+                revalidate: true,
             );
 
             if (!$result->successful && $result->failure === 'scan_ownership_lost') {

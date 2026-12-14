@@ -3,6 +3,7 @@
 namespace Kazaminosuke\ModManager\Services;
 
 use App\Models\Server;
+use Closure;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
@@ -36,6 +37,9 @@ final class InstalledOperationManager
 
     /** Minimum spacing between automatic (page-triggered) scans. */
     public const AUTOMATIC_SCAN_INTERVAL_SECONDS = 300;
+
+    /** Share a cheap directory check across users, tabs and enrichment polls. */
+    public const DIRECTORY_PROBE_INTERVAL_SECONDS = 10;
 
     /**
      * Persist running progress at most this often. The first update and the
@@ -294,6 +298,69 @@ final class InstalledOperationManager
         }
 
         return $dispatch;
+    }
+
+    /**
+     * Check for external changes after the initial render and while Installed
+     * is visible. A new listing is evidence of a change, not a retry of the
+     * last scan, so it can bypass both freshness and the automatic cooldown.
+     * Never invalidate the displayable cache in the request.
+     *
+     * @param  Closure(): ?string  $readFingerprint
+     */
+    public function watchInstalledDirectory(
+        Server|int $server,
+        ProjectType $type,
+        ?InstalledScanResult $cached,
+        int $actorUserId,
+        Closure $readFingerprint,
+    ): ?InstalledOperationState {
+        if (!$type->usesArchiveMetadata() || $actorUserId < 1 || !$this->supportsAsyncDispatch()) {
+            return null;
+        }
+
+        $serverId = $this->serverId($server);
+        if ($this->leases->isHeld($serverId, $type)
+            || $this->cache->has($this->pendingKey($serverId, $type, self::OPERATION_SCAN))) {
+            return null;
+        }
+
+        $due = $this->dispatchScanIfDue($serverId, $type, $cached, $actorUserId);
+        if ($due !== null) {
+            return $due['state'];
+        }
+
+        // A legacy/managed fresh result without a digest needs one baseline
+        // scan. A stale result without one is already on the retry timer.
+        if ($cached === null || (!$cached->isFresh() && $cached->directoryFingerprint === null)) {
+            return null;
+        }
+
+        $key = $this->cacheKey($serverId, $type, self::OPERATION_SCAN).':probe';
+        if (!$this->cache->add($key, true, self::DIRECTORY_PROBE_INTERVAL_SECONDS)) {
+            return null;
+        }
+
+        $current = $readFingerprint();
+        if ($current === null || $current === $cached->directoryFingerprint || $this->leases->isHeld($serverId, $type)) {
+            return null;
+        }
+
+        // Respect the normal backoff if Wings can list the folder but the
+        // worker cannot read/save metadata. A different listing may retry now.
+        $attempt = $key.':attempt';
+        $signature = [$cached->checkedAt, $cached->directoryFingerprint, $current];
+        if ($this->cache->get($attempt) === $signature) {
+            return null;
+        }
+
+        $dispatch = $this->dispatchScan($serverId, $type, actorUserId: $actorUserId, background: true);
+        if ($dispatch['dispatched']) {
+            $this->cache->put($attempt, $signature, self::AUTOMATIC_SCAN_INTERVAL_SECONDS);
+            $this->cache->put($this->cacheKey($serverId, $type, self::OPERATION_SCAN).':auto', true, self::AUTOMATIC_SCAN_INTERVAL_SECONDS);
+        }
+
+        return $dispatch['state'];
     }
 
     /**

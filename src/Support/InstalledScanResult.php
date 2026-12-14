@@ -5,9 +5,10 @@ namespace Kazaminosuke\ModManager\Support;
 final class InstalledScanResult
 {
     /**
-     * A cached result younger than this is trusted as-is. An older one is
+     * A cached result younger than this skips routine scans. An older one is
      * still displayed, while a background scan compares the Wings directory
-     * listing with the recorded file signatures to pick up external changes.
+     * listing with recorded signatures. A changed listing can trigger an
+     * earlier incremental scan without dropping the last known good result.
      */
     public const FRESH_SECONDS = 600;
 
@@ -19,18 +20,19 @@ final class InstalledScanResult
         public readonly bool $cacheHit = false,
         public readonly ?string $failure = null,
         public readonly ?int $checkedAt = null,
+        public readonly ?string $directoryFingerprint = null,
     ) {}
 
     /** @param array<int, string> $unknownFiles */
-    public static function success(array $unknownFiles, int $diskFileCount, ?int $checkedAt = null): self
+    public static function success(array $unknownFiles, int $diskFileCount, ?int $checkedAt = null, ?string $directoryFingerprint = null): self
     {
-        return new self(true, array_values($unknownFiles), $diskFileCount, checkedAt: $checkedAt ?? time());
+        return new self(true, array_values($unknownFiles), $diskFileCount, checkedAt: $checkedAt ?? time(), directoryFingerprint: $directoryFingerprint);
     }
 
     /** @param array<int, string> $unknownFiles */
-    public static function failed(string $failure, array $unknownFiles = [], int $diskFileCount = 0): self
+    public static function failed(string $failure, array $unknownFiles = [], int $diskFileCount = 0, ?string $directoryFingerprint = null): self
     {
-        return new self(false, array_values($unknownFiles), $diskFileCount, failure: $failure);
+        return new self(false, array_values($unknownFiles), $diskFileCount, failure: $failure, directoryFingerprint: $directoryFingerprint);
     }
 
     public function asCacheHit(): self
@@ -42,6 +44,7 @@ final class InstalledScanResult
             cacheHit: true,
             failure: $this->failure,
             checkedAt: $this->checkedAt,
+            directoryFingerprint: $this->directoryFingerprint,
         );
     }
 
@@ -57,6 +60,7 @@ final class InstalledScanResult
             diskFileCount: $this->diskFileCount,
             cacheHit: $this->cacheHit,
             checkedAt: null,
+            directoryFingerprint: $this->directoryFingerprint,
         );
     }
 
@@ -70,7 +74,8 @@ final class InstalledScanResult
      * Apply one managed file change (install, update, or removal) without a
      * rescan. The count follows the directory: a filename that was not on
      * disk adds a file, a removed one drops it, and replacing a file in place
-     * changes nothing. The freshness of the rest of the listing is kept.
+     * changes nothing. Keep freshness, but discard the old directory digest:
+     * the next listing check must establish a new baseline.
      */
     public function withFileChange(?string $addedFilename, ?string $removedFilename, bool $addedExisted): self
     {
@@ -114,6 +119,7 @@ final class InstalledScanResult
             'unknown_files' => $this->unknownFiles,
             'disk_file_count' => $this->diskFileCount,
             'checked_at' => $this->checkedAt,
+            'directory_fingerprint' => $this->directoryFingerprint,
         ];
     }
 
@@ -143,6 +149,7 @@ final class InstalledScanResult
             unknownFiles: $unknownFiles,
             diskFileCount: $payload['disk_file_count'],
             checkedAt: is_int($checkedAt) ? $checkedAt : null,
+            directoryFingerprint: is_string($payload['directory_fingerprint'] ?? null) ? $payload['directory_fingerprint'] : null,
         ))->asCacheHit();
     }
 }

@@ -118,7 +118,8 @@ class InstalledProjectService
      * Wings directory listing and one metadata read.
      *
      * `$force` (an explicit rescan) ignores a fresh cache and re-identifies
-     * unknown files that were checked recently.
+     * unknown files that were checked recently. A queued directory change
+     * uses only $revalidate: bypass freshness, but keep unknown-file cooldowns.
      *
      * @param  (Closure(int, int): void)|null  $onProgress
      * @param  (Closure(): bool)|null  $heartbeat
@@ -130,6 +131,7 @@ class InstalledProjectService
         bool $force = false,
         ?Closure $onProgress = null,
         ?Closure $heartbeat = null,
+        bool $revalidate = false,
     ): InstalledScanResult {
         set_time_limit(240);
 
@@ -147,7 +149,7 @@ class InstalledProjectService
         $scanExecuted = false;
         $this->hashScanWingsGetCount = 0;
 
-        if (!$force && $cachedResult?->isFresh()) {
+        if (!$force && !$revalidate && $cachedResult?->isFresh()) {
             $result = $cachedResult;
         } else {
             $lock = Cache::lock($cacheKey.':lock', self::HASH_SCAN_LOCK_SECONDS);
@@ -158,7 +160,7 @@ class InstalledProjectService
                 try {
                     $cachedAfterLock = InstalledScanResult::fromCache(Cache::get($cacheKey));
 
-                    if (!$force && $cachedAfterLock?->isFresh()) {
+                    if (!$force && !$revalidate && $cachedAfterLock?->isFresh()) {
                         $result = $cachedAfterLock;
                     } else {
                         $scanExecuted = true;
@@ -209,6 +211,7 @@ class InstalledProjectService
             in_array($result->failure, self::PARTIAL_SCAN_FAILURES, true) => InstalledScanResult::success(
                 $result->unknownFiles,
                 $result->diskFileCount,
+                directoryFingerprint: $result->directoryFingerprint,
             )->asStale(),
             default => null,
         };
@@ -256,9 +259,9 @@ class InstalledProjectService
     public static function fileSignatureFromListing(array $item): ?array
     {
         $size = $item['size'] ?? null;
-        $modified = $item['modified'] ?? null;
+        $modified = $item['modified'] ?? $item['modified_at'] ?? null;
 
-        if (!is_numeric($size) || (!is_string($modified) && !is_numeric($modified))) {
+        if (!is_numeric($size) || (int) $size < 0 || $modified === '' || (!is_string($modified) && !is_numeric($modified))) {
             return null;
         }
 
@@ -385,6 +388,91 @@ class InstalledProjectService
     }
 
     /**
+     * A read-only probe for the page. Never hash/download archives, read
+     * metadata or hold a mutation lease here. The worker lists again under
+     * its lease so a probe racing a write cannot commit an obsolete listing.
+     */
+    public function probeDirectory(Server $server, DaemonFileRepository $fileRepository, ProjectType $type): ?string
+    {
+        $this->assertArchiveMetadataType($type);
+
+        try {
+            $folder = $this->getProjectFolder($server, $fileRepository, $type);
+            $listing = $fileRepository->setServer($server)->getDirectory($folder);
+        } catch (Throwable $exception) {
+            report($exception);
+
+            return null;
+        }
+
+        $files = $this->archiveListing($listing, $type);
+
+        return $files === null ? null : $this->directoryFingerprint($folder, $files);
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $directoryContents
+     * @return array<string, array{filename: string, file_signature: array{size: int, modified_at: string}|null}>|null
+     */
+    private function archiveListing(array $directoryContents, ProjectType $type): ?array
+    {
+        if (!array_is_list($directoryContents)) {
+            return null;
+        }
+
+        $extension = $type->getFileExtension();
+        $diskFiles = [];
+
+        foreach ($directoryContents as $item) {
+            if (!is_array($item) || !is_string($item['name'] ?? null) || $item['name'] === '') {
+                return null;
+            }
+
+            if (!str_ends_with(strtolower($item['name']), $extension)
+                || ($item['directory'] ?? $item['is_directory'] ?? false) === true
+                || ($item['symlink'] ?? $item['is_symlink'] ?? false) === true
+                || ($item['file'] ?? $item['is_file'] ?? true) !== true
+                || strpbrk($item['name'], "/\\\0") !== false) {
+                continue;
+            }
+
+            $filename = $item['name'];
+            $key = strtolower($filename);
+            $signature = $this->normalizeFileSignature($item);
+
+            // A case-insensitive filename collision is not safe to identify by
+            // the persisted index. Keep the first display name, but force a
+            // fresh hash by discarding its reusable signature.
+            if (isset($diskFiles[$key])) {
+                $diskFiles[$key]['file_signature'] = null;
+
+                continue;
+            }
+
+            $diskFiles[$key] = [
+                'filename' => $filename,
+                'file_signature' => $signature,
+            ];
+        }
+
+        return $diskFiles;
+    }
+
+    /**
+     * Exclude unrelated files (especially the metadata we write ourselves)
+     * and listing order. Include the actual world folder, spelling and mtime
+     * so same-count replacements and case-only renames are visible.
+     *
+     * @param  array<string, array{filename: string, file_signature: array{size: int, modified_at: string}|null}>  $files
+     */
+    private function directoryFingerprint(string $folder, array $files): string
+    {
+        ksort($files, SORT_STRING);
+
+        return hash('sha256', serialize([$folder, $files]));
+    }
+
+    /**
      * @param  (Closure(int, int): void)|null  $onProgress
      * @param  (Closure(): bool)|null  $heartbeat
      */
@@ -442,41 +530,12 @@ class InstalledProjectService
             return InstalledScanResult::failed('wings_directory_unavailable');
         }
 
-        if (!is_array($directoryContents) || isset($directoryContents['error'])) {
+        $diskFiles = $this->archiveListing($directoryContents, $type);
+        if ($diskFiles === null) {
             return InstalledScanResult::failed('wings_directory_invalid');
         }
 
-        $extension = $type->getFileExtension();
-        $diskFiles = [];
-
-        foreach ($directoryContents as $item) {
-            if (!is_array($item)
-                || !is_string($item['name'] ?? null)
-                || !str($item['name'])->lower()->endsWith($extension)
-                || ($item['directory'] ?? false) === true
-                || (array_key_exists('file', $item) && $item['file'] !== true)) {
-                continue;
-            }
-
-            $filename = $item['name'];
-            $key = strtolower($filename);
-            $signature = $this->normalizeFileSignature($item);
-
-            // A case-insensitive filename collision is not safe to identify by
-            // the persisted index. Keep the first display name, but force a
-            // fresh hash by discarding its reusable signature.
-            if (isset($diskFiles[$key])) {
-                $diskFiles[$key]['file_signature'] = null;
-
-                continue;
-            }
-
-            $diskFiles[$key] = [
-                'filename' => $filename,
-                'file_signature' => $signature,
-            ];
-        }
-
+        $directoryFingerprint = $this->directoryFingerprint($folder, $diskFiles);
         $totalDiskFiles = count($diskFiles);
         $reportProgress(0, $totalDiskFiles);
 
@@ -546,6 +605,7 @@ class InstalledProjectService
             if ($existingInstalled !== null
                 && $diskFile['file_signature'] !== null
                 && ($existingInstalled['file_signature'] ?? null) === $diskFile['file_signature']) {
+                $existingInstalled['filename'] = $diskFile['filename'];
                 $scannedInstalled[] = $existingInstalled;
 
                 continue;
@@ -558,6 +618,7 @@ class InstalledProjectService
                 && $existingInstalled === null
                 && $reusableHashes !== null
                 && $this->wasCheckedRecently($indexed)) {
+                $indexed['filename'] = $diskFile['filename'];
                 $keptUnresolved[] = $indexed;
                 $keptUnknownFilenames[] = $diskFile['filename'];
 
@@ -936,10 +997,10 @@ class InstalledProjectService
         $reportProgress($totalDiskFiles, $totalDiskFiles);
 
         if ($failure !== null) {
-            return InstalledScanResult::failed($failure, $unknownFilenames, $totalDiskFiles);
+            return InstalledScanResult::failed($failure, $unknownFilenames, $totalDiskFiles, $directoryFingerprint);
         }
 
-        return InstalledScanResult::success($unknownFilenames, $totalDiskFiles);
+        return InstalledScanResult::success($unknownFilenames, $totalDiskFiles, directoryFingerprint: $directoryFingerprint);
     }
 
     /**
@@ -1018,7 +1079,8 @@ class InstalledProjectService
             $existingInstalled = $installedByFilename[$key] ?? null;
 
             if ($transient && is_array($existingInstalled)) {
-                $existingInstalled['file_signature'] = $filesToResolve[$filename]['file_signature'];
+                // Never attach a replacement's signature to the old identity:
+                // the next retry would incorrectly treat it as unchanged.
                 $installed[] = $existingInstalled;
 
                 continue;
@@ -1628,6 +1690,9 @@ class InstalledProjectService
 
             $metadata = $descriptor->toArray();
             if (is_array($existing)
+                && (!$replaced || ($descriptor->spigotResourceId() === null
+                    && $descriptor->normalizedName() !== null
+                    && $descriptor->normalizedName() === BukkitPluginDescriptor::normalizeIdentity((string) ($existing['project_title'] ?? ''))))
                 && ($existing['source'] ?? null) === ProjectSourceKey::Spigot->value
                 && is_string($existing['project_id'] ?? null)
                 && $existing['project_id'] !== '') {

@@ -69,6 +69,32 @@ final class ResourcePackServiceTest extends TestCase
         self::assertSame(str_repeat('a', 128), $metadata['hashes']['sha512']);
     }
 
+    public function test_active_pack_tracks_external_server_properties_changes_without_fetching_a_url(): void
+    {
+        $server = new Server();
+        $repository = Mockery::mock(DaemonFileRepository::class);
+        $repository->shouldReceive('setServer')->with($server)->andReturnSelf();
+        $sha1 = str_repeat('a', 40);
+        $repository->shouldReceive('getContent')->with(ResourcePackService::METADATA_FILENAME)->andReturn(json_encode([
+            'schema_version' => 1, 'source' => 'modrinth', 'project_id' => 'id', 'project_slug' => 'pack',
+            'project_title' => 'Test', 'version_id' => 'v1', 'version_number' => '1',
+            'filename' => 'pack.zip', 'url' => 'https://example.test/pack.zip', 'sha1' => $sha1,
+            'installed_at' => '2026-07-01T00:00:00Z',
+        ], JSON_THROW_ON_ERROR));
+        $repository->shouldReceive('getContent')->with('server.properties')->times(4)->andReturn(
+            "resource-pack=https\\://example.test/pack.zip\r\nresource-pack-sha1={$sha1}\r\n",
+            "resource-pack=https://example.test/different.zip\nresource-pack-sha1={$sha1}\n",
+            "resource-pack=https://example.test/pack.zip\nresource-pack-sha1=".str_repeat('b', 40),
+            "resource-pack=\nresource-pack-sha1=\n",
+        );
+        $packs = new ResourcePackService();
+
+        self::assertSame('id', $packs->getActive($server, $repository)['project_id']);
+        self::assertNull($packs->getActive($server, $repository));
+        self::assertNull($packs->getActive($server, $repository));
+        self::assertNull($packs->getActive($server, $repository));
+    }
+
     public function test_get_installed_treats_missing_metadata_as_null(): void
     {
         $server = new Server();
