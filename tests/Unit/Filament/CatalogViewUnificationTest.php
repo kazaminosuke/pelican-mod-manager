@@ -34,13 +34,18 @@ use Kazaminosuke\ModManager\Filament\Server\Pages\MinecraftResourcePackPage;
 use Kazaminosuke\ModManager\Filament\Server\Pages\ModManagerPage;
 use Kazaminosuke\ModManager\Providers\ModManagerServiceProvider;
 use Kazaminosuke\ModManager\Services\InstalledOperationManager;
+use Kazaminosuke\ModManager\Services\InstalledProjectService;
 use Kazaminosuke\ModManager\Services\ModpackProvisioning;
 use Kazaminosuke\ModManager\Services\ModpackUpdateWorkflow;
 use Kazaminosuke\ModManager\Services\VersionLookupCoordinator;
+use Kazaminosuke\ModManager\Sources\CurseForgeSource;
+use Kazaminosuke\ModManager\Sources\ModrinthSource;
+use Kazaminosuke\ModManager\Support\CacheProfile;
 use Kazaminosuke\ModManager\Support\CatalogTileColumns;
 use Kazaminosuke\ModManager\Support\CurseForgeFile;
 use Kazaminosuke\ModManager\Support\InstalledMetadataDocument;
 use Kazaminosuke\ModManager\Support\InstalledOperationLease;
+use Kazaminosuke\ModManager\Support\InstalledScanResult;
 use Kazaminosuke\ModManager\Support\LatestVersionLookupResult;
 use Kazaminosuke\ModManager\Support\PluginBackgroundRunner;
 use Kazaminosuke\ModManager\Support\WingsRemoteFilesystem;
@@ -434,6 +439,49 @@ final class CatalogViewUnificationTest extends TestCase
                 }
             },
         );
+    }
+
+    public function test_idle_installed_poll_rechecks_versions_only_after_the_latest_cache_lifetime(): void
+    {
+        $this->freezeTime();
+        $this->fakeCatalogSources();
+        $this->bindStubDaemonFileRepository(includeInstalledMetadata: true);
+        $this->configureServerPanelFor(ProjectType::Mod);
+        $server = Filament::getTenant();
+        assert($server instanceof Server);
+        $service = app(InstalledProjectService::class);
+        $fingerprint = $service->probeDirectory($server, app(DaemonFileRepository::class), ProjectType::Mod);
+        $scan = InstalledScanResult::success([], 2, directoryFingerprint: $fingerprint);
+        cache()->put($service->getHashScanCacheKey($server, ProjectType::Mod), $scan->toCachePayload(), 3600);
+
+        app(ModrinthSource::class)->primeProjects(['AANobbMI' => ['title' => 'Sodium', 'slug' => 'sodium']]);
+        app(CurseForgeSource::class)->primeProjects(['394468' => ['title' => 'Lithium', 'slug' => 'lithium']]);
+        $versions = $this->createMock(VersionLookupCoordinator::class);
+        $versions->expects(self::never())->method('lookupInstalled');
+        $peeks = 0;
+        $versions->method('peekInstalled')->willReturnCallback(static function () use (&$peeks) {
+            $peeks++;
+
+            return new LatestVersionLookupResult(versionsByKey: [
+                'modrinth:AANobbMI' => [
+                    'id' => $peeks === 1 ? 'v1' : 'new-release', 'version_number' => $peeks === 1 ? '0.6.0' : '0.7.0',
+                    'files' => [['filename' => 'sodium.jar', 'url' => 'https://example.test/sodium.jar']],
+                ],
+            ]);
+        });
+        $this->app->instance(VersionLookupCoordinator::class, $versions);
+
+        $page = Livewire::test(ModManagerPage::class)->set('activeTab', 'installed');
+        $page->assertSet('pollInstalledOperations', false)->assertSet('pollEnrichment', false);
+        self::assertSame(1, $peeks);
+        $this->travel(CacheProfile::InstalledLatest->freshTtlSeconds() - 1)->seconds();
+        $page->call('pollInstalledChanges');
+        self::assertSame(1, $peeks);
+
+        $this->travel(1)->second();
+        $page->call('pollInstalledChanges');
+        self::assertSame(2, $peeks);
+        $page->assertSee('0.6.0 → 0.7.0');
     }
 
     public function test_installed_update_becomes_visible_while_another_provider_is_still_checking(): void

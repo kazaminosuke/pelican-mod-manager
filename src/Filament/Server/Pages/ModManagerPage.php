@@ -87,6 +87,7 @@ use Kazaminosuke\ModManager\Sources\CurseForgeSource;
 use Kazaminosuke\ModManager\Sources\HangarSource;
 use Kazaminosuke\ModManager\Sources\ModrinthSource;
 use Kazaminosuke\ModManager\Sources\SpigotSource;
+use Kazaminosuke\ModManager\Support\CacheProfile;
 use Kazaminosuke\ModManager\Support\CacheVersion;
 use Kazaminosuke\ModManager\Support\CatalogCompatibilityOverride;
 use Kazaminosuke\ModManager\Support\CatalogFields;
@@ -296,6 +297,10 @@ class ModManagerPage extends Page implements HasTable
      */
     #[Locked]
     public ?string $installedEnrichmentSignature = null;
+
+    /** Recheck settled badges even if the Installed directory never changes. */
+    #[Locked]
+    public ?int $nextInstalledUpdateCheck = null;
 
     /** The precise project and release pair in the open update dialog. */
     #[Locked]
@@ -1098,6 +1103,7 @@ class ModManagerPage extends Page implements HasTable
             $this->observedInstalledScan = null;
             $this->installedScanCompletion = null;
             $this->installedEnrichmentSignature = null;
+            $this->nextInstalledUpdateCheck = null;
         }
 
         $this->currentSource = null;
@@ -2015,6 +2021,12 @@ class ModManagerPage extends Page implements HasTable
 
         $startedAt = $this->isModManagerTimingEnabled() ? microtime(true) : 0.0;
         $result = app(VersionLookupCoordinator::class)->peekInstalled(array_values($installedMods), $server, $type);
+        if ($this->activeTab === 'installed') {
+            $profile = CacheProfile::InstalledLatest;
+            $this->nextInstalledUpdateCheck = now()->getTimestamp() + ($result->failures() === []
+                ? $profile->freshTtlSeconds()
+                : $profile->failureMarkerTtlSeconds());
+        }
 
         foreach ($installedMods as $cacheIndex => $installedMod) {
             if ($result->isPending($cacheIndex)) {
@@ -5446,7 +5458,11 @@ class ModManagerPage extends Page implements HasTable
             }
         }
 
-        if ($before !== $this->installedInventorySignature) {
+        // Reuse the visible directory poll. Only a due render peeks at
+        // the provider caches and queues missing or stale entries.
+        $updatesDue = $this->nextInstalledUpdateCheck !== null && now()->getTimestamp() >= $this->nextInstalledUpdateCheck;
+        if ($before !== $this->installedInventorySignature || $updatesDue) {
+            $this->nextInstalledUpdateCheck = null;
             $this->forgetVersionCaches();
             $this->flushCachedTableRecords();
 
