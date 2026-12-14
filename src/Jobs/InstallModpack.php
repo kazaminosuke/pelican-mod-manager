@@ -394,7 +394,13 @@ final class InstallModpack
 
             // The Installed list is a cached directory scan. Drop it so the
             // next view queues a scan instead of showing the pre-install files.
-            Cache::forget(app(InstalledProjectService::class)->getHashScanCacheKey($server, $type));
+            try {
+                Cache::forget(app(InstalledProjectService::class)->getHashScanCacheKey($server, $type));
+            } catch (Throwable $cacheError) {
+                // Deployment has already committed. A stale cache may delay
+                // the next scan, but it does not undo the installed files.
+                report($cacheError);
+            }
 
             if ($resume !== null) {
                 $operations->clearCurseForgeModpack($this->serverId, $this->leaseToken, $this->claimEpoch);
@@ -433,7 +439,7 @@ final class InstallModpack
             $selection['server_pack'] = false;
             $selection['artifact_id'] = $file['artifact_id'] ?? $file['version_id'];
             if (isset($review['token']) && is_string($review['token'])) {
-                $workflow->extendTtl($server, $review['token'], 7 * 86400);
+                app(ModpackUpdateWorkflow::class)->extendTtl($server, $review['token'], 7 * 86400);
             }
             $operations->pauseCurseForgeModpack($this->serverId, $this->leaseToken, $this->projectId, $file['version_id'], $selection, $pending->files, $this->claimEpoch);
         } catch (Throwable $exception) {
