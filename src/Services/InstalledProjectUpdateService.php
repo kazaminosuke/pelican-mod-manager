@@ -5,6 +5,7 @@ namespace Kazaminosuke\ModManager\Services;
 use App\Models\Server;
 use App\Repositories\Daemon\DaemonFileRepository;
 use Exception;
+use Kazaminosuke\ModManager\Enums\InstalledUpdateStatus;
 use Kazaminosuke\ModManager\Enums\ProjectSourceKey;
 use Kazaminosuke\ModManager\Enums\ProjectType;
 use Kazaminosuke\ModManager\Support\InstalledMetadataWriteSession;
@@ -60,7 +61,12 @@ final class InstalledProjectUpdateService
             try {
                 $latestVersion = $this->latestVersionFor($installedMod, $result);
 
-                if ($latestVersion === null || ($installedMod['version_id'] ?? null) === ($latestVersion['id'] ?? null)) {
+                $status = InstalledUpdateStatus::compare($installedMod, $latestVersion);
+                if ($status === InstalledUpdateStatus::Failed) {
+                    throw new Exception('Invalid latest version data.');
+                }
+
+                if ($latestVersion === null || $status !== InstalledUpdateStatus::Available) {
                     $skipped++;
                 } else {
                     $this->installVersion($server, $fileRepository, $type, $installedMod, $latestVersion, $metadataSession);

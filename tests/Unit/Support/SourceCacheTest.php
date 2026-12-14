@@ -645,6 +645,61 @@ class SourceCacheTest extends TestCase
         self::assertFalse($result['pending']);
     }
 
+    public function test_stale_update_check_keeps_polling_until_the_new_candidate_lands(): void
+    {
+        $cache = $this->cache();
+        $spec = new SourceFetchSpec('hangar', 'latest', ['project_ids' => ['a']]);
+        $cache->put($spec->cacheKey(), $this->entry(['old'], time() - 1), 300);
+        $executor = Mockery::mock(SourceFetchExecutorInterface::class);
+        $executor->shouldReceive('fetch')->once()
+            ->with($spec, CacheProfile::InstalledLatest->backgroundTimeoutSeconds())
+            ->andReturn(['new']);
+        $source = $this->sourceCache($cache, 'database', $executor);
+
+        self::assertTrue($source->peekLatest($spec)['pending']);
+        self::assertTrue($source->peekLatest($spec)['pending']);
+        self::assertCount(1, $this->backgroundRunner->spawned);
+
+        self::assertTrue($source->revalidate($spec, CacheProfile::InstalledLatest));
+        self::assertSame(['new'], $source->peekLatest($spec)['data']);
+        self::assertFalse($source->peekLatest($spec)['pending']);
+        self::assertSame(['new'], $source->latestForAction($spec));
+    }
+
+    public function test_partial_update_check_keeps_successful_rows_without_committing_a_partial_batch(): void
+    {
+        $cache = $this->cache();
+        $spec = new SourceFetchSpec('spigot', 'latest', ['project_ids' => ['4', '5']]);
+        $partial = ['versions' => [4 => ['id' => '123']], 'failures' => [5 => 'timeout']];
+        $executor = Mockery::mock(SourceFetchExecutorInterface::class);
+        $executor->shouldReceive('fetch')->once()->andThrow(new PartialSourceFetchException('failed', $partial));
+        $source = $this->sourceCache($cache, 'database', $executor);
+        $cache->put($spec->cacheKey(), $this->entry(['old'], time() - 1), 300);
+
+        self::assertFalse($source->revalidate($spec, CacheProfile::InstalledLatest));
+        self::assertSame($partial, $source->peekLatest($spec)['data']);
+        self::assertFalse($source->peekLatest($spec)['pending']);
+        self::assertSame(['old'], $cache->get($spec->cacheKey())['data']);
+
+        $this->expectException(RuntimeException::class);
+        $source->latestForAction($spec);
+    }
+
+    public function test_unavailable_update_dispatch_or_failed_refresh_is_not_a_negative_match(): void
+    {
+        $cache = $this->cache();
+        $spec = new SourceFetchSpec('spigot', 'latest');
+        $executor = Mockery::mock(SourceFetchExecutorInterface::class);
+        $executor->shouldNotReceive('fetch');
+        self::assertTrue($this->sourceCache($cache, 'sync', $executor)->peekLatest($spec)['failed']);
+
+        $source = $this->sourceCache($cache, 'database', $executor);
+        $source->markRetryDelayedMany([$spec], CacheProfile::InstalledLatest);
+        self::assertTrue($source->peekLatest($spec)['failed']);
+        self::assertFalse($source->peekLatest($spec)['pending']);
+        self::assertCount(0, $this->backgroundRunner->spawned);
+    }
+
     public function test_deferred_stale_hit_returns_data_immediately_and_queues_one_revalidation(): void
     {
         $cache = $this->cache();

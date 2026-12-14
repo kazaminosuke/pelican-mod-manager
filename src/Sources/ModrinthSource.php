@@ -817,7 +817,7 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
                 'game_version' => $minecraftVersion,
                 ...($minecraftLoader !== null ? ['loader' => $minecraftLoader] : []),
             ]);
-            $cachedResult = $this->sourceCache->swr($spec, CacheProfile::InstalledLatest);
+            $cachedResult = $this->sourceCache->latestForAction($spec);
             $result = $cachedResult instanceof LatestVersionLookupResult
                 ? $cachedResult
                 : $this->emptyLatestVersionResult($spec);
@@ -878,7 +878,10 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
             'game_version' => $minecraftVersion,
             ...($minecraftLoader !== null ? ['loader' => $minecraftLoader] : []),
         ]);
-        $peeked = $this->sourceCache->swrDeferred($spec, CacheProfile::InstalledLatest);
+        $peeked = $this->sourceCache->peekLatest($spec);
+        if ($peeked['failed']) {
+            return LatestVersionLookupResult::failed($validRequests, 'Latest-version check unavailable.');
+        }
 
         $result = $peeked['pending']
             ? new LatestVersionLookupResult(pendingKeys: array_keys($hashesByKey))

@@ -264,11 +264,10 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
 
         if ($repositories !== []) {
             ksort($repositories);
-            $payload = $this->sourceCache->swr(
+            $payload = $this->sourceCache->latestForAction(
                 $this->spec(self::OPERATION_LATEST, [
                     'repositories' => array_values($repositories),
                 ]),
-                CacheProfile::InstalledLatest,
             );
             $result = $this->distributeLatestPayload($requestsByRepository, $payload);
             $versions = $result->versions();
@@ -320,7 +319,10 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
         $spec = $this->spec(self::OPERATION_LATEST, [
             'repositories' => array_values($repositories),
         ]);
-        $peeked = $this->sourceCache->swrDeferred($spec, CacheProfile::InstalledLatest);
+        $peeked = $this->sourceCache->peekLatest($spec);
+        if ($peeked['failed']) {
+            return LatestVersionLookupResult::failed($requests, 'Latest-version check unavailable.');
+        }
 
         if ($peeked['pending']) {
             $pendingKeys = array_map(

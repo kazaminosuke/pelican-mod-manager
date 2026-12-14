@@ -36,10 +36,12 @@ use Kazaminosuke\ModManager\Providers\ModManagerServiceProvider;
 use Kazaminosuke\ModManager\Services\InstalledOperationManager;
 use Kazaminosuke\ModManager\Services\ModpackProvisioning;
 use Kazaminosuke\ModManager\Services\ModpackUpdateWorkflow;
+use Kazaminosuke\ModManager\Services\VersionLookupCoordinator;
 use Kazaminosuke\ModManager\Support\CatalogTileColumns;
 use Kazaminosuke\ModManager\Support\CurseForgeFile;
 use Kazaminosuke\ModManager\Support\InstalledMetadataDocument;
 use Kazaminosuke\ModManager\Support\InstalledOperationLease;
+use Kazaminosuke\ModManager\Support\LatestVersionLookupResult;
 use Kazaminosuke\ModManager\Support\PluginBackgroundRunner;
 use Kazaminosuke\ModManager\Support\WingsRemoteFilesystem;
 use Kazaminosuke\ModManager\Tests\Unit\Services\DeploymentWings;
@@ -432,6 +434,55 @@ final class CatalogViewUnificationTest extends TestCase
                 }
             },
         );
+    }
+
+    public function test_installed_update_becomes_visible_while_another_provider_is_still_checking(): void
+    {
+        $this->fakeCatalogSources();
+        $this->bindStubDaemonFileRepository(includeInstalledMetadata: true);
+        $this->configureServerPanelFor(ProjectType::Mod);
+        $versions = $this->createMock(VersionLookupCoordinator::class);
+        $versions->expects(self::never())->method('lookupInstalled');
+        $result = new LatestVersionLookupResult(pendingKeys: ['modrinth:AANobbMI', 'curseforge:394468']);
+        $versions->method('peekInstalled')->willReturnCallback(static function () use (&$result) {
+            return $result;
+        });
+        $this->app->instance(VersionLookupCoordinator::class, $versions);
+
+        $page = Livewire::test(ModManagerPage::class)->set('activeTab', 'installed');
+        $page->assertSet('pollEnrichment', true);
+        $signature = $page->get('installedEnrichmentSignature');
+
+        $result = new LatestVersionLookupResult(versionsByKey: [
+            'modrinth:AANobbMI' => [
+                'id' => 'new-release', 'version_number' => '0.7.0',
+                'files' => [['filename' => 'sodium.jar', 'url' => 'https://example.test/sodium.jar']],
+            ],
+        ], pendingKeys: ['curseforge:394468']);
+        $page->call('pollEnrichment');
+        self::assertNotSame($signature, $page->get('installedEnrichmentSignature'));
+        $page->assertSet('pollEnrichment', true);
+        self::assertStringContainsString('data-mmr-swr-row-action="update"', $page->html());
+        $page->assertSee('0.6.0 → 0.7.0');
+        $page->mountTableAction('update', '0')->assertSet('mountedActions.0.name', 'update');
+        self::assertNotNull($page->get('updateReview'));
+        $result = new LatestVersionLookupResult(versionsByKey: [
+            'modrinth:AANobbMI' => [
+                'id' => 'another-release', 'version_number' => '0.8.0',
+                'files' => [['filename' => 'other.jar', 'url' => 'https://example.test/other.jar']],
+            ],
+        ]);
+        $page->callMountedTableAction()->assertNotified(trans('pelican-mod-manager::strings.notifications.update_changed'));
+
+        $result = new LatestVersionLookupResult(
+            unresolvedKeys: ['modrinth:AANobbMI'],
+            failuresByKey: ['curseforge:394468' => 'private error detail'],
+        );
+        $page->call('pollEnrichment');
+        self::assertStringNotContainsString('data-mmr-swr-row-action="update"', $page->html());
+        $page->assertSee(trans('pelican-mod-manager::strings.badges.update_unresolved'))
+            ->assertSee(trans('pelican-mod-manager::strings.badges.update_failed'))
+            ->assertDontSee('private error detail');
     }
 
     public function test_mod_manager_page_mounted_in_panel_view_and_tab_switches_preserve_columns_without_session_poisoning(): void

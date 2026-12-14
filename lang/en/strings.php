@@ -317,6 +317,13 @@ return [
     ],
 
     'badges' => [
+        'update_checking' => 'Checking for updates…',
+        'update_failed' => 'Update check failed',
+        'update_unresolved' => 'No matching update found',
+        'update_current' => 'Installed: :old_version',
+        'update_older' => 'Installed version is newer',
+        'update_available' => 'Update: :old_version → :new_version',
+        'update_manual' => 'Manual update: :old_version → :new_version',
         'untracked' => 'Not tracked',
     ],
 
@@ -363,6 +370,7 @@ return [
         'modpack_install_success_body' => ':name :version placed :installed file(s) and skipped :skipped.',
         'install_failed' => 'Installation failed',
         'install_failed_body' => 'An error occurred during installation. Please try again or contact support if the issue persists.',
+        'update_changed' => 'The update changed. Review the new version before continuing.',
         'update_success' => 'Update completed',
         'update_success_body' => 'Successfully updated to version :version',
         'update_failed' => 'Update failed',

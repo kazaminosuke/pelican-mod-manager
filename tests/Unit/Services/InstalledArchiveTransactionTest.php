@@ -47,7 +47,7 @@ class InstalledArchiveTransactionTest extends TestCase
             Mockery::mock(DaemonFileRepository::class),
             ProjectType::Mod,
             $this->record(),
-            $this->version(),
+            $this->version() + ['date_published' => '2026-08-01T00:00:00Z'],
             $this->primaryFile(),
         );
 
@@ -61,6 +61,7 @@ class InstalledArchiveTransactionTest extends TestCase
         self::assertSame([[
             'file_signature' => ['size' => 2048, 'modified_at' => '2026-09-01T00:00:00Z'],
             'hashes' => ['sha512' => 'def'],
+            'date_published' => '2026-08-01T00:00:00Z',
         ]], $wings->committedFileDetails);
         self::assertSame([['added' => 'sodium.jar', 'removed' => null, 'existed' => false]], $wings->scanResultChanges);
     }

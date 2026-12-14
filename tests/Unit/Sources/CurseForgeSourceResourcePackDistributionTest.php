@@ -53,6 +53,41 @@ class CurseForgeSourceResourcePackDistributionTest extends TestCase
         parent::tearDown();
     }
 
+    public function test_latest_update_falls_back_to_downloadable_compatible_history_when_the_index_is_incomplete(): void
+    {
+        Http::preventStrayRequests();
+        $downloadable = [
+            'id' => 2, 'modId' => 42, 'gameVersions' => ['1.21.1', 'Fabric'],
+            'fileDate' => '2026-08-12T00:00:00Z', 'fileName' => 'good.jar',
+            'downloadUrl' => 'https://example.test/good.jar',
+        ];
+        $unavailable = ['id' => 3, 'isAvailable' => false] + $downloadable;
+        $blocked = ['id' => 4, 'downloadUrl' => null, 'fileDate' => '2026-09-10T00:00:00Z'] + $downloadable;
+        $wrongVersion = ['id' => 5, 'gameVersions' => ['1.21.2', 'Fabric'], 'fileDate' => '2026-10-10T00:00:00Z'] + $downloadable;
+        Http::fake([
+            'https://api.curseforge.com/v1/mods' => Http::response(['data' => [[
+                'id' => 42,
+                'latestFiles' => [$wrongVersion, $unavailable],
+                'latestFilesIndexes' => [
+                    ['fileId' => 5, 'gameVersion' => '1.21.2', 'modLoader' => 4],
+                    ['fileId' => 3, 'gameVersion' => '1.21.1', 'modLoader' => 4],
+                ],
+            ]]]),
+            'https://api.curseforge.com/v1/mods/42/files*' => Http::response(['data' => [$blocked, $downloadable]]),
+        ]);
+
+        $result = $this->source()->fetchSourceData(new SourceFetchSpec('curseforge', 'latest', [
+            'params' => ['gameVersion' => '1.21.1', 'modLoaderType' => 4],
+            'requests' => [['source' => 'curseforge', 'project_id' => '42']],
+            'project_type' => 'mod',
+        ]), 10.0);
+
+        self::assertSame('2', $result->version('curseforge:42')['id'] ?? null);
+        Http::assertSentCount(2);
+        Http::assertSent(static fn ($request): bool => $request->method() === 'GET'
+            && $request['gameVersion'] === '1.21.1' && (int) $request['modLoaderType'] === 4);
+    }
+
     public function test_resource_pack_catalog_drops_only_explicitly_undistributable_projects(): void
     {
         Http::fake([

@@ -34,6 +34,7 @@ use Kazaminosuke\ModManager\Support\Modpacks\ModpackFileSelector;
 use Kazaminosuke\ModManager\Support\Modpacks\ModpackLoader;
 use Kazaminosuke\ModManager\Support\ProjectArchive;
 use Kazaminosuke\ModManager\Support\ProjectIconUrl;
+use Kazaminosuke\ModManager\Support\ProjectPrimaryFile;
 use Kazaminosuke\ModManager\Support\SourceCache;
 use Kazaminosuke\ModManager\Support\SourceFetchSpec;
 use Kazaminosuke\ModManager\Support\UpstreamHttp;
@@ -1179,11 +1180,14 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
                 continue;
             }
 
-            $versions = $this->normalizeVersions($payload, $type);
+            // latestFilesIndexes is only a shortcut. A withdrawn file, a
+            // blocked download or the wrong archive type says nothing about
+            // older releases matching the same Minecraft/loader filters.
+            $versions = $this->downloadableVersions($this->normalizeVersions($payload, $type));
             if ($versions !== []) {
                 $versionsByProjectId[$projectId] = $versions;
+                unset($pending[$projectId]);
             }
-            unset($pending[$projectId]);
         }
 
         if ($pending === []) {
@@ -1237,14 +1241,28 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
                 continue;
             }
 
-            // Do not negative-cache a transient API failure or an empty result.
-            // A later request should be able to retry without waiting 30 minutes.
-            if ($versions !== []) {
+            $downloadable = $this->downloadableVersions($versions);
+            if ($downloadable !== []) {
+                $versionsByProjectId[$projectId] = $downloadable;
+            } elseif ($type === ProjectType::Mod && $versions !== []) {
+                // Only the single-mod action can verify a manual upload.
+                $versions[0]['manual_update'] = true;
                 $versionsByProjectId[$projectId] = $versions;
             }
         }
 
         return $versionsByProjectId;
+    }
+
+    /**
+     * @param array<int, mixed> $versions
+     * @return list<array<string, mixed>>
+     */
+    private function downloadableVersions(array $versions): array
+    {
+        return array_values(array_filter($versions, static fn ($version): bool => is_array($version)
+            && ($version['id'] ?? '') !== ''
+            && ProjectPrimaryFile::fromVersion($version) !== null));
     }
 
     /**
@@ -1269,7 +1287,7 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
             );
         }
 
-        $result = $this->cache()->swr(new SourceFetchSpec(
+        $result = $this->cache()->latestForAction(new SourceFetchSpec(
             sourceKey: $this->getKey()->value,
             operation: 'latest',
             arguments: [
@@ -1277,7 +1295,7 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
                 'requests' => $serializedRequests,
                 'project_type' => $type->value,
             ],
-        ), CacheProfile::InstalledLatest);
+        ));
 
         return $result instanceof LatestVersionLookupResult
             ? $result
@@ -1319,7 +1337,10 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
                 'project_type' => $type->value,
             ],
         );
-        $peeked = $this->cache()->swrDeferred($spec, CacheProfile::InstalledLatest);
+        $peeked = $this->cache()->peekLatest($spec);
+        if ($peeked['failed']) {
+            return LatestVersionLookupResult::failed($validRequests, 'Latest-version check unavailable.');
+        }
 
         if ($peeked['pending']) {
             return new LatestVersionLookupResult(pendingKeys: array_map(

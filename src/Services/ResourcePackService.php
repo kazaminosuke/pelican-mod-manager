@@ -248,6 +248,9 @@ final class ResourcePackService
             'installed_at' => now()->toIso8601String(),
         ];
 
+        if (is_string($versionData['date_published'] ?? null)) {
+            $metadata['date_published'] = $versionData['date_published'];
+        }
         if (is_string($record['author'] ?? null) && $record['author'] !== '') {
             $metadata['author'] = $record['author'];
         }

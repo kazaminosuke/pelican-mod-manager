@@ -53,6 +53,7 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\HtmlString;
 use Illuminate\Support\Str;
 use Kazaminosuke\ModManager\Contracts\ProjectSourceInterface;
+use Kazaminosuke\ModManager\Enums\InstalledUpdateStatus;
 use Kazaminosuke\ModManager\Enums\MinecraftLoader;
 use Kazaminosuke\ModManager\Enums\ModpackProvider;
 use Kazaminosuke\ModManager\Enums\ProjectOperation;
@@ -165,14 +166,17 @@ class ModManagerPage extends Page implements HasTable
     protected array $latestVersionsCache = [];
 
     /**
-     * Keys ("source:project_id") whose latest-version lookup was a cold
-     * cache miss on the non-blocking peek path - a background
+     * Keys ("source:project_id") whose latest-version lookup was stale
+     * or missing on the non-blocking peek path - a background
      * revalidation was queued rather than fetched inline. Set only by
      * peekVisibleLatestVersions() for both Installed and catalog rows.
      *
      * @var array<string, true>
      */
     protected array $pendingLatestVersionKeys = [];
+
+    /** @var array<string, InstalledUpdateStatus> Request-local row states; never serialize candidate files to Livewire. */
+    protected array $updateStatusByKey = [];
 
     /** @var array<int, ProjectSourceInterface>|null */
     protected ?array $availableSources = null;
@@ -292,6 +296,10 @@ class ModManagerPage extends Page implements HasTable
      */
     #[Locked]
     public ?string $installedEnrichmentSignature = null;
+
+    /** The precise project and release pair in the open update dialog. */
+    #[Locked]
+    public ?string $updateReview = null;
 
     /**
      * Compact catalog-row identities used by pollEnrichment() to peek
@@ -1841,12 +1849,14 @@ class ModManagerPage extends Page implements HasTable
     {
         $this->versionsCache = [];
         $this->latestVersionsCache = [];
+        $this->pendingLatestVersionKeys = [];
+        $this->updateStatusByKey = [];
     }
 
     protected function forgetVersionCache(string $cacheIndex): void
     {
         unset($this->versionsCache[$cacheIndex]);
-        unset($this->latestVersionsCache[$cacheIndex]);
+        unset($this->latestVersionsCache[$cacheIndex], $this->pendingLatestVersionKeys[$cacheIndex], $this->updateStatusByKey[$cacheIndex]);
     }
 
     protected function getCachedVersions(string $projectId, string $sourceKey): CatalogVersionSelection
@@ -1905,6 +1915,11 @@ class ModManagerPage extends Page implements HasTable
                 : null;
 
             $this->latestVersionsCache[$cacheIndex] = $result?->version($cacheIndex);
+            if ($installedMod !== null) {
+                $this->updateStatusByKey[$cacheIndex] = isset($result?->failures()[$cacheIndex])
+                    ? InstalledUpdateStatus::Failed
+                    : InstalledUpdateStatus::compare($installedMod, $this->latestVersionsCache[$cacheIndex]);
+            }
             if ($this->isModManagerTimingEnabled()) {
                 $durationMs = (int) round((microtime(true) - $startedAt) * 1000);
                 $this->modManagerTimingVersionLookups++;
@@ -1928,23 +1943,42 @@ class ModManagerPage extends Page implements HasTable
     }
 
     /**
-     * Whether the given project's latest-version lookup is still waiting on
-     * a background revalidation queued by peekVisibleLatestVersions(). Only
-     * ever true on the Installed tab; the catalog tab's warm path never
-     * leaves an entry pending.
+     * @param array<string, mixed>|null $installed
+     * @param array<string, mixed>|null $latest
      */
-    protected function isLatestVersionPending(string $projectId, string $sourceKey): bool
+    private function updateReviewKey(?array $installed, ?array $latest): string
     {
-        return isset($this->pendingLatestVersionKeys["$sourceKey:$projectId"]);
+        return hash('sha256', json_encode([
+            $installed['source'] ?? null, $installed['project_id'] ?? null,
+            $installed['version_id'] ?? null, $latest['id'] ?? null,
+        ], JSON_THROW_ON_ERROR));
+    }
+
+    /** @param array<string, mixed> $record */
+    protected function updateStatus(array $record): ?InstalledUpdateStatus
+    {
+        $projectId = $record['project_id'] ?? null;
+        if (!is_string($projectId) || $projectId === '' || ($record['untracked'] ?? false)) {
+            return null;
+        }
+
+        $source = $record['source'] ?? ProjectSourceKey::Modrinth->value;
+        $key = "$source:$projectId";
+        if (!isset($this->updateStatusByKey[$key]) && $this->getInstalledMod($projectId, $source) !== null) {
+            // Rehydrating a single mounted action can bypass the page peek.
+            $this->getCachedLatestVersion($projectId, $source);
+        }
+
+        return $this->updateStatusByKey[$key] ?? null;
     }
 
     /**
      * Non-blocking latest-version lookup used by both the Installed tab
      * and catalog rows that overlap installed projects, so a cold cache
-     * never blocks the response. A cache hit (fresh or stale) is used
-     * immediately; a miss queues a background revalidation and leaves
+     * never blocks the response. A fresh cache hit is used immediately;
+     * a stale or missing batch queues a background revalidation and leaves
      * the entry out of latestVersionsCache entirely (see
-     * isLatestVersionPending()) so it isn't mistaken for a confirmed
+     * updateStatus()) so it isn't mistaken for a confirmed
      * no-update result.
      *
      * @param  array<int, array<string, mixed>>  $records
@@ -1982,15 +2016,19 @@ class ModManagerPage extends Page implements HasTable
         $startedAt = $this->isModManagerTimingEnabled() ? microtime(true) : 0.0;
         $result = app(VersionLookupCoordinator::class)->peekInstalled(array_values($installedMods), $server, $type);
 
-        foreach (array_keys($installedMods) as $cacheIndex) {
+        foreach ($installedMods as $cacheIndex => $installedMod) {
             if ($result->isPending($cacheIndex)) {
                 $this->pendingLatestVersionKeys[$cacheIndex] = true;
+                $this->updateStatusByKey[$cacheIndex] = InstalledUpdateStatus::Checking;
 
                 continue;
             }
 
             unset($this->pendingLatestVersionKeys[$cacheIndex]);
             $this->latestVersionsCache[$cacheIndex] = $result->version($cacheIndex);
+            $this->updateStatusByKey[$cacheIndex] = isset($result->failures()[$cacheIndex])
+                ? InstalledUpdateStatus::Failed
+                : InstalledUpdateStatus::compare($installedMod, $this->latestVersionsCache[$cacheIndex]);
         }
 
         if ($this->isModManagerTimingEnabled()) {
@@ -2567,7 +2605,10 @@ class ModManagerPage extends Page implements HasTable
             ]);
         }
 
+        // One source may settle while another is still pending. The old
+        // aggregate flag alone suppressed that row's update until all settled.
         $parts[] = $latestPending ? '1' : '0';
+        $parts[] = $this->catalogEnrichmentSignatureFromHits($projects);
 
         return hash('sha256', implode("\n", $parts));
     }
@@ -2620,7 +2661,11 @@ class ModManagerPage extends Page implements HasTable
             }
 
             $version = $this->latestVersionsCache[$cacheIndex] ?? null;
-            $resolved[$cacheIndex] = is_array($version) ? (string) ($version['id'] ?? '') : '';
+            $resolved[$cacheIndex] = [
+                $this->updateStatusByKey[$cacheIndex]->value ?? null,
+                $version['id'] ?? null,
+                $version['version_number'] ?? null,
+            ];
         }
 
         sort($pending);
@@ -2708,6 +2753,39 @@ class ModManagerPage extends Page implements HasTable
     protected function projectIconRecordKey(array $record): string
     {
         return ($record['source'] ?? '')."\0".($record['project_id'] ?? '')."\0".($record['title'] ?? '');
+    }
+
+    /**
+     * Include the result beside the project, not just on an icon hidden from
+     * read-only users. Both list and tile previews render plain escaped text.
+     *
+     * @param array<string, mixed> $record
+     */
+    protected function projectRowDescription(array $record): ?string
+    {
+        if ($record['untracked'] ?? false) {
+            return trans('pelican-mod-manager::strings.badges.untracked');
+        }
+
+        $description = $record['description'] ?? null;
+        $description = is_string($description) && trim($description) !== ''
+            ? $this->truncateProjectDescription($description)
+            : null;
+        $projectId = $record['project_id'] ?? '';
+        $source = $record['source'] ?? ProjectSourceKey::Modrinth->value;
+        $key = "$source:$projectId";
+        $status = $this->updateStatusByKey[$key] ?? null;
+        if ($status === null) {
+            return $description;
+        }
+
+        $installed = $this->getInstalledMod($projectId, $source);
+        $label = trans('pelican-mod-manager::strings.badges.update_'.$status->value, [
+            'old_version' => Str::limit((string) ($installed['version_number'] ?? ''), 42),
+            'new_version' => Str::limit((string) ($this->latestVersionsCache[$key]['version_number'] ?? ''), 42),
+        ]);
+
+        return $description === null ? $label : $label.' · '.$description;
     }
 
     protected function truncateProjectDescription(string $description): string
@@ -2872,7 +2950,7 @@ class ModManagerPage extends Page implements HasTable
                     // Neither call below performs an upstream fetch: both are
                     // cache-only reads that queue a background revalidation on a
                     // miss instead of blocking the response (see SourceCache::
-                    // swrDeferred()). pollEnrichment drives a self-terminating
+                    // peekLatest()). pollEnrichment drives a self-terminating
                     // poll (see getHeaderActions()/EmbeddedTable wrapper) that
                     // reloads the table once the background fills land.
                     $enrichmentPending = false;
@@ -3225,18 +3303,7 @@ class ModManagerPage extends Page implements HasTable
 
                         return $date?->timezone(user()->timezone ?? 'UTC')->format($table->getDefaultDateTimeDisplayFormat()) ?? '';
                     },
-                    descriptionFormatter: function (array $record): ?string {
-                        if ($record['untracked'] ?? false) {
-                            return trans('pelican-mod-manager::strings.badges.untracked');
-                        }
-
-                        $description = $record['description'] ?? null;
-                        if (!is_string($description) || trim($description) === '') {
-                            return null;
-                        }
-
-                        return $this->truncateProjectDescription($description);
-                    },
+                    descriptionFormatter: $this->projectRowDescription(...),
                 )
                 : [
                     ImageColumn::make('icon_url')
@@ -3258,16 +3325,7 @@ class ModManagerPage extends Page implements HasTable
                         ->lineClamp(1)
                         ->extraCellAttributes(['data-mmr-swr-cell' => 'title'])
                         ->description(function (array $record): ?string {
-                            if ($record['untracked'] ?? false) {
-                                return trans('pelican-mod-manager::strings.badges.untracked');
-                            }
-
-                            $description = $record['description'] ?? null;
-                            if (!is_string($description)) {
-                                return null;
-                            }
-
-                            return $this->truncateProjectDescription($description);
+                            return $this->projectRowDescription($record);
                         }),
                     TextColumn::make('source')
                         ->label(trans('pelican-mod-manager::strings.table.columns.source'))
@@ -3584,35 +3642,15 @@ class ModManagerPage extends Page implements HasTable
                     ->tooltip(trans('pelican-mod-manager::strings.actions.update'))
                     ->authorize(fn (): bool => $this->canManageCurrentProjectOperation(ProjectOperation::Update))
                     ->hidden(fn (array $record): bool => $record['untracked'] ?? false)
-                    ->visible(function (array $record) {
-                        if (empty($record['project_id'])) {
-                            return false;
-                        }
-
-                        $sourceKey = $record['source'] ?? ProjectSourceKey::Modrinth->value;
-                        $installedMod = $this->getInstalledMod($record['project_id'], $sourceKey);
-
-                        if (is_null($installedMod)) {
-                            return false;
-                        }
-
-                        // The update badge is still being resolved in the
-                        // background (see peekVisibleLatestVersions()). Default
-                        // to "installed" (see that action's visible()) rather
-                        // than claiming no update is available.
-                        if ($this->isLatestVersionPending($record['project_id'], $sourceKey)) {
-                            return false;
-                        }
-
-                        $latestVersion = $this->getCachedLatestVersion($record['project_id'], $sourceKey);
-
-                        if ($latestVersion === null) {
-                            return false;
-                        }
-
-                        return $installedMod['version_id'] !== ($latestVersion['id'] ?? null);
-                    })
+                    ->visible(fn (array $record): bool => $this->updateStatus($record)?->canUpdate() === true)
                     ->requiresConfirmation()
+                    ->mountUsing(function (array $record): void {
+                        $source = $record['source'] ?? ProjectSourceKey::Modrinth->value;
+                        $this->updateReview = $this->updateReviewKey(
+                            $this->getInstalledMod($record['project_id'], $source),
+                            $this->getCachedLatestVersion($record['project_id'], $source),
+                        );
+                    })
                     ->modalHeading(trans('pelican-mod-manager::strings.modals.update_heading'))
                     ->modalDescription(function (array $record) {
                         $sourceKey = $record['source'] ?? ProjectSourceKey::Modrinth->value;
@@ -3654,8 +3692,19 @@ class ModManagerPage extends Page implements HasTable
                             }
 
                             $latestVersion = $this->getCachedLatestVersion($record['project_id'], $sourceKey->value);
-                            if ($latestVersion === null) {
-                                $latestVersion = $this->latestInstallableVersion($source, $record['project_id'], $server, $type);
+                            // Recheck against authoritative installed metadata. Never
+                            // substitute another release after the user confirms.
+                            if ($this->updateReview !== $this->updateReviewKey($installedMod, $latestVersion)
+                                || !InstalledUpdateStatus::compare($installedMod, $latestVersion)->canUpdate()) {
+                                $this->forgetInstalledModsMetadata();
+                                $this->forgetVersionCaches();
+                                $this->flushCachedTableRecords();
+                                Notification::make()
+                                    ->title(trans('pelican-mod-manager::strings.notifications.update_changed'))
+                                    ->warning()
+                                    ->send();
+
+                                return;
                             }
 
                             if (!isset($latestVersion['id'], $latestVersion['version_number'], $latestVersion['files'])) {
@@ -3693,36 +3742,7 @@ class ModManagerPage extends Page implements HasTable
                     ->tooltip(trans('pelican-mod-manager::strings.actions.installed'))
                     ->disabled()
                     ->hidden(fn (array $record): bool => $record['untracked'] ?? false)
-                    ->visible(function (array $record) {
-                        if (empty($record['project_id'])) {
-                            return false;
-                        }
-
-                        $sourceKey = $record['source'] ?? ProjectSourceKey::Modrinth->value;
-                        $installedMod = $this->getInstalledMod($record['project_id'], $sourceKey);
-
-                        if (is_null($installedMod)) {
-                            return false;
-                        }
-
-                        // Default to "installed" while the update badge is
-                        // still resolving in the background - see the
-                        // update action's visible(). No update is shown as
-                        // available until it's actually confirmed, and the
-                        // row corrects itself once pollEnrichment reloads
-                        // the table.
-                        if ($this->isLatestVersionPending($record['project_id'], $sourceKey)) {
-                            return true;
-                        }
-
-                        $latestVersion = $this->getCachedLatestVersion($record['project_id'], $sourceKey);
-
-                        if ($latestVersion === null) {
-                            return true;
-                        }
-
-                        return $installedMod['version_id'] === ($latestVersion['id'] ?? null);
-                    }),
+                    ->visible(fn (array $record): bool => $this->updateStatus($record)?->canUpdate() === false),
                 CatalogRowAction::compact('uninstall', 'danger')
                     ->tooltip(trans('pelican-mod-manager::strings.actions.uninstall'))
                     ->authorize(fn (): bool => $this->canManageCurrentProjectOperation(ProjectOperation::Delete))
@@ -5525,7 +5545,7 @@ class ModManagerPage extends Page implements HasTable
 
     /**
      * Invalidate the table records so a background enrichment fill (project
-     * metadata or a latest-version lookup queued by SourceCache::swrDeferred())
+     * metadata or a latest-version lookup queued by SourceCache::peekLatest())
      * that landed since the last render becomes visible. The poll request
      * itself re-renders the component; unlike resetTable(), this preserves
      * the Installed table's current page, search, and filters.

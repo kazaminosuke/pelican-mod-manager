@@ -328,6 +328,46 @@ final class SourceCache
     }
 
     /**
+     * A latest-version badge must be repainted after a stale batch refresh.
+     * Do not silently turn a stale "already installed" result into a final
+     * answer, or offer the stale release as an actionable update.
+     *
+     * @return array{data: mixed, pending: bool, failed: bool}
+     */
+    public function peekLatest(SourceFetchSpec $spec): array
+    {
+        $entry = $this->readEntry($spec);
+        if ($entry !== null && $entry['fresh_until'] > time()) {
+            return ['data' => $entry['data'], 'pending' => false, 'failed' => false];
+        }
+
+        if (($marker = $this->activeFailureMarker($spec)) !== null) {
+            return [
+                'data' => $marker['latest_preview'] ?? null,
+                'pending' => false,
+                'failed' => !isset($marker['latest_preview']),
+            ];
+        }
+
+        $pending = $this->revalidateAsync($spec, CacheProfile::InstalledLatest);
+
+        return ['data' => null, 'pending' => $pending, 'failed' => !$pending];
+    }
+
+    /**
+     * Single and bulk updates need a fresh batch, not a render-time stale
+     * response. A partial fetch still distinguishes good rows from failures.
+     */
+    public function latestForAction(SourceFetchSpec $spec): mixed
+    {
+        try {
+            return $this->swrRequiredFresh($spec, CacheProfile::InstalledLatest);
+        } catch (PartialSourceFetchException $exception) {
+            return $exception->fallback();
+        }
+    }
+
+    /**
      * Non-blocking counterpart to swr(): never performs an inline fetch.
      *
      * A fresh hit returns immediately. A stale hit also returns
@@ -679,6 +719,10 @@ final class SourceCache
             // Reuse the partial listing for render requests during backoff.
             // Only a complete fetch enters the authoritative cache key.
             $marker['search_preview'] = $exception->fallback();
+        } elseif ($spec->operation === 'latest' && $exception instanceof PartialSourceFetchException) {
+            // The failed project must not hide another project's update.
+            // This short-lived render preview is never an authoritative hit.
+            $marker['latest_preview'] = $exception->fallback();
         }
         $this->cache->put($this->failureMarkerKey($spec), $marker, $ttl);
         $this->rememberFailurePayload($this->failureMarkerKey($spec), $marker);

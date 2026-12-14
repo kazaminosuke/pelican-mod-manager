@@ -841,6 +841,9 @@ class InstalledProjectService
                     'file_signature' => $filesToResolve[$filename]['file_signature'],
                     'hashes' => $hashesByFilename[$filename],
                 ];
+                if (is_string($versionData['date_published'] ?? null)) {
+                    $entry['date_published'] = $versionData['date_published'];
+                }
                 if (($installedByFilename[strtolower($filename)]['managed_by'] ?? null) === 'catalog') {
                     $entry['managed_by'] = 'catalog';
                 }
@@ -1761,6 +1764,9 @@ class InstalledProjectService
                 'file_signature' => $filesToResolve[$filename]['file_signature'] ?? null,
                 'hashes' => $hashesByFilename[$filename] ?? [],
             ];
+            if (is_string($versionData['date_published'] ?? null)) {
+                $entry['date_published'] = $versionData['date_published'];
+            }
             $author = $this->resolveMatchAuthor($source, $project, $versionData);
             if ($author !== null) {
                 $entry['author'] = $author;
@@ -2158,7 +2164,7 @@ class InstalledProjectService
 
         // file_signature / hashes let the next scan trust this file without
         // downloading it again.
-        $entry += array_intersect_key($fileDetails, ['file_signature' => true, 'hashes' => true]);
+        $entry += array_intersect_key($fileDetails, ['file_signature' => true, 'hashes' => true, 'date_published' => true]);
 
         return $this->metadataRepository->mutate(
             $server,

@@ -317,6 +317,13 @@ return [
     ],
 
     'badges' => [
+        'update_checking' => '更新を確認中…',
+        'update_failed' => '更新の確認に失敗',
+        'update_unresolved' => '更新できる版が見つかりません',
+        'update_current' => '導入済み: :old_version',
+        'update_older' => '導入済みの版の方が新しいです',
+        'update_available' => '更新あり: :old_version → :new_version',
+        'update_manual' => '手動更新: :old_version → :new_version',
         'untracked' => '未追跡',
     ],
 
@@ -363,6 +370,7 @@ return [
         'modpack_install_success_body' => ':name :version の :installed 件を配置し、:skipped 件をスキップしました。',
         'install_failed' => 'インストールに失敗しました',
         'install_failed_body' => 'インストール中にエラーが発生しました。もう一度お試しいただくか、問題が解決しない場合はサポートにお問い合わせください。',
+        'update_changed' => '更新内容が変わりました。もう一度バージョンを確認してください。',
         'update_success' => '更新が完了しました',
         'update_success_body' => 'バージョン :version に正常に更新しました',
         'update_failed' => '更新に失敗しました',

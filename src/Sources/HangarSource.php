@@ -475,7 +475,7 @@ class HangarSource implements BatchLatestVersionSourceInterface, PluginVersionHi
             'platform' => $platform,
             'params' => $params,
         ]);
-        $payload = $this->sourceCache->swr($spec, CacheProfile::InstalledLatest);
+        $payload = $this->sourceCache->latestForAction($spec);
 
         return $this->distributeLatestPayload($requestsByProject, $payload);
     }
@@ -530,7 +530,10 @@ class HangarSource implements BatchLatestVersionSourceInterface, PluginVersionHi
             'platform' => $platform,
             'params' => $params,
         ]);
-        $peeked = $this->sourceCache->swrDeferred($spec, CacheProfile::InstalledLatest);
+        $peeked = $this->sourceCache->peekLatest($spec);
+        if ($peeked['failed']) {
+            return LatestVersionLookupResult::failed($requests, 'Latest-version check unavailable.');
+        }
 
         if ($peeked['pending']) {
             return new LatestVersionLookupResult(pendingKeys: array_map(

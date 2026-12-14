@@ -420,7 +420,7 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
             return new LatestVersionLookupResult(unresolvedKeys: $this->latestRequestKeys($requests));
         }
 
-        return $this->distributeLatestPayload($requests, $this->sourceCache->swr($spec, CacheProfile::InstalledLatest));
+        return $this->distributeLatestPayload($requests, $this->sourceCache->latestForAction($spec));
     }
 
     /**
@@ -436,7 +436,10 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
             return new LatestVersionLookupResult(unresolvedKeys: $this->latestRequestKeys($requests));
         }
 
-        $peeked = $this->sourceCache->swrDeferred($spec, CacheProfile::InstalledLatest);
+        $peeked = $this->sourceCache->peekLatest($spec);
+        if ($peeked['failed']) {
+            return LatestVersionLookupResult::failed($requests, 'Latest-version check unavailable.');
+        }
 
         return $peeked['pending']
             ? new LatestVersionLookupResult(pendingKeys: $this->latestRequestKeys($requests))
