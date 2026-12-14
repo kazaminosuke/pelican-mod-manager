@@ -226,6 +226,7 @@ final class ModpackRegressionTest extends TestCase
             'Forge' => ['forge', '1.20.1', '47.3.0', 'forgeVersion', 'minecraftforge/forge/1.20.1-47.3.0/forge-1.20.1-47.3.0-server.jar'],
             'early NeoForge' => ['neoforge', '1.20.1', '47.1.106', 'forgeVersion', 'neoforged/forge/1.20.1-47.1.106/forge-1.20.1-47.1.106-server.jar'],
             'NeoForge' => ['neoforge', '1.21.1', '21.1.266', 'neoForgeVersion', 'neoforged/neoforge/21.1.266/neoforge-21.1.266-server.jar'],
+            'last NeoForge server classifier' => ['neoforge', '1.21.10', '21.10.36-beta', 'neoForgeVersion', 'neoforged/neoforge/21.10.36-beta/neoforge-21.10.36-beta-server.jar'],
         ];
     }
 
@@ -246,6 +247,57 @@ final class ModpackRegressionTest extends TestCase
         $this->expectException(ModpackException::class);
         $this->expectExceptionMessage('startup arguments do not match');
         $runtime->assertInstalled($server, $repo, $loader, $minecraft, $build, []);
+    }
+
+    public static function splitNeoForgeProfiles(): array
+    {
+        return [
+            'first split profile' => ['1.21.10', '21.10.37-beta', true],
+            'unobfuscated release' => ['26.3', '26.3.0.119', false],
+        ];
+    }
+
+    #[DataProvider('splitNeoForgeProfiles')]
+    public function test_split_neoforge_requires_both_matching_runtime_jars(string $minecraft, string $build, bool $nested): void
+    {
+        $wings = new DeploymentWings();
+        $runtime = new ModpackRuntime($wings);
+        $repo = $this->createStub(DaemonFileRepository::class);
+        $base = "libraries/net/neoforged/neoforge/$build";
+        $args = $nested ? "$base/unix_args.txt" : 'unix_args.txt';
+        $server = (new Server())->forceFill(['startup' => 'java @'.$args.' nogui']);
+        $patched = "libraries/net/neoforged/minecraft-server-patched/$build/minecraft-server-patched-$build.jar";
+        $universal = "$base/neoforge-$build-universal.jar";
+        $wings->files = [
+            $args => "net.neoforged.fml.startup.Server\n--fml.neoForgeVersion $build\n--fml.mcVersion $minecraft\n",
+            $patched => "PK\x03\x04", $universal => "PK\x03\x04",
+        ];
+        $runtime->assertInstalled($server, $repo, 'neoforge', $minecraft, $build, []);
+
+        // A legacy classifier or a JAR left by a different build does not
+        // prove that the selected install finished.
+        $wings->files["$base/neoforge-$build-server.jar"] = "PK\x03\x04";
+        $wings->files['libraries/net/neoforged/minecraft-server-patched/26.3.0.118/minecraft-server-patched-26.3.0.118.jar'] = "PK\x03\x04";
+        foreach ([$patched, $universal] as $missing) {
+            unset($wings->files[$missing]);
+            try {
+                $runtime->assertInstalled($server, $repo, 'neoforge', $minecraft, $build, []);
+                self::fail("The incomplete runtime without $missing must not be accepted.");
+            } catch (ModpackException $error) {
+                self::assertStringContainsString($missing, $error->getMessage());
+            }
+            $wings->files[$missing] = "PK\x03\x04";
+        }
+
+        foreach (["-cp $universal", "--fml.neoForgeVersion $build", "--fml.neoForgeVersion 26.3.0.118\n--fml.mcVersion $minecraft"] as $invalid) {
+            $wings->files[$args] = $invalid;
+            try {
+                $runtime->assertInstalled($server, $repo, 'neoforge', $minecraft, $build, []);
+                self::fail('Partial or mismatched startup arguments must not verify a split NeoForge installation.');
+            } catch (ModpackException $error) {
+                self::assertStringContainsString('startup arguments do not match', $error->getMessage());
+            }
+        }
     }
 
     public function test_fabric_launcher_requires_intermediary_only_for_obfuscated_minecraft(): void

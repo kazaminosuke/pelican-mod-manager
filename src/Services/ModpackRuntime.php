@@ -17,6 +17,9 @@ use ZipArchive;
 /** Checks the runtime before Mod Manager deploys a pack. */
 final class ModpackRuntime
 {
+    // The install_profile.json PATCHED.server artifact changed during 1.21.10.
+    private const FIRST_SPLIT_NEOFORGE = '21.10.37-beta';
+
     public function __construct(private readonly WingsRemoteFilesystem $wings) {}
 
     public function assertInstalled(Server $server, DaemonFileRepository $repo, string $loader, string $minecraft, ?string $build, array $variables): void
@@ -123,12 +126,19 @@ final class ModpackRuntime
                 throw new ModpackException('The installed Forge or NeoForge startup arguments do not match this release.');
             }
             $coordinate = ModpackLoader::pinBuild($loader, $match[1], $minecraft);
+            if ($artifact === 'neoforge' && version_compare($coordinate, self::FIRST_SPLIT_NEOFORGE, '>=')) {
+                $this->requireJar($repo, $server, "libraries/net/neoforged/minecraft-server-patched/$coordinate/minecraft-server-patched-$coordinate.jar");
+                $this->requireJar($repo, $server, "$mavenPath/$coordinate/neoforge-$coordinate-universal.jar");
+
+                return;
+            }
             $this->requireJar($repo, $server, "$mavenPath/$coordinate/$artifact-$coordinate-server.jar");
 
             return;
         }
 
         if (!preg_match('~'.$pathPattern.'/([A-Za-z0-9.+_-]+)/[^\s:;]+\.jar~', $args, $match)
+            || ($artifact === 'neoforge' && version_compare($match[1], self::FIRST_SPLIT_NEOFORGE, '>='))
             || ($build !== null && !ModpackLoader::matchesBuild($loader, $build, $match[1], $minecraft))) {
             throw new ModpackException('The installed Forge or NeoForge startup arguments do not match this release.');
         }
