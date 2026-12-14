@@ -505,7 +505,8 @@ final class CatalogViewUnificationTest extends TestCase
         $this->travel(1)->second();
         $page->call('pollInstalledChanges');
         self::assertSame(2, $peeks);
-        $page->assertSee('0.6.0 → 0.7.0');
+        self::assertStringContainsString('data-mmr-swr-row-action="update"', $page->html());
+        $page->assertDontSee('0.6.0 → 0.7.0');
     }
 
     public function test_installed_update_becomes_visible_while_another_provider_is_still_checking(): void
@@ -535,7 +536,7 @@ final class CatalogViewUnificationTest extends TestCase
         self::assertNotSame($signature, $page->get('installedEnrichmentSignature'));
         $page->assertSet('pollEnrichment', true);
         self::assertStringContainsString('data-mmr-swr-row-action="update"', $page->html());
-        $page->assertSee('0.6.0 → 0.7.0');
+        $page->assertDontSee('0.6.0 → 0.7.0');
         $page->mountTableAction('update', '0')->assertSet('mountedActions.0.name', 'update');
         self::assertNotNull($page->get('updateReview'));
         $result = new LatestVersionLookupResult(versionsByKey: [

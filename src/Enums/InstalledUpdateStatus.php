@@ -47,6 +47,14 @@ enum InstalledUpdateStatus: string
             return self::Failed;
         }
 
+        $primaryFile = ProjectPrimaryFile::fromVersion($candidate);
+        // Providers can publish the exact same JAR under separate loader IDs.
+        // Compare the bytes' identity, not the display version: a republished
+        // release with the same version label can still contain a real update.
+        if (self::sameArchive($installed['hashes'] ?? null, $primaryFile['hashes'] ?? null)) {
+            return self::Current;
+        }
+
         // A manually selected release may be newer than the newest one
         // matching the current loader/game filters. Never use installed_at
         // here: it is the time the file was imported, not its release date.
@@ -64,7 +72,7 @@ enum InstalledUpdateStatus: string
             return self::Older;
         }
 
-        if (ProjectPrimaryFile::fromVersion($candidate) !== null) {
+        if ($primaryFile !== null) {
             return self::Available;
         }
 
@@ -72,6 +80,25 @@ enum InstalledUpdateStatus: string
             && ($candidate['manual_update'] ?? false) === true
             ? self::Manual
             : self::Unresolved;
+    }
+
+    private static function sameArchive(mixed $installed, mixed $candidate): bool
+    {
+        if (!is_array($installed) || !is_array($candidate)) {
+            return false;
+        }
+
+        foreach (['sha512' => 128, 'sha256' => 64] as $algorithm => $length) {
+            $left = $installed[$algorithm] ?? null;
+            $right = $candidate[$algorithm] ?? null;
+            if (is_string($left) && is_string($right)
+                && strlen($left) === $length && strlen($right) === $length
+                && ctype_xdigit($left) && ctype_xdigit($right)) {
+                return strcasecmp($left, $right) === 0;
+            }
+        }
+
+        return false;
     }
 
     /** @param array<string, mixed> $version */
