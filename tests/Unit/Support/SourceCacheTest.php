@@ -577,6 +577,26 @@ class SourceCacheTest extends TestCase
             ->swrForAction($spec, CacheProfile::InstalledLatest));
     }
 
+    public function test_action_read_does_not_reuse_an_expired_empty_result_when_the_provider_fails(): void
+    {
+        $cache = $this->cache();
+        $spec = $this->versionsSpec();
+        $cache->put($spec->cacheKey(), $this->entry([], time() - 1), 300);
+        $executor = Mockery::mock(SourceFetchExecutorInterface::class);
+        $executor->shouldReceive('fetch')->once()->andThrow(new RuntimeException('offline'));
+        $sourceCache = $this->sourceCache($cache, 'database', $executor);
+
+        try {
+            $sourceCache->swrForAction($spec, CacheProfile::InstalledLatest);
+            self::fail('The expired empty result must not mask the upstream failure.');
+        } catch (RuntimeException $exception) {
+            self::assertSame('offline', $exception->getMessage());
+        }
+
+        $this->expectExceptionMessage('temporarily unavailable');
+        $sourceCache->swrForAction($spec, CacheProfile::InstalledLatest);
+    }
+
     public function test_action_read_uses_a_fresh_entry_without_fetching(): void
     {
         $cache = $this->cache();

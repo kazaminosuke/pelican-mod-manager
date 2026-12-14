@@ -286,7 +286,9 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
             return [];
         }
 
-        $versions = $this->sourceCache->swr(
+        // The Versions dialog needs the full history, not the latest-only
+        // install lookup below. Do not turn an upstream failure into [].
+        $versions = $this->sourceCache->swrForAction(
             $this->versionsSpec($resourceId, resolveDownloads: true),
             CacheProfile::InstalledLatest,
         );

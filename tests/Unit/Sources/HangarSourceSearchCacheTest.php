@@ -18,6 +18,7 @@ use Kazaminosuke\ModManager\Services\InstalledOperationManager;
 use Kazaminosuke\ModManager\Sources\HangarSource;
 use Kazaminosuke\ModManager\Support\CacheVersion;
 use Kazaminosuke\ModManager\Support\CatalogCompatibilityOverride;
+use Kazaminosuke\ModManager\Support\CatalogVersionSelection;
 use Kazaminosuke\ModManager\Support\SourceCache;
 use Kazaminosuke\ModManager\Support\SourceFetchSpec;
 use Mockery;
@@ -315,6 +316,35 @@ class HangarSourceSearchCacheTest extends TestCase
 
             $source->search($server, ProjectType::Plugin, 1, filters: ['sort' => $sort]);
         }
+    }
+
+    public function test_manual_plugin_selection_retries_only_for_paper_and_keeps_the_platform_constraint(): void
+    {
+        $server = new Server();
+        CatalogCompatibilityOverride::set($server, '1.21.4', 'purpur');
+        $executor = Mockery::mock(SourceFetchExecutorInterface::class);
+        $executor->shouldReceive('fetch')->twice()->andReturnUsing(static function (SourceFetchSpec $spec): array {
+            $params = $spec->arguments['params'];
+            self::assertSame('PAPER', $params['platform']);
+            self::assertSame('PAPER', $spec->arguments['platform']);
+            if (isset($params['platformVersion'])) {
+                self::assertSame('1.21.4', $params['platformVersion']);
+
+                return [];
+            }
+
+            return [['id' => 'old', 'version_number' => '1.0', 'files' => [['filename' => 'old.jar', 'url' => 'https://example.test/old.jar']]]];
+        });
+        $cache = new LaravelCacheRepository(new ArrayStore());
+        $operations = new InstalledOperationManager($cache, app('config'));
+        $source = new HangarSource(new SourceCache($cache, $operations, $executor));
+        $selection = CatalogVersionSelection::forDialog($source, 'Example', $server, ProjectType::Plugin);
+        self::assertTrue($selection->unverified);
+        self::assertSame('old', $selection->versions[0]['id']);
+        self::assertSame([], $source->getVersionsAuthoritatively('Example', $server, ProjectType::Plugin));
+
+        CatalogCompatibilityOverride::set($server, '1.21.4', 'velocity');
+        self::assertSame([], $source->getPluginVersionsAcrossMinecraftReleases('Example', $server));
     }
 
     public function test_versions_derive_jar_filename_from_direct_external_jar_url_and_mark_webpage_urls_external(): void

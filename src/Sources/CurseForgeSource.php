@@ -12,6 +12,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Kazaminosuke\ModManager\Contracts\AuthoritativeBatchProjectSourceInterface;
 use Kazaminosuke\ModManager\Contracts\BatchLatestVersionSourceInterface;
+use Kazaminosuke\ModManager\Contracts\PluginVersionHistoryInterface;
 use Kazaminosuke\ModManager\Contracts\ProjectMetadataPeekManyInterface;
 use Kazaminosuke\ModManager\Contracts\ProjectSourceInterface;
 use Kazaminosuke\ModManager\Contracts\SourceFetchAuthoritativeInterface;
@@ -38,7 +39,7 @@ use Kazaminosuke\ModManager\Support\SourceFetchSpec;
 use Kazaminosuke\ModManager\Support\UpstreamHttp;
 use Throwable;
 
-class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, BatchLatestVersionSourceInterface, ProjectMetadataPeekManyInterface, ProjectSourceInterface, SourceFetchAuthoritativeInterface, SourceFetchHandlerInterface
+class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, BatchLatestVersionSourceInterface, PluginVersionHistoryInterface, ProjectMetadataPeekManyInterface, ProjectSourceInterface, SourceFetchAuthoritativeInterface, SourceFetchHandlerInterface
 {
     protected const BASE_URL = 'https://api.curseforge.com/v1';
 
@@ -1111,12 +1112,27 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
         return is_array($versions) ? $versions : [];
     }
 
-    private function versionsSpec(string $projectId, Server $server, ProjectType $type): ?SourceFetchSpec
+    public function getPluginVersionsAcrossMinecraftReleases(string $projectId, Server $server): array
+    {
+        $spec = $this->versionsSpec($projectId, $server, ProjectType::Plugin, manualPluginSelection: true);
+        $versions = $spec !== null ? $this->cache()->swrForAction($spec, CacheProfile::InstalledLatest) : [];
+
+        return is_array($versions) ? $versions : [];
+    }
+
+    private function versionsSpec(string $projectId, Server $server, ProjectType $type, bool $manualPluginSelection = false): ?SourceFetchSpec
     {
         $params = $this->getVersionRequestParams($server, $type);
 
         if ($params === null) {
             return null;
+        }
+
+        if ($manualPluginSelection) {
+            if (empty($params['gameVersion'])) {
+                return null;
+            }
+            unset($params['gameVersion']);
         }
 
         return new SourceFetchSpec(
@@ -2157,6 +2173,7 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
         $version = [
             'id' => (string) ($file['id'] ?? ''),
             'version_number' => $file['displayName'] ?? $file['fileName'] ?? '',
+            'game_versions' => $file['gameVersions'] ?? [],
             'version_type' => $releaseType,
             // CurseForge's file listing only exposes a mod-level downloadCount, not
             // a per-file one, so this is always 0.

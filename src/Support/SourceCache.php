@@ -148,6 +148,12 @@ final class SourceCache
             return $entry['data'];
         }
 
+        // An expired negative result must not mask an API failure or
+        // trigger the dialog's unverified plugin suggestions.
+        if ($entry !== null && $entry['data'] === []) {
+            $entry = null;
+        }
+
         if ($this->hasFailureMarker($spec)) {
             if ($entry !== null) {
                 return $entry['data'];

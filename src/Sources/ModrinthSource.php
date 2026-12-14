@@ -8,6 +8,7 @@ use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Cache;
 use Kazaminosuke\ModManager\Contracts\AuthoritativeBatchProjectSourceInterface;
 use Kazaminosuke\ModManager\Contracts\BatchLatestVersionSourceInterface;
+use Kazaminosuke\ModManager\Contracts\PluginVersionHistoryInterface;
 use Kazaminosuke\ModManager\Contracts\ProjectMetadataPeekManyInterface;
 use Kazaminosuke\ModManager\Contracts\ProjectSourceInterface;
 use Kazaminosuke\ModManager\Contracts\SourceFetchAuthoritativeInterface;
@@ -29,7 +30,7 @@ use Kazaminosuke\ModManager\Support\SourceFetchSpec;
 use Kazaminosuke\ModManager\Support\UpstreamHttp;
 use Throwable;
 
-class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchLatestVersionSourceInterface, ProjectMetadataPeekManyInterface, ProjectSourceInterface, SourceFetchAuthoritativeInterface, SourceFetchHandlerInterface
+class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchLatestVersionSourceInterface, PluginVersionHistoryInterface, ProjectMetadataPeekManyInterface, ProjectSourceInterface, SourceFetchAuthoritativeInterface, SourceFetchHandlerInterface
 {
     protected const BASE_URL = 'https://api.modrinth.com/v2';
 
@@ -747,7 +748,15 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
         return is_array($versions) ? $versions : [];
     }
 
-    private function versionsSpec(string $projectId, Server $server, ProjectType $type): ?SourceFetchSpec
+    public function getPluginVersionsAcrossMinecraftReleases(string $projectId, Server $server): array
+    {
+        $spec = $this->versionsSpec($projectId, $server, ProjectType::Plugin, manualPluginSelection: true);
+        $versions = $spec !== null ? $this->sourceCache->swrForAction($spec, CacheProfile::InstalledLatest) : [];
+
+        return is_array($versions) ? $versions : [];
+    }
+
+    private function versionsSpec(string $projectId, Server $server, ProjectType $type, bool $manualPluginSelection = false): ?SourceFetchSpec
     {
         $minecraftLoader = $type->getLoaderSlug($server);
 
@@ -756,10 +765,16 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
         }
 
         $minecraftVersion = MinecraftVersionResolver::resolve($server);
-        $arguments = [
-            'project_id' => $projectId,
-            'game_version' => $minecraftVersion,
-        ];
+        if ($minecraftVersion === null || $minecraftVersion === '') {
+            return null;
+        }
+
+        $arguments = ['project_id' => $projectId];
+        if ($manualPluginSelection) {
+            $arguments['manual_plugin_selection'] = true;
+        } else {
+            $arguments['game_version'] = $minecraftVersion;
+        }
         if ($minecraftLoader !== null) {
             $arguments['loader'] = $minecraftLoader;
         }
@@ -1238,14 +1253,13 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
     private function requestVersions(SourceFetchSpec $spec, float $timeoutSeconds): array
     {
         $projectId = $this->stringArgument($spec, 'project_id');
-        $minecraftVersion = $this->stringArgument($spec, 'game_version');
-        $minecraftLoader = isset($spec->arguments['loader']) && is_string($spec->arguments['loader'])
-            ? $spec->arguments['loader']
-            : null;
-        $query = [
-            'game_versions' => json_encode([$minecraftVersion], JSON_THROW_ON_ERROR),
-            'include_changelog' => 'false',
-        ];
+        $manualPluginSelection = ($spec->arguments['manual_plugin_selection'] ?? false) === true;
+        $minecraftLoader = $manualPluginSelection ? $this->stringArgument($spec, 'loader') : ($spec->arguments['loader'] ?? null);
+        $query = [];
+        if (!$manualPluginSelection) {
+            $query['game_versions'] = json_encode([$this->stringArgument($spec, 'game_version')], JSON_THROW_ON_ERROR);
+        }
+        $query['include_changelog'] = 'false';
         if ($minecraftLoader !== null && $minecraftLoader !== '') {
             $query['loaders'] = json_encode([$minecraftLoader], JSON_THROW_ON_ERROR);
         }
@@ -1254,8 +1268,14 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
             ->get(self::BASE_URL."/project/$projectId/version", $query)
             ->json();
 
-        if (!is_array($versions)) {
+        if (!is_array($versions) || !array_is_list($versions)) {
             throw new Exception('Invalid Modrinth versions response.');
+        }
+
+        if ($manualPluginSelection) {
+            $versions = array_values(array_filter($versions, static fn (mixed $version): bool => is_array($version)
+                && is_array($version['loaders'] ?? null)
+                && in_array($minecraftLoader, $version['loaders'], true)));
         }
 
         if (isset($versions[0]['date_published'])) {

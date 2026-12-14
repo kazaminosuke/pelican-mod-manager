@@ -12,6 +12,7 @@ use DOMDocument;
 use DOMElement;
 use DOMXPath;
 use Filament\Facades\Filament;
+use Filament\Notifications\Notification;
 use Filament\Support\Facades\FilamentView;
 use Filament\Tables\Table;
 use Filament\Tables\View\TablesRenderHook;
@@ -257,6 +258,117 @@ final class CatalogViewUnificationTest extends TestCase
             1,
             $tileXpath->query('//a[contains(concat(" ", normalize-space(@class), " "), " fi-ta-record-content ")]')?->length,
         );
+    }
+
+    public function test_empty_version_dialog_explains_minecraft_mismatch_without_relaxing_mod_loader(): void
+    {
+        config(['pelican-mod-manager.latest_minecraft_version' => '1.21.4']);
+        $this->fakeCatalogSources();
+        Http::fake(['api.modrinth.com/v2/project/AANobbMI/version*' => Http::response([])]);
+        $this->bindStubDaemonFileRepository();
+        $this->configureServerPanelFor(ProjectType::Mod);
+
+        $page = Livewire::test(ModManagerPage::class)->set('activeTab', 'modrinth')->call('loadTable');
+        $page->mountTableAction('versions', '0');
+        $html = $page->getMountedActionModalHtml();
+        self::assertStringContainsString('No release is listed for Minecraft 1.21.4', $html);
+        self::assertStringNotContainsString('install_version_', $html);
+        Http::assertNotSent(fn ($request): bool => str_contains($request->url(), '/project/AANobbMI/version')
+            && (!isset($request['game_versions']) || !isset($request['loaders'])));
+    }
+
+    public function test_version_dialog_reports_api_failure_instead_of_offering_unverified_releases(): void
+    {
+        config(['pelican-mod-manager.latest_minecraft_version' => '1.21.4']);
+        $this->fakeCatalogSources();
+        Http::fake(['api.modrinth.com/v2/project/AANobbMI/version*' => Http::response(['detail' => 'private-error-detail'], 503)]);
+        $this->bindStubDaemonFileRepository();
+        $this->configureServerPanelFor(ProjectType::Plugin);
+
+        $page = Livewire::test(ModManagerPage::class)->set('activeTab', 'modrinth')->call('loadTable');
+        $page->mountTableAction('versions', '0');
+        $html = $page->getMountedActionModalHtml();
+        self::assertStringContainsString(trans('pelican-mod-manager::strings.version.source_error'), $html);
+        self::assertStringNotContainsString('private-error-detail', $html);
+        self::assertStringNotContainsString('install_version_', $html);
+        Http::assertNotSent(fn ($request): bool => str_contains($request->url(), '/project/AANobbMI/version')
+            && !isset($request['game_versions']));
+    }
+
+    public function test_version_dialog_warns_before_manual_selection_of_unverified_plugin_while_latest_stays_strict(): void
+    {
+        config(['pelican-mod-manager.latest_minecraft_version' => '1.21.4']);
+        $this->fakeCatalogSources();
+        Http::fake(['api.modrinth.com/v2/project/AANobbMI/version*' => static function ($request) {
+            if (isset($request['game_versions'])) {
+                return Http::response([]);
+            }
+
+            return Http::response([
+                [
+                    'id' => 'other', 'version_number' => 'Wrong platform', 'loaders' => ['velocity'],
+                    'files' => [['filename' => 'demo.jar', 'url' => 'https://example.test/demo.jar']],
+                ],
+                [
+                    'id' => 'v1', 'version_number' => 'Paper demo', 'loaders' => ['paper'], 'game_versions' => ['1.20.6'],
+                    'files' => [['filename' => 'demo.jar', 'url' => 'https://example.test/demo.jar']],
+                ],
+            ]);
+        }]);
+        $this->bindStubDaemonFileRepository();
+        $this->configureServerPanelFor(ProjectType::Plugin);
+
+        $page = Livewire::test(ModManagerPage::class)->set('activeTab', 'modrinth')->call('loadTable');
+        $page->callTableAction('install_latest', '0');
+        $page->assertNotified(Notification::make()
+            ->title(trans('pelican-mod-manager::strings.notifications.install_failed'))
+            ->body(trans('pelican-mod-manager::strings.version.plugin_not_listed', ['target' => '1.21.4 · Paper']))
+            ->warning());
+        Http::assertNotSent(fn ($request): bool => str_contains($request->url(), '/project/AANobbMI/version')
+            && !isset($request['game_versions']));
+
+        $page->mountTableAction('versions', '0');
+        $html = $page->getMountedActionModalHtml();
+        self::assertStringContainsString('compatibility is unverified', $html);
+        self::assertStringContainsString('1.20.6', $html);
+        self::assertStringContainsString('Paper demo', $html);
+        self::assertStringNotContainsString('Wrong platform', $html);
+        self::assertSame(1, preg_match('/install_version_[a-z0-9]+/', $html, $match));
+        $page->call('mountAction', $match[0], [], ['recordKey' => '0', 'schemaComponent' => 'mountedActionSchema0']);
+        self::assertTrue($page->instance()->getMountedAction()->isConfirmationRequired());
+        self::assertStringContainsString('Install Paper demo without verified compatibility?', $page->getMountedActionModalHtml());
+
+        Http::assertSent(fn ($request): bool => str_contains($request->url(), '/project/AANobbMI/version')
+            && !isset($request['game_versions']) && $request['loaders'] === '["paper"]');
+    }
+
+    public function test_version_dialog_preserves_curseforge_distribution_restrictions_and_rejects_non_jars(): void
+    {
+        config(['pelican-mod-manager.latest_minecraft_version' => '1.21.4']);
+        $this->fakeAllModManagerSources();
+        Http::fake(['api.curseforge.com/v1/mods/225608/files*' => static fn ($request) => Http::response([
+            'data' => isset($request['gameVersion']) ? [] : [
+                ['id' => 1, 'fileName' => 'restricted.jar', 'gameVersions' => ['1.20.6'], 'downloadUrl' => null],
+                ['id' => 2, 'fileName' => 'source.zip', 'gameVersions' => ['1.20.5'], 'downloadUrl' => 'https://example.test/source.zip'],
+            ],
+        ])]);
+        $this->bindStubDaemonFileRepository();
+        $this->configureServerPanelFor(ProjectType::Plugin);
+
+        $page = Livewire::test(ModManagerPage::class)->set('activeTab', 'curseforge')->call('loadTable');
+        $page->mountTableAction('versions', '0');
+        $html = $page->getMountedActionModalHtml();
+        self::assertStringContainsString('1.20.6', $html);
+        self::assertStringContainsString(trans('pelican-mod-manager::strings.notifications.download_unavailable_distribution'), $html);
+        self::assertStringContainsString(trans('pelican-mod-manager::strings.notifications.download_unavailable_unsupported_file'), $html);
+        self::assertSame(2, $this->xpathFor($html)->query('//button[@aria-label="Install" and @disabled]')?->length);
+
+        $page->unmountAction();
+        $page->callTableAction('install_latest', '0');
+        $page->assertNotified(Notification::make()
+            ->title(trans('pelican-mod-manager::strings.notifications.install_failed'))
+            ->body(trans('pelican-mod-manager::strings.version.plugin_not_listed', ['target' => '1.21.4 · Paper']))
+            ->warning());
     }
 
     public function test_non_modrinth_mod_manager_providers_preserve_external_links_and_layout_in_tile_view(): void
