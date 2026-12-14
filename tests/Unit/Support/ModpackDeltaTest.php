@@ -33,6 +33,18 @@ final class ModpackDeltaTest extends TestCase
         ], array_map(fn ($entry) => $entry['action'], $plan));
     }
 
+    public function test_ftb_asset_paths_are_opt_in_and_never_executable(): void
+    {
+        foreach (['artwork/a.png', 'artwork/b.jpg', 'artwork/c.jpeg', 'artwork/d.webp', 'changelogs/1.2.3.txt', 'changelogs/change.md'] as $path) {
+            self::assertTrue(ModpackPaths::isManaged($path, 'world', allowFtbAssets: true), $path);
+            self::assertFalse(ModpackPaths::isExecutablePackContent($path), $path);
+            self::assertFalse(ModpackPaths::isManaged($path, 'world'), $path);
+        }
+        foreach (['artwork/image.md', 'artwork/icon.svg', 'Artwork/a.png', 'changelogs/run.sh.txt', 'changelogs/eula.txt', 'changelogs/data/info.md'] as $path) {
+            self::assertFalse(ModpackPaths::isManaged($path, 'world', allowFtbAssets: true), $path);
+        }
+    }
+
     public function test_pack_directories_exclude_custom_worlds_and_sensitive_paths(): void
     {
         foreach (['config/shared-world/data/custom.dat', 'config/playerdata/player', 'world/data/map', 'ops.json',

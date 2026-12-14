@@ -71,12 +71,13 @@ final class ModpackPaths
     ];
 
     /** A managed deployment may only change known pack directories. */
-    public static function isManaged(string $path, string $world): bool
+    public static function isManaged(string $path, string $world, bool $allowFtbAssets = false): bool
     {
         if (self::safeRelative($path) !== $path || preg_match('/[\x00-\x1f\x7f:]/', $path) === 1) {
             return false;
         }
 
+        $originalPath = $path;
         $path = strtolower($path);
         $world = strtolower($world);
         $parts = explode('/', $path);
@@ -94,7 +95,24 @@ final class ModpackPaths
         }
 
         return in_array($parts[0], self::MANAGED_ROOT_DIRECTORIES, true)
-            || str_starts_with($path, 'local/kubejs/');
+            || str_starts_with($path, 'local/kubejs/')
+            || ($allowFtbAssets && self::isFtbAsset($originalPath));
+    }
+
+    /** Direct FTB resources only. Never open these roots to arbitrary archive entries. */
+    private static function isFtbAsset(string $path): bool
+    {
+        [$directory, $filename] = self::split($path);
+        $extensions = match ($directory) {
+            'artwork' => ['png', 'jpg', 'jpeg', 'webp'],
+            'changelogs' => ['txt', 'md'],
+            default => [],
+        };
+
+        // Interactions 5/89 includes "1_3_0..txt" and "1_6_0 .txt". Allow
+        // version numbers and that punctuation, not a second script extension.
+        return in_array(strtolower(pathinfo($filename, PATHINFO_EXTENSION)), $extensions, true)
+            && preg_match('/\A[a-z0-9_-][a-z0-9_ -]*(?:\.[0-9]+)*\.?\z/i', pathinfo($filename, PATHINFO_FILENAME)) === 1;
     }
 
     private static function allowsWorldLikeSubfolder(string $root, string $segment): bool

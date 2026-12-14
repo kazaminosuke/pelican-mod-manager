@@ -183,6 +183,40 @@ final class AdditionalModpackProviderTest extends TestCase
         FtbReleaseManifest::read(json_encode($badPayload, JSON_THROW_ON_ERROR), '135', '100624');
     }
 
+    public function test_ftb_interactions_keeps_artwork_and_changelogs_as_verified_required_resources(): void
+    {
+        $resource = ['type' => 'resource', 'clientonly' => false, 'serveronly' => false, 'optional' => false,
+            'size' => 3, 'sha1' => sha1('png'), 'url' => 'https://ftb.example/logo'];
+        $image = [...$resource, 'path' => './artwork/', 'name' => '1024_1024.png'];
+        $log = [...$resource, 'path' => './changelogs/', 'name' => '1_3_0..txt', 'url' => 'https://ftb.example/log', 'sha1' => sha1('log')];
+        $release = ['parent' => 5, 'id' => 89, 'targets' => [
+            ['type' => 'game', 'name' => 'minecraft', 'version' => '1.12.2'],
+            ['type' => 'modloader', 'name' => 'forge', 'version' => '14.23.5.2847'],
+            ['type' => 'runtime', 'name' => 'java', 'version' => '8.0.312+7'],
+        ], 'files' => [$image, $log, [...$log, 'name' => '1_6_0 .txt']]];
+        $manifest = FtbReleaseManifest::read(json_encode($release, JSON_THROW_ON_ERROR), '5', '89');
+        self::assertSame([], $manifest->skipped);
+        self::assertSame(['artwork/1024_1024.png', 'changelogs/1_3_0..txt', 'changelogs/1_6_0 .txt'], array_column($manifest->remoteFiles, 'path'));
+        self::assertSame([true, true, true], array_column($manifest->remoteFiles, 'required'));
+        self::assertSame(['sha1' => sha1('png')], $manifest->remoteFiles[0]->hashes);
+
+        foreach ([
+            ['type' => 'mod'], ['type' => null], ['name' => 'run.sh'], ['name' => 'logo.php.png'], ['name' => 'a.svg'],
+            ['name' => '.hidden.png'], ['path' => './artwork/other/'], ['path' => './artwork/../'], ['path' => './changelogs/'],
+            ['sha1' => null], ['url' => 'http://ftb.example/logo'], ['size' => 1024 ** 3 + 1],
+            ['name' => '1024_1024.PNG', 'sha1' => sha1('bad')],
+        ] as $invalid) {
+            $bad = $release;
+            $bad['files'][] = [...$image, ...$invalid];
+            try {
+                FtbReleaseManifest::read(json_encode($bad, JSON_THROW_ON_ERROR), '5', '89');
+                self::fail('Accepted invalid FTB asset: '.json_encode($invalid, JSON_THROW_ON_ERROR));
+            } catch (ModpackException $e) {
+                self::assertNotSame('', $e->getMessage());
+            }
+        }
+    }
+
     public function test_technic_without_a_matching_egg_is_unsupported(): void
     {
         Http::fake([

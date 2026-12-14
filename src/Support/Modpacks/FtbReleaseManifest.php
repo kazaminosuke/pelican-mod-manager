@@ -71,8 +71,8 @@ final class FtbReleaseManifest
             $size = $file['size'] ?? null;
             $hashes = self::hashes($file);
             $urls = self::downloadUrls($file);
-            if (!ModpackPaths::isManaged($path, 'world') || $urls === [] || !is_int($size)
-                || $size < 0 || $size > 1024 ** 3 || $hashes === []) {
+            if (!ModpackPaths::isManaged($path, 'world', allowFtbAssets: ($file['type'] ?? null) === 'resource')
+                || $urls === [] || !is_int($size) || $size < 0 || $size > 1024 ** 3 || $hashes === []) {
                 throw self::error('ftb_file_unsupported', $path);
             }
             if (isset($paths[$key])) {

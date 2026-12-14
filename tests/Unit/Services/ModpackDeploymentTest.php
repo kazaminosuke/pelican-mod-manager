@@ -21,6 +21,58 @@ use ZipArchive;
 
 final class ModpackDeploymentTest extends TestCase
 {
+    public function test_ftb_assets_use_normal_staging_recovery_and_ownership_on_pack_switch(): void
+    {
+        $wings = new DeploymentWings();
+        $store = new DeploymentInventory();
+        $service = new ModpackDeployment($wings, $store);
+        $server = new Server();
+        $repo = $this->createStub(DaemonFileRepository::class);
+        $release = ['provider' => 'ftb', 'pack_id' => '5', 'version_id' => '89', 'server_pack' => false];
+        $image = 'artwork/1024_1024.png';
+        $log = 'changelogs/1_3_0..txt';
+        $target = [$image => [...$this->file('image'), 'required' => true], $log => [...$this->file('log'), 'required' => true]];
+        $service->run($server, $repo, $release, $target, null, false, null, static fn () => null);
+        self::assertSame('image', $wings->files[$image]);
+        self::assertSame(hash('sha256', 'log'), $store->data['inventory']['files'][$log]['sha256']);
+
+        $store->begin($server, $store->data['revision'], 'token', 'backup', [$image => hash('sha256', 'image')]);
+        $service->confirmRestored($server, $repo, 'token');
+        self::assertNull($store->data['recovery']);
+        $wings->files[$log] = 'edited';
+        $result = $service->run($server, $repo, [...$this->release('2'), 'switch' => true], [], null, false, 'backup', static fn () => null);
+        self::assertSame(2, $result['counts']['preserve']);
+        self::assertSame('image', $wings->files[$image]);
+        self::assertSame('edited', $wings->files[$log]);
+    }
+
+    public function test_ftb_assets_reject_other_providers_archives_worlds_case_collisions_and_bad_hashes(): void
+    {
+        $server = new Server();
+        $repo = $this->createStub(DaemonFileRepository::class);
+        $ftb = ['provider' => 'ftb', 'pack_id' => '5', 'version_id' => '89', 'server_pack' => false];
+        $image = [...$this->file('image'), 'required' => true];
+        foreach ([
+            [$this->release('1'), [], $image, 'protected directory'],
+            [[...$ftb, 'server_pack' => true], [], $image, 'protected directory'],
+            [$ftb, ['server.properties' => 'level-name=artwork'], $image, 'protected directory'],
+            [$ftb, ['artwork/level.dat' => 'world'], $image, 'contains world data'],
+            [$ftb, ['artwork/Logo.png' => 'local'], $image, 'differs in case'],
+            [$ftb, [], [...$image, 'hashes' => ['sha1' => sha1('other')]], 'published hash'],
+        ] as [$release, $files, $target, $error]) {
+            $wings = new DeploymentWings();
+            $wings->files = $files;
+            $service = new ModpackDeployment($wings, new DeploymentInventory());
+            try {
+                $service->run($server, $repo, $release, ['artwork/logo.png' => $target], null, false, null, static fn () => null);
+                self::fail('Expected rejection: '.$error);
+            } catch (ModpackException $e) {
+                self::assertStringContainsString($error, $e->getMessage());
+                self::assertSame($files, $wings->files);
+            }
+        }
+    }
+
     public function test_updates_only_owned_files_and_keeps_custom_world_and_changed_config(): void
     {
         $wings = new DeploymentWings();

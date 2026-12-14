@@ -9,6 +9,7 @@ use Illuminate\Http\Client\RequestException;
 use Kazaminosuke\ModManager\Exceptions\ModpackException;
 use Kazaminosuke\ModManager\Support\ArchiveSignature;
 use Kazaminosuke\ModManager\Support\Modpacks\ModpackDelta;
+use Kazaminosuke\ModManager\Support\Modpacks\ModpackManifest;
 use Kazaminosuke\ModManager\Support\Modpacks\ModpackPaths;
 use Kazaminosuke\ModManager\Support\WingsRemoteFilesystem;
 use Throwable;
@@ -44,8 +45,11 @@ final class ModpackDeployment
         $owned = $state['inventory']['files'] ?? [];
         $protected = [];
         $switch = (bool) ($release['switch'] ?? false);
+        $ftbManifest = ($release['provider'] ?? null) === ModpackManifest::FORMAT_FTB && !($release['server_pack'] ?? false);
         foreach (array_unique([...array_keys($target), ...array_keys($owned)]) as $path) {
-            if (!ModpackPaths::isManaged($path, $world)) {
+            // Track previous FTB assets as preserved on switch, without allowing the next provider to write them.
+            $allowFtbAssets = isset($target[$path]) ? $ftbManifest : ($owned[$path]['provider'] ?? null) === ModpackManifest::FORMAT_FTB;
+            if (!ModpackPaths::isManaged($path, $world, allowFtbAssets: $allowFtbAssets)) {
                 if ($target[$path]['required'] ?? false) {
                     throw new ModpackException("Required modpack file [$path] cannot be placed in a protected directory.");
                 }
@@ -277,7 +281,8 @@ final class ModpackDeployment
         }
         $world = $this->world($server, $repo);
         foreach ($journal['originals'] as $path => $expected) {
-            if (!ModpackPaths::isManaged($path, $world)) {
+            // A recovery journal stores paths and digests, not the incoming provider. This check is read-only.
+            if (!ModpackPaths::isManaged($path, $world, allowFtbAssets: true)) {
                 throw new ModpackException("Cannot verify recovery of protected path [$path].");
             }
             $entry = $this->entry($server, $repo, $path);
