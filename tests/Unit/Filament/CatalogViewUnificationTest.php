@@ -34,6 +34,7 @@ use Kazaminosuke\ModManager\Filament\Server\Pages\ModManagerPage;
 use Kazaminosuke\ModManager\Providers\ModManagerServiceProvider;
 use Kazaminosuke\ModManager\Services\InstalledOperationManager;
 use Kazaminosuke\ModManager\Services\ModpackProvisioning;
+use Kazaminosuke\ModManager\Services\ModpackUpdateWorkflow;
 use Kazaminosuke\ModManager\Support\CatalogTileColumns;
 use Kazaminosuke\ModManager\Support\CurseForgeFile;
 use Kazaminosuke\ModManager\Support\InstalledMetadataDocument;
@@ -742,6 +743,33 @@ final class CatalogViewUnificationTest extends TestCase
         self::assertStringContainsString('fi-ta-content-grid', $listPage->html());
     }
 
+    public function test_modpack_review_returns_after_an_abandoned_apply_lease_expires(): void
+    {
+        $this->fakeCatalogSources();
+        $this->bindStubDaemonFileRepository();
+        $this->configureServerPanelFor(ProjectType::Mod);
+        $server = Filament::getTenant();
+        $operations = app(InstalledOperationManager::class);
+        $workflow = app(ModpackUpdateWorkflow::class);
+        $lease = app(InstalledOperationLease::class)->tryAcquire(10, ProjectType::Mod, InstalledOperationLease::OPERATION_MODPACK);
+        $workflow->publish($server, $lease, [
+            'provider' => 'modrinth', 'pack_id' => 'abc', 'version_id' => 'v2', 'version_name' => '2', 'title' => 'Test pack',
+            'minecraft_version' => '1.21.1', 'loader' => 'fabric', 'loader_version' => '0.15.0', 'java' => '21', 'egg' => 'Fabric', 'switch' => false,
+        ], [], [
+            'mods' => ['add' => 1, 'replace' => 0, 'delete' => 0], 'counts' => ['keep' => 0, 'preserve' => 0],
+            'stage_bytes' => 10, 'unknown_sizes' => 0, 'paths' => [], 'protected' => [], 'conflicts' => [], 'blocking_conflicts' => [],
+        ]);
+        $token = $workflow->review($server)['token'];
+        self::assertTrue($operations->dispatchModpackInstall($server, ProjectType::Mod, 'modrinth', 'abc', 'v2',
+            selection: ['managed_phase' => 'apply', 'review_token' => $token])['dispatched']);
+
+        $page = Livewire::test(ModManagerPage::class)->assertDontSee('Cancel preview');
+        $this->travel(InstalledOperationLease::TTL_SECONDS + 1)->seconds();
+        $page->call('$refresh')->assertSee('Cancel preview');
+        $page->call('cancelModpackUpdate', $token)->assertDontSee('Cancel preview');
+        self::assertNull($workflow->review($server));
+    }
+
     public function test_managed_curseforge_upload_is_verified_while_the_server_is_installing(): void
     {
         require_once __DIR__.'/../Services/ModpackDeploymentTest.php';
@@ -789,9 +817,11 @@ final class CatalogViewUnificationTest extends TestCase
         ], arguments: $args);
         self::assertSame($bytes, $wings->files[$file->stagingPath()] ?? null);
         self::assertSame(ServerState::Installing, Server::query()->findOrFail(10)->status);
-        $page->call('resumeCurseForgeModpack', $token);
+        $page->call('resumeCurseForgeModpack', $token)->assertDontSee('Verify files and resume');
         $resumed = end($queue->spawned);
         self::assertSame($token, $resumed['payload']['selection']['manual_token']);
+        $this->travel(InstalledOperationLease::TTL_SECONDS + 1)->seconds();
+        $page->call('$refresh')->assertSee('Verify files and resume');
 
         Event::fake();
         $this->travel(8)->days();

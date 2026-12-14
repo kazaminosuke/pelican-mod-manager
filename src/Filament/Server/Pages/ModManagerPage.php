@@ -4740,13 +4740,21 @@ class ModManagerPage extends Page implements HasTable
         $this->authorizeProjectOperation($server, $this->modpackPermission($server));
     }
 
+    private function modpackPanelState(Server $server): ?InstalledOperationState
+    {
+        // As in polling, ignore queued/running cache entries whose lease has
+        // expired. Otherwise an interrupted worker hides both recovery actions.
+        $operation = InstalledOperationManager::OPERATION_MODPACK;
+
+        return app(InstalledOperationManager::class)->states($server, ProjectType::Mod, [$operation])[$operation];
+    }
+
     protected function modpackUpdatePanel(Server $server): array
     {
         $current = $this->currentModpack($server);
         $workflow = app(ModpackUpdateWorkflow::class);
         $review = $this->canManageModpackChange($server) ? $workflow->review($server) : null;
-        $state = $review === null ? null : app(InstalledOperationManager::class)
-            ->state($server, ProjectType::Mod, InstalledOperationManager::OPERATION_MODPACK);
+        $state = $review === null ? null : $this->modpackPanelState($server);
         if ($state?->isActive() || app(InstalledOperationManager::class)->waitingCurseForgeModpack($server) !== null) {
             $review = null;
         }
@@ -4827,7 +4835,7 @@ class ModManagerPage extends Page implements HasTable
     {
         $operations = app(InstalledOperationManager::class);
         $plan = $operations->waitingCurseForgeModpack($server);
-        $state = $plan === null ? null : $operations->state($server, ProjectType::Mod, InstalledOperationManager::OPERATION_MODPACK);
+        $state = $plan === null ? null : $this->modpackPanelState($server);
         $managed = ($plan['selection']['managed_initial'] ?? false) === true;
 
         return [
