@@ -37,6 +37,9 @@ class ModpackInventory
 
     public function finish(Server $server, string $token, array $inventory): void
     {
+        // This must be the final fallible step: deployment rolls the files back
+        // on failure. InstallModpack invalidates the legacy cache separately
+        // when it writes the compatibility marker, after the inventory commits.
         if ($this->row($server)->where('mutation', $token)->update([
             'revision' => $token,
             'inventory' => json_encode($inventory, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE),
@@ -45,8 +48,6 @@ class ModpackInventory
         ]) !== 1) {
             throw new ModpackException('The modpack inventory could not be committed.');
         }
-
-        Cache::forget('modpack-legacy:'.$server->uuid);
     }
 
     public function abort(Server $server, string $token): void

@@ -39,7 +39,9 @@ final class QueueCreatedServerModpack
                     $plan['version_id'],
                     selection: $plan['selection'],
                 );
-                $accepted = $outcome['dispatched'] || ($outcome['reason'] === 'already_active' && $outcome['state']?->isActive());
+                $accepted = $outcome['dispatched'] || ($outcome['reason'] === 'already_active'
+                    && $outcome['state']?->operation === InstalledOperationManager::OPERATION_MODPACK
+                    && $outcome['state']->isActive());
                 if ($accepted) {
                     Notification::make()
                         ->title(trans($outcome['dispatched']

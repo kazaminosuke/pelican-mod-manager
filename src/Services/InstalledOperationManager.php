@@ -942,9 +942,10 @@ final class InstalledOperationManager
 
         $current = $this->operationStateOrActive($serverId, $projectType, self::OPERATION_MODPACK);
         $resumeToken = $selection['manual_token'] ?? null;
-        // A queued scan holds no lease. An explicit resume can claim the
-        // lease first, and a scan already running still blocks the resume.
-        if ($current?->isActive() && $resumeToken === null && !isset($selection['review_token'])) {
+        // A queued scan has only a pending marker. Let the modpack claim the
+        // lease first; tryAcquire still excludes a scan that starts meanwhile.
+        $queuedScan = $current?->operation === self::OPERATION_SCAN && $current->status === InstalledOperationState::STATUS_QUEUED;
+        if ($current?->isActive() && !$queuedScan) {
             return [
                 'dispatched' => false,
                 'reason' => 'already_active',

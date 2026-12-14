@@ -12,6 +12,7 @@ use Kazaminosuke\ModManager\Support\InstalledOperationLease;
 use Kazaminosuke\ModManager\Support\InstalledOperationState;
 use Kazaminosuke\ModManager\Support\PluginBackgroundRunner;
 use Mockery;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 final class ModpackDispatchTest extends TestCase
@@ -106,6 +107,34 @@ final class ModpackDispatchTest extends TestCase
         self::assertTrue($manager->cancelCurseForgeModpack(42, $token));
         self::assertNull($manager->state(42, ProjectType::Mod, InstalledOperationManager::OPERATION_MODPACK));
         self::assertTrue($manager->dispatchModpackInstall(42, ProjectType::Mod, 'curseforge', '285109', 'a-new-release')['dispatched']);
+    }
+
+    public static function queuedScanSelections(): array
+    {
+        return [
+            'creation' => [['managed_initial' => true]],
+            'preview' => [['managed_phase' => 'preview']],
+        ];
+    }
+
+    #[DataProvider('queuedScanSelections')]
+    public function test_modpack_dispatch_takes_priority_over_a_queued_scan_without_losing_it(array $selection): void
+    {
+        $cache = new Repository(new ArrayStore());
+        $runner = PluginBackgroundRunner::fake();
+        $leases = new InstalledOperationLease($cache);
+        $manager = new InstalledOperationManager($cache, Mockery::mock(ConfigRepository::class), $leases, $runner);
+        self::assertTrue($manager->dispatchScan(42, ProjectType::Mod, actorUserId: 7, background: true)['dispatched']);
+        $scanToken = $runner->spawned[0]['payload']['dispatch_token'];
+
+        $result = $manager->dispatchModpackInstall(42, ProjectType::Mod, 'modrinth', 'pack', 'v2', selection: $selection);
+        self::assertTrue($result['dispatched']);
+        self::assertSame([BackgroundJob::SCAN, BackgroundJob::MODPACK], array_column($runner->spawned, 'type'));
+        self::assertSame($selection, $runner->spawned[1]['payload']['selection']);
+        self::assertSame('busy', $manager->claimQueuedScan(42, ProjectType::Mod, $scanToken)['status']);
+        $lease = $runner->spawned[1]['payload']['lease_token'];
+        $manager->complete(42, ProjectType::Mod, InstalledOperationManager::OPERATION_MODPACK, leaseToken: $lease);
+        self::assertSame('claimed', $manager->claimQueuedScan(42, ProjectType::Mod, $scanToken)['status']);
     }
 
     public function test_a_queued_scan_does_not_block_a_waiting_pack_from_resuming(): void

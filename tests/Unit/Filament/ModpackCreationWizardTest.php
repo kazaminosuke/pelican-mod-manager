@@ -24,6 +24,7 @@ use Filament\Forms\Components\ToggleButtons;
 use Filament\Notifications\Notification;
 use Filament\Schemas\Components\Wizard;
 use Filament\Schemas\Components\Wizard\Step;
+use Illuminate\Cache\Events\ForgettingKey;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\TestCase;
 use Illuminate\Http\Request;
@@ -35,6 +36,7 @@ use Illuminate\Support\Facades\View;
 use Kazaminosuke\ModManager\Enums\ProjectType;
 use Kazaminosuke\ModManager\Exceptions\ModpackException;
 use Kazaminosuke\ModManager\Filament\Admin\ModpackCreationStep;
+use Kazaminosuke\ModManager\Filament\Admin\QueueCreatedServerModpack;
 use Kazaminosuke\ModManager\Jobs\BackgroundJob;
 use Kazaminosuke\ModManager\Providers\ModManagerServiceProvider;
 use Kazaminosuke\ModManager\Services\InstalledEggCatalog;
@@ -53,6 +55,7 @@ use Livewire\Livewire;
 use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
+use RuntimeException;
 use ZipArchive;
 
 #[RunTestsInSeparateProcesses]
@@ -265,6 +268,7 @@ final class ModpackCreationWizardTest extends TestCase
     {
         return [
             'update without manual files' => [false],
+            'legacy cache unavailable after update' => [false, false, false, true],
             'update after manual upload' => [true],
             'new server with loader' => [false, true],
             'new server with incomplete loader' => [false, true, true],
@@ -272,8 +276,9 @@ final class ModpackCreationWizardTest extends TestCase
     }
 
     #[DataProvider('existingUpdateDependencies')]
-    public function test_archive_job_verifies_runtime_and_updates_through_the_background_entry_point(bool $manual, bool $initial = false, bool $missingRuntime = false): void
-    {
+    public function test_archive_job_verifies_runtime_and_updates_through_the_background_entry_point(
+        bool $manual, bool $initial = false, bool $missingRuntime = false, bool $legacyCacheFailure = false,
+    ): void {
         [$server, $wings, $runner] = $this->archiveJobFixtures();
         $inventory = app(ModpackInventory::class);
         if ($missingRuntime) {
@@ -356,6 +361,15 @@ final class ModpackCreationWizardTest extends TestCase
         self::assertSame('original', $wings->files['mods/old.bin']);
         $this->createUpdateBackup($server, $preview['token']);
         $workflow->approve($server, $preview['token'], false, null);
+        $evictions = 0;
+        if ($legacyCacheFailure) {
+            Event::listen(ForgettingKey::class, static function (ForgettingKey $event) use ($server, &$evictions): void {
+                if ($event->key === 'modpack-legacy:'.$server->uuid) {
+                    $evictions++;
+                    throw new RuntimeException('Legacy marker cache unavailable.');
+                }
+            });
+        }
         BackgroundJob::execute(BackgroundJob::MODPACK, $runner->spawned[$manual ? 2 : 1]['payload']);
         $state = $operations->state($server, ProjectType::Mod, InstalledOperationManager::OPERATION_MODPACK);
         self::assertSame('completed', $state?->status, (string) ($state?->result['message'] ?? ''));
@@ -366,10 +380,34 @@ final class ModpackCreationWizardTest extends TestCase
         self::assertArrayNotHasKey('mods/old.bin', $wings->files);
         self::assertNull($workflow->review($server));
         self::assertSame('4612979', $inventory->read($server)['inventory']['version_id']);
+        if ($legacyCacheFailure) {
+            self::assertSame(1, $evictions);
+            self::assertNull($inventory->read($server)['recovery']);
+            self::assertSame('4612979', json_decode($wings->files['.mod-manager-modpack.json'], true)['version_id']);
+        }
         if ($manual) {
             self::assertSame($jarBytes, $wings->files['mods/manual.jar']);
             self::assertSame('3043174', $inventory->read($server)['inventory']['files']['mods/manual.jar']['file_id']);
         }
+    }
+
+    public function test_creation_does_not_report_a_running_scan_as_a_queued_modpack(): void
+    {
+        [$server, , $runner] = $this->archiveJobFixtures();
+        $this->stageManagedInstall($server);
+        $operations = app(InstalledOperationManager::class);
+        self::assertTrue($operations->dispatchScan($server, ProjectType::Mod, actorUserId: 7, background: true)['dispatched']);
+        $token = $runner->spawned[0]['payload']['dispatch_token'];
+        self::assertSame('claimed', $operations->claimQueuedScan(42, ProjectType::Mod, $token)['status']);
+        $operations->start($server, ProjectType::Mod, InstalledOperationManager::OPERATION_SCAN);
+
+        app(QueueCreatedServerModpack::class)($server, ['mm_install_plan' => [
+            'mode' => 'archive', 'source' => 'ftb', 'project_id' => '5', 'version_id' => '89', 'selection' => ['managed_initial' => true],
+        ]], new ModpackCreationWizardHarness());
+
+        self::assertSame([BackgroundJob::SCAN], array_column($runner->spawned, 'type'));
+        self::assertSame(ServerState::InstallFailed, $server->fresh()->status);
+        Notification::assertNotified(trans('pelican-mod-manager::strings.modpacks.archive_queue_failed'));
     }
 
     /** @return array<string, array{string, ?string}> */
@@ -456,20 +494,8 @@ final class ModpackCreationWizardTest extends TestCase
             'server_pack' => false, 'artifact_id' => '89', 'manifest_fingerprint' => $fingerprint];
         $managed = str_starts_with($scenario, 'managed_');
         if ($managed) {
-            Event::fake();
-            Schema::table('servers', function (Blueprint $table): void {
-                $table->integer('node_id')->default(8);
-                $table->boolean('skip_scripts')->default(true);
-                $table->timestamp('installed_at')->nullable();
-                $table->timestamps();
-            });
-            $migration = require dirname(__DIR__, 3).'/database/migrations/2026_11_25_000007_create_mod_manager_provisioning_table.php';
-            $migration->up();
-            DB::table('servers')->where('id', 42)->update(['status' => ServerState::Installing->value]);
-            $server->refresh();
             $selection += ['managed_initial' => true, 'loader_version' => '0.15.0'];
-            $provisioning = app(ModpackProvisioning::class);
-            $provisioning->stage($server, ModpackLoaderInstaller::forRelease('fabric', '1.20.1', '0.15.0', 'server.jar'));
+            $provisioning = $this->stageManagedInstall($server);
         }
         $operations = app(InstalledOperationManager::class);
         $inventory = app(ModpackInventory::class);
@@ -1037,6 +1063,25 @@ final class ModpackCreationWizardTest extends TestCase
         $this->app->instance(WingsRemoteFilesystem::class, $wings);
 
         return [$server, $wings, $runner];
+    }
+
+    private function stageManagedInstall(Server $server): ModpackProvisioning
+    {
+        Event::fake();
+        Schema::table('servers', function (Blueprint $table): void {
+            $table->integer('node_id')->default(8);
+            $table->boolean('skip_scripts')->default(true);
+            $table->timestamp('installed_at')->nullable();
+            $table->timestamps();
+        });
+        $migration = require dirname(__DIR__, 3).'/database/migrations/2026_11_25_000007_create_mod_manager_provisioning_table.php';
+        $migration->up();
+        DB::table('servers')->where('id', $server->getKey())->update(['status' => ServerState::Installing->value]);
+        $server->refresh();
+        $provisioning = app(ModpackProvisioning::class);
+        $provisioning->stage($server, ModpackLoaderInstaller::forRelease('fabric', '1.20.1', '0.15.0', 'server.jar'));
+
+        return $provisioning;
     }
 
     private function createUpdateBackup(Server $server, string $token): void
