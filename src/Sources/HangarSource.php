@@ -10,6 +10,7 @@ use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Kazaminosuke\ModManager\Contracts\BatchLatestVersionSourceInterface;
+use Kazaminosuke\ModManager\Contracts\PluginVersionHistoryInterface;
 use Kazaminosuke\ModManager\Contracts\ProjectMetadataPeekManyInterface;
 use Kazaminosuke\ModManager\Contracts\ProjectSourceInterface;
 use Kazaminosuke\ModManager\Contracts\SourceFetchAuthoritativeInterface;
@@ -33,7 +34,7 @@ use Kazaminosuke\ModManager\Support\SourceCache;
 use Kazaminosuke\ModManager\Support\SourceFetchSpec;
 use Throwable;
 
-class HangarSource implements BatchLatestVersionSourceInterface, ProjectMetadataPeekManyInterface, ProjectSourceInterface, SourceFetchAuthoritativeInterface, SourceFetchHandlerInterface
+class HangarSource implements BatchLatestVersionSourceInterface, PluginVersionHistoryInterface, ProjectMetadataPeekManyInterface, ProjectSourceInterface, SourceFetchAuthoritativeInterface, SourceFetchHandlerInterface
 {
     protected const BASE_URL = 'https://hangar.papermc.io/api/v1';
 
@@ -383,7 +384,15 @@ class HangarSource implements BatchLatestVersionSourceInterface, ProjectMetadata
         return is_array($versions) ? $versions : [];
     }
 
-    private function versionsSpec(string $projectId, Server $server, ProjectType $type): ?SourceFetchSpec
+    public function getPluginVersionsAcrossMinecraftReleases(string $projectId, Server $server): array
+    {
+        $spec = $this->versionsSpec($projectId, $server, ProjectType::Plugin, manualPluginSelection: true);
+        $versions = $spec !== null ? $this->sourceCache->swrForAction($spec, CacheProfile::InstalledLatest) : [];
+
+        return is_array($versions) ? $versions : [];
+    }
+
+    private function versionsSpec(string $projectId, Server $server, ProjectType $type, bool $manualPluginSelection = false): ?SourceFetchSpec
     {
         if ($type !== ProjectType::Plugin) {
             return null;
@@ -395,12 +404,20 @@ class HangarSource implements BatchLatestVersionSourceInterface, ProjectMetadata
             return null;
         }
 
+        // Never drop a proxy release requirement (e.g. Velocity 3.x).
+        if ($manualPluginSelection && $platform !== 'PAPER') {
+            return null;
+        }
+
         $params = [
             'platform' => $platform,
             'limit' => self::PAGE_SIZE,
         ];
         $platformVersion = $this->automaticPlatformVersion($server, $platform);
-        if ($platformVersion !== null) {
+        if ($manualPluginSelection && $platformVersion === null) {
+            return null;
+        }
+        if (!$manualPluginSelection && $platformVersion !== null) {
             $params['platformVersion'] = $platformVersion;
         }
 
@@ -451,14 +468,14 @@ class HangarSource implements BatchLatestVersionSourceInterface, ProjectMetadata
             $requestsByProject[$request->projectId][] = $request;
         }
 
-        $projectIds = array_keys($requestsByProject);
+        $projectIds = array_map('strval', array_keys($requestsByProject));
         sort($projectIds, SORT_STRING);
         $spec = $this->spec(self::OPERATION_LATEST, [
             'project_ids' => $projectIds,
             'platform' => $platform,
             'params' => $params,
         ]);
-        $payload = $this->sourceCache->swr($spec, CacheProfile::InstalledLatest);
+        $payload = $this->sourceCache->latestForAction($spec);
 
         return $this->distributeLatestPayload($requestsByProject, $payload);
     }
@@ -506,14 +523,17 @@ class HangarSource implements BatchLatestVersionSourceInterface, ProjectMetadata
             $requestsByProject[$request->projectId][] = $request;
         }
 
-        $projectIds = array_keys($requestsByProject);
+        $projectIds = array_map('strval', array_keys($requestsByProject));
         sort($projectIds, SORT_STRING);
         $spec = $this->spec(self::OPERATION_LATEST, [
             'project_ids' => $projectIds,
             'platform' => $platform,
             'params' => $params,
         ]);
-        $peeked = $this->sourceCache->swrDeferred($spec, CacheProfile::InstalledLatest);
+        $peeked = $this->sourceCache->peekLatest($spec);
+        if ($peeked['failed']) {
+            return LatestVersionLookupResult::failed($requests, 'Latest-version check unavailable.');
+        }
 
         if ($peeked['pending']) {
             return new LatestVersionLookupResult(pendingKeys: array_map(
@@ -1373,6 +1393,7 @@ class HangarSource implements BatchLatestVersionSourceInterface, ProjectMetadata
         $normalized = [
             'id' => (string) ($version['id'] ?? ''),
             'version_number' => $version['name'] ?? '',
+            'game_versions' => $version['platformDependencies'][$platform] ?? [],
             'version_type' => $versionType,
             'downloads' => (int) ($version['stats']['totalDownloads'] ?? 0),
             'date_published' => $version['createdAt'] ?? null,

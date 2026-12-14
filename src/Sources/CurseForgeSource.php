@@ -12,6 +12,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Kazaminosuke\ModManager\Contracts\AuthoritativeBatchProjectSourceInterface;
 use Kazaminosuke\ModManager\Contracts\BatchLatestVersionSourceInterface;
+use Kazaminosuke\ModManager\Contracts\PluginVersionHistoryInterface;
 use Kazaminosuke\ModManager\Contracts\ProjectMetadataPeekManyInterface;
 use Kazaminosuke\ModManager\Contracts\ProjectSourceInterface;
 use Kazaminosuke\ModManager\Contracts\SourceFetchAuthoritativeInterface;
@@ -31,15 +32,15 @@ use Kazaminosuke\ModManager\Support\LatestVersionLookupResult;
 use Kazaminosuke\ModManager\Support\MinecraftVersionResolver;
 use Kazaminosuke\ModManager\Support\Modpacks\ModpackFileSelector;
 use Kazaminosuke\ModManager\Support\Modpacks\ModpackLoader;
-use Kazaminosuke\ModManager\Support\Modpacks\ModpackPaths;
 use Kazaminosuke\ModManager\Support\ProjectArchive;
 use Kazaminosuke\ModManager\Support\ProjectIconUrl;
+use Kazaminosuke\ModManager\Support\ProjectPrimaryFile;
 use Kazaminosuke\ModManager\Support\SourceCache;
 use Kazaminosuke\ModManager\Support\SourceFetchSpec;
 use Kazaminosuke\ModManager\Support\UpstreamHttp;
 use Throwable;
 
-class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, BatchLatestVersionSourceInterface, ProjectMetadataPeekManyInterface, ProjectSourceInterface, SourceFetchAuthoritativeInterface, SourceFetchHandlerInterface
+class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, BatchLatestVersionSourceInterface, PluginVersionHistoryInterface, ProjectMetadataPeekManyInterface, ProjectSourceInterface, SourceFetchAuthoritativeInterface, SourceFetchHandlerInterface
 {
     protected const BASE_URL = 'https://api.curseforge.com/v1';
 
@@ -80,6 +81,8 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
      * A live request with 105 entries (93 unique IDs) succeeds, but keep response sizes bounded.
      */
     protected const BULK_FILES_CHUNK_SIZE = 100;
+
+    private const PROVIDER_STOP_REASONS = ['api_rate_limited', 'api_authentication'];
 
     /**
      * CurseForge's ModsSearchSortField enum values used by the catalog sort
@@ -173,9 +176,15 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
      *
      * @return array{hits: array<int, array<string, mixed>>, total_hits: int}
      */
-    public function searchModpacks(Server $server, int $page = 1, ?string $search = null, bool $constrainToServer = true): array
-    {
-        $result = $this->cachedSearch->search($this->buildModpackSearchSpec($server, $page, $search, $constrainToServer));
+    public function searchModpacks(
+        Server $server,
+        int $page = 1,
+        ?string $search = null,
+        bool $constrainToServer = true,
+        ?string $minecraft = null,
+        ?string $loader = null,
+    ): array {
+        $result = $this->cachedSearch->search($this->buildModpackSearchSpec($server, $page, $search, $constrainToServer, $minecraft, $loader));
 
         return $this->normalizeSearchResult($result);
     }
@@ -184,7 +193,7 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
      * Newest installable pack zip. A server pack is preferred over the
      * client installer when CurseForge publishes one.
      *
-     * @return array{version_id: string, version_number: string, filename: string, url: string}|null
+     * @return array{version_id: string, version_number: string, filename: string, url: string, minecraft: ?string, loader: ?string, server_pack: bool, has_server_pack: bool, manifest_url: ?string, artifact_id: string}|null
      */
     public function latestModpackDownload(Server $server, string $projectId): ?array
     {
@@ -203,21 +212,32 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
         }
 
         $response = $this->getJson('/mods/'.$projectId.'/files', $params);
-        $files = is_array($response['data'] ?? null) ? $response['data'] : [];
-        $selected = ModpackFileSelector::curseForgeServerPack($files);
-        if ($selected === null) {
-            return null;
+        $files = ModpackFileSelector::curseForgeZips((array) ($response['data'] ?? []));
+        foreach ($files as $release) {
+            if (ModpackFileSelector::isCurseForgeAdditionalFile($release)) {
+                continue;
+            }
+
+            $download = $this->resolveModpackRelease($projectId, $release, $files);
+            if ($download !== null) {
+                return $download;
+            }
         }
 
-        if (($selected['lookup'] ?? false) === true) {
-            $selected = $this->modpackFile((int) $projectId, (int) $selected['id']);
+        foreach ($files as $file) {
+            if (($file['isServerPack'] ?? false) === true && (int) ($file['parentProjectFileId'] ?? 0) === 0) {
+                $download = $this->modpackReleaseDownload($projectId, $file, $file, true);
+                if ($download !== null) {
+                    return $download;
+                }
+            }
         }
 
-        return $this->modpackZipDownload(is_array($selected) ? $selected : null, (int) $projectId);
+        return null;
     }
 
     /**
-     * @return list<array{id: string, label: string, minecraft: ?string, loader: ?string}>
+     * @return list<array{id: string, label: string, version_number: string, version_type: ?string, downloads: ?int, date_published: ?string, minecraft: ?string, loader: ?string}>
      */
     public function listModpackVersions(string $projectId): array
     {
@@ -228,17 +248,12 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
         $response = $this->getJson('/mods/'.$projectId.'/files', ['pageSize' => 30]);
         $files = is_array($response['data'] ?? null) ? $response['data'] : [];
         $choices = [];
-        foreach ($files as $file) {
-            if (!is_array($file)) {
+        foreach (ModpackFileSelector::curseForgeZips($files) as $file) {
+            if (ModpackFileSelector::isCurseForgeAdditionalFile($file)) {
                 continue;
             }
 
-            $name = strtolower((string) ($file['fileName'] ?? ''));
-            $id = trim((string) ($file['id'] ?? ''));
-            if ($id === '' || !str_ends_with($name, '.zip')) {
-                continue;
-            }
-
+            $id = (string) $file['id'];
             [$minecraft, $loader] = $this->curseForgeFileTargets($file);
             $display = trim((string) ($file['displayName'] ?? ''));
             $label = $display !== '' ? $display : (string) $file['fileName'];
@@ -249,9 +264,20 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
                 $label .= ' · '.$loader;
             }
 
+            $releaseType = match ((int) ($file['releaseType'] ?? 0)) {
+                1 => 'release',
+                2 => 'beta',
+                3 => 'alpha',
+                default => null,
+            };
+
             $choices[] = [
                 'id' => $id,
                 'label' => $label,
+                'version_number' => $display !== '' ? $display : (string) $file['fileName'],
+                'version_type' => $releaseType,
+                'downloads' => isset($file['downloadCount']) && is_numeric($file['downloadCount']) ? (int) $file['downloadCount'] : null,
+                'date_published' => is_string($file['fileDate'] ?? null) ? $file['fileDate'] : null,
                 'minecraft' => $minecraft,
                 'loader' => $loader,
             ];
@@ -261,7 +287,7 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
     }
 
     /**
-     * @return array{version_id: string, version_number: string, filename: string, url: string, minecraft: ?string, loader: ?string}|null
+     * @return array{version_id: string, version_number: string, filename: string, url: string, minecraft: ?string, loader: ?string, server_pack: bool, has_server_pack: bool, manifest_url: ?string, artifact_id: string}|null
      */
     public function modpackDownloadById(string $projectId, string $fileId): ?array
     {
@@ -269,18 +295,140 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
             return null;
         }
 
-        $file = $this->modpackFile((int) $projectId, (int) $fileId);
-        $download = $this->modpackZipDownload($file, (int) $projectId);
-        if ($download === null || !is_array($file)) {
+        $file = $this->findModpackFile($projectId, (int) $fileId);
+        if ($file === null) {
             return null;
         }
 
-        [$minecraft, $loader] = $this->curseForgeFileTargets($file);
+        // Accept old callers that saved a server pack ID directly.
+        if (($file['isServerPack'] ?? false) === true) {
+            $parent = $this->findModpackFile($projectId, (int) ($file['parentProjectFileId'] ?? 0));
 
-        return $download + [
-            'minecraft' => $minecraft,
-            'loader' => $loader,
-        ];
+            return $this->modpackReleaseDownload($projectId, $parent ?? $file, $file, true);
+        }
+        if (ModpackFileSelector::isCurseForgeAdditionalFile($file)) {
+            return null;
+        }
+
+        return $this->resolveModpackRelease($projectId, $file);
+    }
+
+    /**
+     * @param  array<string, mixed>  $release
+     * @param  list<array<string, mixed>>|null  $listedFiles
+     * @return array{version_id: string, version_number: string, filename: string, url: string, minecraft: ?string, loader: ?string, server_pack: bool, has_server_pack: bool, manifest_url: ?string, artifact_id: string}|null
+     */
+    private function resolveModpackRelease(string $projectId, array $release, ?array $listedFiles = null): ?array
+    {
+        $linkedId = (int) ($release['serverPackFileId'] ?? 0);
+        $linked = $this->findModpackFile($projectId, $linkedId);
+        $hasServerPack = $linkedId > 0;
+        if ($linked !== null && ModpackFileSelector::isCurseForgeServerPackFor($release, $linked)) {
+            $download = $this->modpackReleaseDownload($projectId, $release, $linked, true);
+            if ($download !== null) {
+                return $download;
+            }
+        }
+
+        if ($listedFiles === null) {
+            // The additional file may only point back to its parent. Scope
+            // this lookup to the selected project's file listing.
+            try {
+                $response = $this->getJson('/mods/'.$projectId.'/files', ['pageSize' => 50]);
+                $listedFiles = ModpackFileSelector::curseForgeZips((array) ($response['data'] ?? []));
+            } catch (Throwable $exception) {
+                report($exception);
+            }
+        }
+
+        foreach ($listedFiles ?? [] as $candidate) {
+            if ((string) ($candidate['modId'] ?? $projectId) !== $projectId
+                || !ModpackFileSelector::isCurseForgeServerPackFor($release, $candidate)) {
+                continue;
+            }
+
+            $hasServerPack = true;
+            $download = $this->modpackReleaseDownload($projectId, $release, $candidate, true);
+            if ($download !== null) {
+                return $download;
+            }
+        }
+
+        $alternateId = (int) ($release['alternateFileId'] ?? 0);
+        $releaseId = (int) $release['id'];
+        if ($alternateId > 0 && $alternateId !== $releaseId && $alternateId !== $linkedId) {
+            try {
+                $alternate = $this->findModpackFile($projectId, $alternateId);
+                if ($alternate !== null
+                    && (string) ($alternate['modId'] ?? '') === $projectId
+                    && ($alternate['isServerPack'] ?? false) === true
+                    && in_array((int) ($alternate['parentProjectFileId'] ?? 0), [0, $releaseId], true)) {
+                    $hasServerPack = true;
+                    $download = $this->modpackReleaseDownload($projectId, $release, $alternate, true);
+                    if ($download !== null) {
+                        return $download;
+                    }
+                }
+            } catch (Exception $exception) {
+                report($exception);
+            }
+        }
+
+        $download = $this->modpackReleaseDownload($projectId, $release, $release, false);
+
+        return $download === null ? null : array_replace($download, ['has_server_pack' => $hasServerPack]);
+    }
+
+    /**
+     * @param array<string, mixed> $release
+     * @param array<string, mixed> $file
+     * @return array{version_id: string, version_number: string, filename: string, url: string, minecraft: ?string, loader: ?string, server_pack: bool, has_server_pack: bool, manifest_url: ?string, artifact_id: string}|null
+     */
+    private function modpackReleaseDownload(string $projectId, array $release, array $file, bool $serverPack): ?array
+    {
+        $download = $this->modpackZipDownload($file, $projectId);
+        if ($download === null) {
+            return null;
+        }
+
+        [$minecraft, $loader] = $this->curseForgeFileTargets($release);
+        [$fileMinecraft, $fileLoader] = $this->curseForgeFileTargets($file);
+
+        return array_replace($download, [
+            'version_id' => (string) $release['id'],
+            'version_number' => trim((string) ($release['displayName'] ?? '')) ?: (string) $release['fileName'],
+            'minecraft' => $minecraft ?? $fileMinecraft,
+            'loader' => $loader ?? $fileLoader,
+            'server_pack' => $serverPack,
+            'has_server_pack' => $serverPack,
+            'artifact_id' => $download['version_id'],
+            'manifest_url' => ModpackFileSelector::isCurseForgeAdditionalFile($release)
+                ? null : ($serverPack ? ($this->modpackZipDownload($release)['url'] ?? null) : $download['url']),
+        ]);
+    }
+
+    /** @return array<string, mixed>|null */
+    private function findModpackFile(string $projectId, int $fileId): ?array
+    {
+        if ($fileId <= 0) {
+            return null;
+        }
+
+        try {
+            $file = $this->modpackFile((int) $projectId, $fileId);
+        } catch (RequestException $exception) {
+            if (!in_array($exception->response->status(), [403, 404, 410], true)) {
+                throw $exception;
+            }
+
+            return null;
+        }
+
+        return $file !== null
+            && (int) ($file['id'] ?? 0) === $fileId
+            && (string) ($file['modId'] ?? $projectId) === $projectId
+            ? $file
+            : null;
     }
 
     /**
@@ -316,81 +464,84 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
     }
 
     /**
-     * Resolve one manifest dependency to a mods/ path and HTTPS URL.
+     * Read exact Core API file records, including files without a download URL.
      *
-     * @return array{path: string, url: string, size: ?int}|null
+     * @param list<array{project_id: int, file_id: int}> $dependencies
+     * @return array<string, CurseForgeFile> keyed by "projectId/fileId"
      */
-    public function modpackDependencyDownload(int $projectId, int $fileId): ?array
+    public function dependencyFiles(array $dependencies): array
     {
-        if (!$this->isConfigured() || $projectId < 1 || $fileId < 1) {
-            return null;
-        }
-
-        $file = $this->modpackFile($projectId, $fileId);
-
-        return $file !== null ? $this->normalizeModpackDependencyFile($file) : null;
-    }
-
-    /**
-     * Resolve several manifest dependencies in bulk via POST /v1/mods/files,
-     * falling back to individual lookups only when a file is omitted from the
-     * bulk response.
-     *
-     * @param  list<array{project_id: int, file_id: int}>  $dependencies
-     * @return array<string, array{path: string, url: string, size: ?int}> keyed by "projectId/fileId"
-     */
-    public function modpackDependencyDownloads(array $dependencies): array
-    {
-        if (!$this->isConfigured() || $dependencies === []) {
-            return [];
-        }
-
-        $valid = [];
-        $fileIds = [];
-        foreach ($dependencies as $dependency) {
-            $projectId = (int) ($dependency['project_id'] ?? 0);
-            $fileId = (int) ($dependency['file_id'] ?? 0);
-            if ($projectId < 1 || $fileId < 1) {
-                continue;
-            }
-
-            $key = "{$projectId}/{$fileId}";
-            $valid[$key] = ['project_id' => $projectId, 'file_id' => $fileId];
-            $fileIds[$fileId] = (string) $fileId;
-        }
-
-        if ($valid === []) {
-            return [];
-        }
-
-        $filesById = [];
-        try {
-            $bulk = $this->getBulkFiles(array_values($fileIds), 30.0);
-            foreach (is_array($bulk['data'] ?? null) ? $bulk['data'] : [] as $file) {
-                if (is_array($file) && isset($file['id'])) {
-                    $filesById[(int) $file['id']] = $file;
-                }
-            }
-        } catch (Throwable $exception) {
-            report($exception);
-        }
-
+        $deadline = microtime(true) + 45;
         $resolved = [];
-        foreach ($valid as $key => $pair) {
-            $file = $filesById[$pair['file_id']] ?? null;
-            if (!is_array($file)) {
+        $stopReason = $this->isConfigured() ? null : 'api_unconfigured';
+        foreach (array_chunk($dependencies, self::BULK_FILES_CHUNK_SIZE) as $chunk) {
+            $bulk = [];
+            if ($stopReason === null && count($chunk) > 1) {
                 try {
-                    $file = $this->modpackFile($pair['project_id'], $pair['file_id']);
+                    $data = $this->getBulkFiles(array_map('strval', array_column($chunk, 'file_id')), $this->remainingTimeout($deadline));
+                    foreach ($data['data'] as $file) {
+                        $bulk[(int) ($file['id'] ?? 0)] = $file;
+                    }
                 } catch (Throwable $exception) {
-                    report($exception);
-                    $file = null;
+                    $stopReason = $this->installFileFailureReason($exception);
                 }
             }
 
-            if (is_array($file)) {
-                $download = $this->normalizeModpackDependencyFile($file);
-                if ($download !== null) {
-                    $resolved[$key] = $download;
+            $files = [];
+            $needProjects = [];
+            foreach ($chunk as ['project_id' => $projectId, 'file_id' => $fileId]) {
+                $key = "{$projectId}/{$fileId}";
+                $file = $bulk[$fileId] ?? null;
+                $reason = null;
+                if ($file === null && $stopReason === null) {
+                    try {
+                        $file = $this->getJson("/mods/{$projectId}/files/{$fileId}", timeoutSeconds: min(10.0, $this->remainingTimeout($deadline)))['data'] ?? null;
+                    } catch (Throwable $exception) {
+                        $reason = $this->installFileFailureReason($exception);
+                        // A denial on this exact file's metadata URL says
+                        // nothing about other IDs in a successful batch.
+                        if (!in_array($reason, ['api_not_found', 'api_forbidden'], true)) {
+                            $stopReason = $reason;
+                        }
+                    }
+                }
+                if ($file === null) {
+                    $resolved[$key] = new CurseForgeFile($projectId, $fileId, reason: $reason ?? $stopReason ?? 'metadata_missing');
+
+                    continue;
+                }
+                if (!is_array($file) || (int) ($file['id'] ?? 0) !== $fileId || (int) ($file['modId'] ?? 0) !== $projectId) {
+                    $resolved[$key] = new CurseForgeFile($projectId, $fileId, reason: 'metadata_mismatch');
+
+                    continue;
+                }
+                $files[$key] = $file;
+                if (!ProjectArchive::isSafeHttpsDownloadUrl($file['downloadUrl'] ?? null)) {
+                    $needProjects[$projectId] = (string) $projectId;
+                }
+            }
+
+            $projects = [];
+            if ($needProjects !== [] && $stopReason === null) {
+                try {
+                    foreach ($this->getBulkMods(array_values($needProjects), min(5.0, $this->remainingTimeout($deadline)))['data'] ?? [] as $project) {
+                        if (is_array($project)) {
+                            $projects[(int) ($project['id'] ?? 0)] = $project;
+                        }
+                    }
+                } catch (Throwable $exception) {
+                    // Display metadata is optional, but a provider-wide limit is not.
+                    $reason = $this->installFileFailureReason($exception);
+                    if (in_array($reason, self::PROVIDER_STOP_REASONS, true)) {
+                        $stopReason = $reason;
+                    }
+                }
+            }
+
+            foreach ($files as $key => $file) {
+                $resolved[$key] = $this->resolveInstallFile($file, $projects[(int) $file['modId']] ?? [], $deadline, $stopReason);
+                if (in_array($resolved[$key]->reason, self::PROVIDER_STOP_REASONS, true)) {
+                    $stopReason = $resolved[$key]->reason;
                 }
             }
         }
@@ -398,83 +549,50 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
         return $resolved;
     }
 
-    /**
-     * @param  array<string, mixed>  $file
-     * @return array{path: string, url: string, size: ?int}|null
-     */
-    private function normalizeModpackDependencyFile(array $file): ?array
-    {
-        $filename = ModpackPaths::safeRelative((string) ($file['fileName'] ?? ''));
-        $url = $file['downloadUrl'] ?? null;
-        if ($filename === null || str_contains($filename, '/') || !ModpackPaths::isSafeHttpsDownloadUrl($url)) {
-            return null;
-        }
-
-        return [
-            'path' => 'mods/'.$filename,
-            'url' => $url,
-            'size' => is_numeric($file['fileLength'] ?? null) ? (int) $file['fileLength'] : null,
-        ];
-    }
-
     public function getInstallFile(int $projectId, int $fileId): CurseForgeFile
     {
-        if (!$this->isConfigured()) {
-            return new CurseForgeFile($projectId, $fileId, reason: 'api_unconfigured');
-        }
+        $files = $this->dependencyFiles([['project_id' => $projectId, 'file_id' => $fileId]]);
 
-        try {
-            $file = $this->getJson("/mods/{$projectId}/files/{$fileId}")['data'] ?? null;
-        } catch (Throwable $exception) {
-            return new CurseForgeFile($projectId, $fileId, reason: $this->installFileFailureReason($exception));
-        }
+        return $files["{$projectId}/{$fileId}"];
+    }
 
-        if ($file === null) {
-            return new CurseForgeFile($projectId, $fileId, reason: 'metadata_missing');
+    /** @param array<string, mixed> $file @param array<string, mixed> $project */
+    private function resolveInstallFile(array $file, array $project, float $deadline, ?string $stopReason): CurseForgeFile
+    {
+        $distribution = $project['allowModDistribution'] ?? null;
+        if (($file['isAvailable'] ?? true) === false) {
+            return $this->normalizeInstallFile($file, $project, 'file_unavailable');
         }
-
-        if (!is_array($file) || (int) ($file['id'] ?? 0) !== $fileId || (int) ($file['modId'] ?? 0) !== $projectId) {
-            return new CurseForgeFile($projectId, $fileId, reason: 'metadata_mismatch');
+        if ($distribution === false) {
+            return $this->normalizeInstallFile($file, $project, 'distribution');
         }
-
-        $project = [];
-        if (!ProjectArchive::isSafeHttpsDownloadUrl($file['downloadUrl'] ?? null)) {
+        if (ProjectArchive::isSafeHttpsDownloadUrl($file['downloadUrl'] ?? null)) {
+            return $this->normalizeInstallFile($file, $project);
+        }
+        if ($stopReason !== null) {
+            return $this->normalizeInstallFile($file, $project, $stopReason);
+        }
+        if (!array_key_exists('downloadUrl', $file) || $distribution === true) {
+            $projectId = (int) $file['modId'];
+            $fileId = (int) $file['id'];
             try {
-                $projects = $this->getBulkMods([(string) $projectId], 5.0)['data'] ?? [];
-                foreach ($projects as $candidate) {
-                    if (is_array($candidate) && (int) ($candidate['id'] ?? 0) === $projectId) {
-                        $project = $candidate;
-                        break;
-                    }
-                }
-            } catch (Throwable) {
-                // Display metadata is optional when the file identity is confirmed.
-            }
+                $timeout = min(5.0, $this->remainingTimeout($deadline));
+                $file['downloadUrl'] = $this->officialFileDownloadUrl($projectId, $fileId, $timeout);
+            } catch (Throwable $exception) {
+                // Unlike a metadata denial, a denial here leaves the exact
+                // file identity and hashes available for manual verification.
+                $reason = $this->installFileFailureReason($exception);
 
-            if ((!array_key_exists('downloadUrl', $file) || ($project['allowModDistribution'] ?? null) === true)
-                && ($project['allowModDistribution'] ?? null) !== false) {
-                try {
-                    $file['downloadUrl'] = $this->officialFileDownloadUrl($projectId, $fileId) ?? ($file['downloadUrl'] ?? '');
-                } catch (Throwable $exception) {
-                    return new CurseForgeFile($projectId, $fileId, reason: $this->installFileFailureReason($exception));
-                }
+                return $this->normalizeInstallFile($file, $project, $reason === 'api_forbidden' ? 'download_forbidden' : $reason);
             }
         }
 
         return $this->normalizeInstallFile($file, $project);
     }
 
-    private function officialFileDownloadUrl(int $projectId, int $fileId): ?string
+    private function officialFileDownloadUrl(int $projectId, int $fileId, float $timeout = 5.0): ?string
     {
-        try {
-            $url = $this->getJson("/mods/{$projectId}/files/{$fileId}/download-url", timeoutSeconds: 5.0)['data'] ?? null;
-        } catch (RequestException $exception) {
-            if (!in_array($exception->response->status(), [403, 404, 410], true)) {
-                throw $exception;
-            }
-
-            return null;
-        }
+        $url = $this->getJson("/mods/{$projectId}/files/{$fileId}/download-url", timeoutSeconds: $timeout)['data'] ?? null;
 
         return ProjectArchive::isSafeHttpsDownloadUrl($url) ? $url : null;
     }
@@ -496,7 +614,7 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
     }
 
     /** @param array<string, mixed> $file @param array<string, mixed> $project */
-    private function normalizeInstallFile(array $file, array $project): CurseForgeFile
+    private function normalizeInstallFile(array $file, array $project, ?string $failure = null): CurseForgeFile
     {
         $name = $file['fileName'] ?? null;
         $filename = is_string($name) ? ProjectArchive::safeRelative($name) : null;
@@ -505,12 +623,13 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
             $filename = null;
         }
         $url = $file['downloadUrl'] ?? null;
-        $canDownload = $filename !== null && ProjectArchive::isSafeHttpsDownloadUrl($url);
+        $canDownload = $failure === null && $filename !== null && ProjectArchive::isSafeHttpsDownloadUrl($url);
         $reason = match (true) {
+            in_array($failure, self::PROVIDER_STOP_REASONS, true) => $failure,
             $filename === null => 'invalid_filename',
+            $failure !== null => $failure,
             $canDownload => null,
-            ($project['allowModDistribution'] ?? null) === false,
-            array_key_exists('downloadUrl', $file) && $url === null && ($project['allowModDistribution'] ?? null) !== true => 'distribution',
+            $url === null, $url === '' => 'download_unavailable',
             default => 'metadata_missing',
         };
         $id = (int) $file['id'];
@@ -647,7 +766,7 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
         );
     }
 
-    private function buildModpackSearchSpec(Server $server, int $page, ?string $search, bool $constrainToServer = true): ?SourceFetchSpec
+    private function buildModpackSearchSpec(Server $server, int $page, ?string $search, bool $constrainToServer, ?string $minecraft, ?string $loader): ?SourceFetchSpec
     {
         if (!$this->isConfigured()) {
             return null;
@@ -662,15 +781,19 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
             'sortField' => self::SORT_FIELD_TOTAL_DOWNLOADS,
             'sortOrder' => 'desc',
         ];
-        if ($constrainToServer) {
-            $version = MinecraftVersionResolver::resolve($server);
-            if ($version !== null) {
-                $params['gameVersion'] = $version;
-            }
-            $loader = $this->modLoaderTypeFor($server);
-            if ($loader !== null) {
-                $params['modLoaderType'] = $loader;
-            }
+        $minecraft ??= $constrainToServer ? MinecraftVersionResolver::resolve($server) : null;
+        if ($minecraft !== null) {
+            $params['gameVersion'] = $minecraft;
+        }
+        $loaderType = match ($loader) {
+            'forge' => 1,
+            'fabric' => 4,
+            'quilt' => 5,
+            'neoforge' => 6,
+            default => $constrainToServer ? $this->modLoaderTypeFor($server) : null,
+        };
+        if ($loaderType !== null) {
+            $params['modLoaderType'] = $loaderType;
         }
         $search = trim((string) $search);
         if ($search !== '') {
@@ -701,15 +824,11 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
     }
 
     /**
-     * @param  array<string, mixed>|null  $file
+     * @param  array<string, mixed>  $file
      * @return array{version_id: string, version_number: string, filename: string, url: string}|null
      */
-    private function modpackZipDownload(?array $file, int $projectId): ?array
+    private function modpackZipDownload(array $file, ?string $projectId = null): ?array
     {
-        if ($file === null) {
-            return null;
-        }
-
         $filename = trim((string) ($file['fileName'] ?? ''));
         $url = $file['downloadUrl'] ?? null;
         $id = trim((string) ($file['id'] ?? ''));
@@ -717,8 +836,16 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
             return null;
         }
 
-        if ($url === null || $url === '') {
-            $url = $this->officialFileDownloadUrl($projectId, (int) $id);
+        if (($url === null || $url === '') && $projectId !== null) {
+            try {
+                $url = $this->officialFileDownloadUrl((int) $projectId, (int) $id);
+            } catch (RequestException $exception) {
+                if (!in_array($exception->response->status(), [403, 404, 410], true)) {
+                    throw $exception;
+                }
+
+                return null;
+            }
         }
 
         if (!ProjectArchive::isSafeHttpsDownloadUrl($url)) {
@@ -982,12 +1109,27 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
         return is_array($versions) ? $versions : [];
     }
 
-    private function versionsSpec(string $projectId, Server $server, ProjectType $type): ?SourceFetchSpec
+    public function getPluginVersionsAcrossMinecraftReleases(string $projectId, Server $server): array
+    {
+        $spec = $this->versionsSpec($projectId, $server, ProjectType::Plugin, manualPluginSelection: true);
+        $versions = $spec !== null ? $this->cache()->swrForAction($spec, CacheProfile::InstalledLatest) : [];
+
+        return is_array($versions) ? $versions : [];
+    }
+
+    private function versionsSpec(string $projectId, Server $server, ProjectType $type, bool $manualPluginSelection = false): ?SourceFetchSpec
     {
         $params = $this->getVersionRequestParams($server, $type);
 
         if ($params === null) {
             return null;
+        }
+
+        if ($manualPluginSelection) {
+            if (empty($params['gameVersion'])) {
+                return null;
+            }
+            unset($params['gameVersion']);
         }
 
         return new SourceFetchSpec(
@@ -1038,11 +1180,14 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
                 continue;
             }
 
-            $versions = $this->normalizeVersions($payload, $type);
+            // latestFilesIndexes is only a shortcut. A withdrawn file, a
+            // blocked download or the wrong archive type says nothing about
+            // older releases matching the same Minecraft/loader filters.
+            $versions = $this->downloadableVersions($this->normalizeVersions($payload, $type));
             if ($versions !== []) {
                 $versionsByProjectId[$projectId] = $versions;
+                unset($pending[$projectId]);
             }
-            unset($pending[$projectId]);
         }
 
         if ($pending === []) {
@@ -1061,6 +1206,7 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
                             'Accept-Encoding' => 'gzip, deflate',
                             'x-api-key' => $this->apiKey(),
                         ])
+                        ->withoutRedirecting()
                         ->withOptions(['decode_content' => true])
                         ->timeout($requestTimeout)
                         ->connectTimeout(min(1.0, $requestTimeout))
@@ -1096,14 +1242,28 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
                 continue;
             }
 
-            // Do not negative-cache a transient API failure or an empty result.
-            // A later request should be able to retry without waiting 30 minutes.
-            if ($versions !== []) {
+            $downloadable = $this->downloadableVersions($versions);
+            if ($downloadable !== []) {
+                $versionsByProjectId[$projectId] = $downloadable;
+            } elseif ($type === ProjectType::Mod && $versions !== []) {
+                // Only the single-mod action can verify a manual upload.
+                $versions[0]['manual_update'] = true;
                 $versionsByProjectId[$projectId] = $versions;
             }
         }
 
         return $versionsByProjectId;
+    }
+
+    /**
+     * @param array<int, mixed> $versions
+     * @return list<array<string, mixed>>
+     */
+    private function downloadableVersions(array $versions): array
+    {
+        return array_values(array_filter($versions, static fn ($version): bool => is_array($version)
+            && ($version['id'] ?? '') !== ''
+            && ProjectPrimaryFile::fromVersion($version) !== null));
     }
 
     /**
@@ -1128,7 +1288,7 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
             );
         }
 
-        $result = $this->cache()->swr(new SourceFetchSpec(
+        $result = $this->cache()->latestForAction(new SourceFetchSpec(
             sourceKey: $this->getKey()->value,
             operation: 'latest',
             arguments: [
@@ -1136,7 +1296,7 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
                 'requests' => $serializedRequests,
                 'project_type' => $type->value,
             ],
-        ), CacheProfile::InstalledLatest);
+        ));
 
         return $result instanceof LatestVersionLookupResult
             ? $result
@@ -1178,7 +1338,10 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
                 'project_type' => $type->value,
             ],
         );
-        $peeked = $this->cache()->swrDeferred($spec, CacheProfile::InstalledLatest);
+        $peeked = $this->cache()->peekLatest($spec);
+        if ($peeked['failed']) {
+            return LatestVersionLookupResult::failed($validRequests, 'Latest-version check unavailable.');
+        }
 
         if ($peeked['pending']) {
             return new LatestVersionLookupResult(pendingKeys: array_map(
@@ -2028,6 +2191,7 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
         $version = [
             'id' => (string) ($file['id'] ?? ''),
             'version_number' => $file['displayName'] ?? $file['fileName'] ?? '',
+            'game_versions' => $file['gameVersions'] ?? [],
             'version_type' => $releaseType,
             // CurseForge's file listing only exposes a mod-level downloadCount, not
             // a per-file one, so this is always 0.
@@ -2059,6 +2223,7 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
         $timeoutSeconds = max(0.1, $timeoutSeconds);
 
         return UpstreamHttp::json(['x-api-key' => $this->apiKey()])
+            ->withoutRedirecting()
             ->timeout($timeoutSeconds)
             ->connectTimeout(min(1.0, $timeoutSeconds));
     }

@@ -2,18 +2,22 @@
 
 namespace Kazaminosuke\ModManager\Filament\Server\Pages;
 
+use App\Enums\SubuserPermission;
 use App\Filament\Admin\Resources\Plugins\PluginResource;
 use App\Filament\Server\Resources\Files\Pages\ListFiles;
 use App\Models\Server;
 use App\Repositories\Daemon\DaemonFileRepository;
+use App\Services\Backups\InitiateBackupService;
 use App\Traits\Filament\BlockAccessInConflict;
 use Exception;
 use Filament\Actions\Action;
 use Filament\Facades\Filament;
-use Filament\Forms\Components\Checkbox;
 use Filament\Forms\Components\DatePicker;
+use Filament\Forms\Components\FileUpload;
+use Filament\Forms\Components\Hidden;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TextInput;
+use Filament\Forms\Components\ViewField;
 use Filament\Infolists\Components\TextEntry;
 use Filament\Notifications\Notification;
 use Filament\Pages\Page;
@@ -39,6 +43,7 @@ use Filament\Tables\Filters\Filter;
 use Filament\Tables\Filters\Indicator;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
+use GuzzleHttp\Psr7\Utils;
 use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Pagination\LengthAwarePaginator;
@@ -48,36 +53,46 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\HtmlString;
 use Illuminate\Support\Str;
 use Kazaminosuke\ModManager\Contracts\ProjectSourceInterface;
-use Kazaminosuke\ModManager\Contracts\SourceFetchAuthoritativeInterface;
+use Kazaminosuke\ModManager\Enums\InstalledUpdateStatus;
 use Kazaminosuke\ModManager\Enums\MinecraftLoader;
+use Kazaminosuke\ModManager\Enums\ModpackProvider;
 use Kazaminosuke\ModManager\Enums\ProjectOperation;
 use Kazaminosuke\ModManager\Enums\ProjectSourceKey;
 use Kazaminosuke\ModManager\Enums\ProjectType;
 use Kazaminosuke\ModManager\Exceptions\CurseForgeManualFileException;
 use Kazaminosuke\ModManager\Exceptions\DownloadUnavailableException;
 use Kazaminosuke\ModManager\Exceptions\InstalledOperationBusyException;
+use Kazaminosuke\ModManager\Exceptions\ModpackException;
+use Kazaminosuke\ModManager\Exceptions\VersionSelectionException;
 use Kazaminosuke\ModManager\Facades\ModManager;
 use Kazaminosuke\ModManager\Filament\Actions\CatalogRowAction;
+use Kazaminosuke\ModManager\Filament\Components\ModpackCatalogTable;
 use Kazaminosuke\ModManager\Filament\Filters\CatalogSelectFilter;
 use Kazaminosuke\ModManager\Jobs\BackgroundJob;
 use Kazaminosuke\ModManager\Jobs\WarmCatalogSearch;
 use Kazaminosuke\ModManager\ModManagerPlugin;
+use Kazaminosuke\ModManager\Services\CurseForgeManualFiles;
 use Kazaminosuke\ModManager\Services\InstalledOperationManager;
 use Kazaminosuke\ModManager\Services\InstalledProjectMutationService;
+use Kazaminosuke\ModManager\Services\InstalledProjectService;
 use Kazaminosuke\ModManager\Services\ModpackCatalog;
+use Kazaminosuke\ModManager\Services\ModpackDeployment;
 use Kazaminosuke\ModManager\Services\ModpackInstallCoordinator;
+use Kazaminosuke\ModManager\Services\ModpackInventory;
+use Kazaminosuke\ModManager\Services\ModpackProvisioning;
+use Kazaminosuke\ModManager\Services\ModpackUpdateWorkflow;
 use Kazaminosuke\ModManager\Services\ResourcePackService;
 use Kazaminosuke\ModManager\Services\VersionLookupCoordinator;
 use Kazaminosuke\ModManager\Sources\CurseForgeSource;
 use Kazaminosuke\ModManager\Sources\HangarSource;
 use Kazaminosuke\ModManager\Sources\ModrinthSource;
 use Kazaminosuke\ModManager\Sources\SpigotSource;
+use Kazaminosuke\ModManager\Support\CacheProfile;
 use Kazaminosuke\ModManager\Support\CacheVersion;
 use Kazaminosuke\ModManager\Support\CatalogCompatibilityOverride;
 use Kazaminosuke\ModManager\Support\CatalogFields;
 use Kazaminosuke\ModManager\Support\CatalogTileColumns;
-use Kazaminosuke\ModManager\Support\Compatibility\CompatibilityDisposition;
-use Kazaminosuke\ModManager\Support\Compatibility\CompatibilityResult;
+use Kazaminosuke\ModManager\Support\CatalogVersionSelection;
 use Kazaminosuke\ModManager\Support\CurseForgeFile;
 use Kazaminosuke\ModManager\Support\EggProfileResolver;
 use Kazaminosuke\ModManager\Support\InstalledMetadataIndex;
@@ -93,7 +108,9 @@ use Kazaminosuke\ModManager\Support\ProjectSourceRegistry;
 use Kazaminosuke\ModManager\Support\RequestPerformanceProfiler;
 use Kazaminosuke\ModManager\Support\ServerModManagerSettings;
 use Livewire\Attributes\Locked;
+use Livewire\Attributes\On;
 use Livewire\Attributes\Url;
+use Livewire\Features\SupportFileUploads\TemporaryUploadedFile;
 use Livewire\WithoutUrlPagination;
 use Throwable;
 
@@ -143,21 +160,24 @@ class ModManagerPage extends Page implements HasTable
      */
     protected ?array $projectIconRowIndexMap = null;
 
-    /** @var array<string, array<int, mixed>> Cache for version data by "source:project_id" */
+    /** @var array<string, CatalogVersionSelection> Cache for version data by "source:project_id" */
     protected array $versionsCache = [];
 
     /** @var array<string, array<string, mixed>|null> Latest compatible version by "source:project_id" */
     protected array $latestVersionsCache = [];
 
     /**
-     * Keys ("source:project_id") whose latest-version lookup was a cold
-     * cache miss on the non-blocking peek path - a background
+     * Keys ("source:project_id") whose latest-version lookup was stale
+     * or missing on the non-blocking peek path - a background
      * revalidation was queued rather than fetched inline. Set only by
      * peekVisibleLatestVersions() for both Installed and catalog rows.
      *
      * @var array<string, true>
      */
     protected array $pendingLatestVersionKeys = [];
+
+    /** @var array<string, InstalledUpdateStatus> Request-local row states; never serialize candidate files to Livewire. */
+    protected array $updateStatusByKey = [];
 
     /** @var array<int, ProjectSourceInterface>|null */
     protected ?array $availableSources = null;
@@ -249,6 +269,10 @@ class ModManagerPage extends Page implements HasTable
     /** Enable polling only while an Installed operation needs observation. */
     public bool $pollInstalledOperations = false;
 
+    /** Detect a scan completed by another browser even when the count is unchanged. */
+    #[Locked]
+    public ?string $installedInventorySignature = null;
+
     /**
      * Enable a coarser, independent poll only while the Installed tab has
      * rows still waiting on a background enrichment fetch (icon/downloads/
@@ -273,6 +297,14 @@ class ModManagerPage extends Page implements HasTable
      */
     #[Locked]
     public ?string $installedEnrichmentSignature = null;
+
+    /** Recheck settled badges even if the Installed directory never changes. */
+    #[Locked]
+    public ?int $nextInstalledUpdateCheck = null;
+
+    /** The precise project and release pair in the open update dialog. */
+    #[Locked]
+    public ?string $updateReview = null;
 
     /**
      * Compact catalog-row identities used by pollEnrichment() to peek
@@ -569,7 +601,7 @@ class ModManagerPage extends Page implements HasTable
         }
 
         foreach ($methods as $method) {
-            if (!in_array($method, ['pollInstalledOperation', 'pollEnrichment'], true)) {
+            if (!in_array($method, ['pollInstalledOperation', 'pollEnrichment', 'pollInstalledChanges'], true)) {
                 return true;
             }
         }
@@ -610,6 +642,7 @@ class ModManagerPage extends Page implements HasTable
         $this->catalogPage = $this->normalizeCatalogPage($this->catalogPage, $this->source);
         $this->paginators[self::TABLE_PAGINATOR_NAME] = $this->catalogPage;
         $this->refreshInstalledOperationState();
+        $this->scheduleInstalledDirectoryCheck();
 
         $this->catalogWarmPending = true;
     }
@@ -632,7 +665,22 @@ class ModManagerPage extends Page implements HasTable
 
     private function changeCatalogView(string $view): void
     {
-        $this->catalogView = CatalogTileColumns::storeView($view);
+        $this->syncCatalogView(CatalogTileColumns::storeView($view));
+    }
+
+    #[On(CatalogTileColumns::VIEW_CHANGED_EVENT)]
+    public function syncCatalogView(mixed $view = null): void
+    {
+        $normalized = CatalogTileColumns::normalizeView($view);
+        if ($this->catalogView === $normalized) {
+            return;
+        }
+
+        $wasTileView = $this->isCatalogTileView();
+        $this->catalogView = $normalized;
+        if ($wasTileView === $this->isCatalogTileView()) {
+            return;
+        }
 
         if (isset($this->table)) {
             $this->table = $this->table($this->makeTable());
@@ -964,6 +1012,7 @@ class ModManagerPage extends Page implements HasTable
 
     protected function setInstalledScanResult(?InstalledScanResult $scanResult): void
     {
+        $this->installedInventorySignature = $scanResult === null ? null : hash('sha256', serialize($scanResult->toCachePayload()));
         $this->loadedInstalledScanResult = $scanResult;
         $this->installedScanDataReady = $scanResult !== null;
         $this->installedFilesCount = $scanResult?->diskFileCount;
@@ -1054,6 +1103,7 @@ class ModManagerPage extends Page implements HasTable
             $this->observedInstalledScan = null;
             $this->installedScanCompletion = null;
             $this->installedEnrichmentSignature = null;
+            $this->nextInstalledUpdateCheck = null;
         }
 
         $this->currentSource = null;
@@ -1082,6 +1132,7 @@ class ModManagerPage extends Page implements HasTable
         $this->refreshInstalledScanDataReady();
         $this->warmInstalledStateIfMissing();
         $this->refreshInstalledOperationState();
+        $this->scheduleInstalledDirectoryCheck();
 
         // Category IDs and the Modrinth-only environment filter are scoped to
         // a source tab, so discard them before Filament rebuilds the form.
@@ -1590,7 +1641,7 @@ class ModManagerPage extends Page implements HasTable
 
             if ($type === ProjectType::ResourcePack) {
                 $generation = CacheVersion::hydration($server);
-                $cacheKey = "installed_metadata_display:v2:{$server->id}:resourcepack:{$generation}";
+                $cacheKey = "installed_metadata_display:v3:{$server->id}:resourcepack:{$generation}";
                 $cached = Cache::get($cacheKey);
 
                 if (is_array($cached)) {
@@ -1600,12 +1651,12 @@ class ModManagerPage extends Page implements HasTable
                     $this->installedMetadataReadFailed = false;
                 } else {
                     try {
-                        $installed = app(ResourcePackService::class)->getInstalled($server, $fileRepository);
+                        $installed = app(ResourcePackService::class)->getActive($server, $fileRepository);
                         $this->installedModsMetadata = $installed === null ? [] : [$installed];
                         $this->installedFilesCount = $installed === null ? 0 : 1;
                         $this->installedScanDataReady = true;
                         $this->installedMetadataReadFailed = false;
-                        Cache::put($cacheKey, $this->installedModsMetadata, now()->addHour());
+                        Cache::put($cacheKey, $this->installedModsMetadata, InstalledOperationManager::DIRECTORY_PROBE_INTERVAL_SECONDS);
                     } catch (Exception $exception) {
                         if (function_exists('report') && app()->bound(ExceptionHandler::class)) {
                             report($exception);
@@ -1618,6 +1669,7 @@ class ModManagerPage extends Page implements HasTable
                 }
 
                 if ($this->installedScanDataReady) {
+                    $this->installedInventorySignature = hash('sha256', serialize($this->installedModsMetadata));
                     app(InstalledMetadataIndex::class)->prime(
                         $server,
                         ProjectType::ResourcePack,
@@ -1803,16 +1855,17 @@ class ModManagerPage extends Page implements HasTable
     {
         $this->versionsCache = [];
         $this->latestVersionsCache = [];
+        $this->pendingLatestVersionKeys = [];
+        $this->updateStatusByKey = [];
     }
 
     protected function forgetVersionCache(string $cacheIndex): void
     {
         unset($this->versionsCache[$cacheIndex]);
-        unset($this->latestVersionsCache[$cacheIndex]);
+        unset($this->latestVersionsCache[$cacheIndex], $this->pendingLatestVersionKeys[$cacheIndex], $this->updateStatusByKey[$cacheIndex]);
     }
 
-    /** @return array<int, mixed> */
-    protected function getCachedVersions(string $projectId, string $sourceKey): array
+    protected function getCachedVersions(string $projectId, string $sourceKey): CatalogVersionSelection
     {
         $cacheIndex = "$sourceKey:$projectId";
 
@@ -1822,9 +1875,13 @@ class ModManagerPage extends Page implements HasTable
             /** @var Server $server */
             $server = Filament::getTenant();
             $type = static::detectProjectType($server);
-            $source = app(ProjectSourceRegistry::class)->get(ProjectSourceKey::tryFrom($sourceKey) ?? ProjectSourceKey::Modrinth);
+            $source = app(ProjectSourceRegistry::class)->getByValue($sourceKey);
 
-            $this->versionsCache[$cacheIndex] = ($source && $type) ? $source->getVersions($projectId, $server, $type) : [];
+            if (!$source || !$type || !in_array($source, $this->getAvailableSources(), true)) {
+                throw new VersionSelectionException(VersionSelectionException::UNAVAILABLE);
+            }
+
+            $this->versionsCache[$cacheIndex] = CatalogVersionSelection::forDialog($source, $projectId, $server, $type);
 
             if ($this->isModManagerTimingEnabled()) {
                 $durationMs = (int) round((microtime(true) - $startedAt) * 1000);
@@ -1839,7 +1896,7 @@ class ModManagerPage extends Page implements HasTable
                     'started_after_ms' => $this->getModManagerTimingElapsedMs($startedAt),
                     'finished_after_ms' => $this->getModManagerTimingElapsedMs(),
                     'duration_ms' => $durationMs,
-                    'versions_count' => count($this->versionsCache[$cacheIndex]),
+                    'versions_count' => count($this->versionsCache[$cacheIndex]->versions),
                 ]);
             }
         }
@@ -1864,6 +1921,11 @@ class ModManagerPage extends Page implements HasTable
                 : null;
 
             $this->latestVersionsCache[$cacheIndex] = $result?->version($cacheIndex);
+            if ($installedMod !== null) {
+                $this->updateStatusByKey[$cacheIndex] = isset($result?->failures()[$cacheIndex])
+                    ? InstalledUpdateStatus::Failed
+                    : InstalledUpdateStatus::compare($installedMod, $this->latestVersionsCache[$cacheIndex]);
+            }
             if ($this->isModManagerTimingEnabled()) {
                 $durationMs = (int) round((microtime(true) - $startedAt) * 1000);
                 $this->modManagerTimingVersionLookups++;
@@ -1887,23 +1949,42 @@ class ModManagerPage extends Page implements HasTable
     }
 
     /**
-     * Whether the given project's latest-version lookup is still waiting on
-     * a background revalidation queued by peekVisibleLatestVersions(). Only
-     * ever true on the Installed tab; the catalog tab's warm path never
-     * leaves an entry pending.
+     * @param array<string, mixed>|null $installed
+     * @param array<string, mixed>|null $latest
      */
-    protected function isLatestVersionPending(string $projectId, string $sourceKey): bool
+    private function updateReviewKey(?array $installed, ?array $latest): string
     {
-        return isset($this->pendingLatestVersionKeys["$sourceKey:$projectId"]);
+        return hash('sha256', json_encode([
+            $installed['source'] ?? null, $installed['project_id'] ?? null,
+            $installed['version_id'] ?? null, $latest['id'] ?? null,
+        ], JSON_THROW_ON_ERROR));
+    }
+
+    /** @param array<string, mixed> $record */
+    protected function updateStatus(array $record): ?InstalledUpdateStatus
+    {
+        $projectId = $record['project_id'] ?? null;
+        if (!is_string($projectId) || $projectId === '' || ($record['untracked'] ?? false)) {
+            return null;
+        }
+
+        $source = $record['source'] ?? ProjectSourceKey::Modrinth->value;
+        $key = "$source:$projectId";
+        if (!isset($this->updateStatusByKey[$key]) && $this->getInstalledMod($projectId, $source) !== null) {
+            // Rehydrating a single mounted action can bypass the page peek.
+            $this->getCachedLatestVersion($projectId, $source);
+        }
+
+        return $this->updateStatusByKey[$key] ?? null;
     }
 
     /**
      * Non-blocking latest-version lookup used by both the Installed tab
      * and catalog rows that overlap installed projects, so a cold cache
-     * never blocks the response. A cache hit (fresh or stale) is used
-     * immediately; a miss queues a background revalidation and leaves
+     * never blocks the response. A fresh cache hit is used immediately;
+     * a stale or missing batch queues a background revalidation and leaves
      * the entry out of latestVersionsCache entirely (see
-     * isLatestVersionPending()) so it isn't mistaken for a confirmed
+     * updateStatus()) so it isn't mistaken for a confirmed
      * no-update result.
      *
      * @param  array<int, array<string, mixed>>  $records
@@ -1940,16 +2021,26 @@ class ModManagerPage extends Page implements HasTable
 
         $startedAt = $this->isModManagerTimingEnabled() ? microtime(true) : 0.0;
         $result = app(VersionLookupCoordinator::class)->peekInstalled(array_values($installedMods), $server, $type);
+        if ($this->activeTab === 'installed') {
+            $profile = CacheProfile::InstalledLatest;
+            $this->nextInstalledUpdateCheck = now()->getTimestamp() + ($result->failures() === []
+                ? $profile->freshTtlSeconds()
+                : $profile->failureMarkerTtlSeconds());
+        }
 
-        foreach (array_keys($installedMods) as $cacheIndex) {
+        foreach ($installedMods as $cacheIndex => $installedMod) {
             if ($result->isPending($cacheIndex)) {
                 $this->pendingLatestVersionKeys[$cacheIndex] = true;
+                $this->updateStatusByKey[$cacheIndex] = InstalledUpdateStatus::Checking;
 
                 continue;
             }
 
             unset($this->pendingLatestVersionKeys[$cacheIndex]);
             $this->latestVersionsCache[$cacheIndex] = $result->version($cacheIndex);
+            $this->updateStatusByKey[$cacheIndex] = isset($result->failures()[$cacheIndex])
+                ? InstalledUpdateStatus::Failed
+                : InstalledUpdateStatus::compare($installedMod, $this->latestVersionsCache[$cacheIndex]);
         }
 
         if ($this->isModManagerTimingEnabled()) {
@@ -2028,28 +2119,24 @@ class ModManagerPage extends Page implements HasTable
         Server $server,
         ProjectType $type,
     ): array {
-        $versions = $source instanceof SourceFetchAuthoritativeInterface
-            ? $source->getVersionsAuthoritatively($projectId, $server, $type)
-            : $source->getVersions($projectId, $server, $type);
+        $versions = CatalogVersionSelection::compatible($source, $projectId, $server, $type);
 
         if ($versions === []) {
-            throw new Exception('No compatible versions found');
+            throw new VersionSelectionException(VersionSelectionException::NO_MATCH);
         }
 
         $blocked = [];
         $manualVersion = null;
 
         foreach ($versions as $version) {
-            if (is_array($version) && ProjectPrimaryFile::fromVersion($version) !== null) {
+            $reason = $version['download_unavailable'] ?? null;
+            if (DownloadUnavailableException::isSupportedReason($reason)) {
+                $blocked[(string) $reason] = true;
+            } elseif (ProjectPrimaryFile::fromVersion($version) !== null) {
                 return $version;
             }
 
-            $reason = is_array($version) ? ($version['download_unavailable'] ?? null) : null;
-            if (DownloadUnavailableException::isSupportedReason($reason)) {
-                $blocked[(string) $reason] = true;
-            }
-
-            if ($source instanceof CurseForgeSource && $type === ProjectType::Mod && is_array($version)) {
+            if ($source instanceof CurseForgeSource && $type === ProjectType::Mod) {
                 $manualVersion ??= $version;
             }
         }
@@ -2062,7 +2149,7 @@ class ModManagerPage extends Page implements HasTable
             throw new DownloadUnavailableException((string) array_key_first($blocked));
         }
 
-        throw new Exception('No downloadable file found');
+        throw new VersionSelectionException(VersionSelectionException::NO_FILE);
     }
 
     /**
@@ -2085,9 +2172,7 @@ class ModManagerPage extends Page implements HasTable
         if ($source instanceof SpigotSource) {
             $versionData = $source->resolveInstallableVersion($projectId, $versionData, $server, $type);
         } elseif ($this->getPrimaryFile($versionData['files'] ?? null) === null) {
-            $versions = $source instanceof SourceFetchAuthoritativeInterface
-                ? $source->getVersionsAuthoritatively($projectId, $server, $type)
-                : $source->getVersions($projectId, $server, $type);
+            $versions = CatalogVersionSelection::compatible($source, $projectId, $server, $type);
             $targetId = (string) ($versionData['id'] ?? '');
             foreach ($versions as $candidate) {
                 if (!is_array($candidate)) {
@@ -2102,10 +2187,6 @@ class ModManagerPage extends Page implements HasTable
             }
         }
 
-        if (ProjectPrimaryFile::fromVersion($versionData) !== null) {
-            return $versionData;
-        }
-
         $reason = $versionData['download_unavailable'] ?? null;
         if (DownloadUnavailableException::isSupportedReason($reason)) {
             throw new DownloadUnavailableException(
@@ -2114,7 +2195,11 @@ class ModManagerPage extends Page implements HasTable
             );
         }
 
-        throw new Exception('No downloadable file found');
+        if (ProjectPrimaryFile::fromVersion($versionData) !== null) {
+            return $versionData;
+        }
+
+        throw new VersionSelectionException(VersionSelectionException::NO_FILE);
     }
 
     /**
@@ -2134,7 +2219,7 @@ class ModManagerPage extends Page implements HasTable
         }
         $dependency = $source->getInstallFile((int) $projectId, (int) $fileId);
         if ($dependency->url === null && !$dependency->canUpload()) {
-            throw new CurseForgeManualFileException($dependency, $dependency->reason === 'distribution' ? 'unverifiable' : ($dependency->reason ?? 'metadata_missing'));
+            throw new CurseForgeManualFileException($dependency, $dependency->pendingReason());
         }
 
         return $dependency;
@@ -2334,7 +2419,14 @@ class ModManagerPage extends Page implements HasTable
         ProjectType $type,
     ): void {
         if ($type === ProjectType::ResourcePack) {
-            app(ResourcePackService::class)->uninstall($server, $fileRepository);
+            $packs = app(ResourcePackService::class);
+            $active = $packs->getActive($server, $fileRepository);
+            if ($active === null || $active['source'] !== ($record['source'] ?? null)
+                || $active['project_id'] !== ($record['project_id'] ?? null)) {
+                throw new Exception('The active resource pack has changed.');
+            }
+
+            $packs->uninstall($server, $fileRepository);
             $this->forgetInstalledModsMetadata();
             $this->forgetVersionCaches();
             $this->installedFilesCount = 0;
@@ -2525,7 +2617,10 @@ class ModManagerPage extends Page implements HasTable
             ]);
         }
 
+        // One source may settle while another is still pending. The old
+        // aggregate flag alone suppressed that row's update until all settled.
         $parts[] = $latestPending ? '1' : '0';
+        $parts[] = $this->catalogEnrichmentSignatureFromHits($projects);
 
         return hash('sha256', implode("\n", $parts));
     }
@@ -2578,7 +2673,11 @@ class ModManagerPage extends Page implements HasTable
             }
 
             $version = $this->latestVersionsCache[$cacheIndex] ?? null;
-            $resolved[$cacheIndex] = is_array($version) ? (string) ($version['id'] ?? '') : '';
+            $resolved[$cacheIndex] = [
+                $this->updateStatusByKey[$cacheIndex]->value ?? null,
+                $version['id'] ?? null,
+                $version['version_number'] ?? null,
+            ];
         }
 
         sort($pending);
@@ -2666,6 +2765,40 @@ class ModManagerPage extends Page implements HasTable
     protected function projectIconRecordKey(array $record): string
     {
         return ($record['source'] ?? '')."\0".($record['project_id'] ?? '')."\0".($record['title'] ?? '');
+    }
+
+    /**
+     * Keep status text when the update icon cannot convey it, including for
+     * read-only users. Both list and tile previews render plain escaped text.
+     *
+     * @param array<string, mixed> $record
+     */
+    protected function projectRowDescription(array $record): ?string
+    {
+        if ($record['untracked'] ?? false) {
+            return trans('pelican-mod-manager::strings.badges.untracked');
+        }
+
+        $description = $record['description'] ?? null;
+        $description = is_string($description) && trim($description) !== ''
+            ? $this->truncateProjectDescription($description)
+            : null;
+        $projectId = $record['project_id'] ?? '';
+        $source = $record['source'] ?? ProjectSourceKey::Modrinth->value;
+        $key = "$source:$projectId";
+        $status = $this->updateStatusByKey[$key] ?? null;
+        if ($status === null || ($status === InstalledUpdateStatus::Available
+            && $this->canManageCurrentProjectOperation(ProjectOperation::Update))) {
+            return $description;
+        }
+
+        $installed = $this->getInstalledMod($projectId, $source);
+        $label = trans('pelican-mod-manager::strings.badges.update_'.$status->value, [
+            'old_version' => Str::limit((string) ($installed['version_number'] ?? ''), 42),
+            'new_version' => Str::limit((string) ($this->latestVersionsCache[$key]['version_number'] ?? ''), 42),
+        ]);
+
+        return $description === null ? $label : $label.' · '.$description;
     }
 
     protected function truncateProjectDescription(string $description): string
@@ -2830,7 +2963,7 @@ class ModManagerPage extends Page implements HasTable
                     // Neither call below performs an upstream fetch: both are
                     // cache-only reads that queue a background revalidation on a
                     // miss instead of blocking the response (see SourceCache::
-                    // swrDeferred()). pollEnrichment drives a self-terminating
+                    // peekLatest()). pollEnrichment drives a self-terminating
                     // poll (see getHeaderActions()/EmbeddedTable wrapper) that
                     // reloads the table once the background fills land.
                     $enrichmentPending = false;
@@ -3183,18 +3316,7 @@ class ModManagerPage extends Page implements HasTable
 
                         return $date?->timezone(user()->timezone ?? 'UTC')->format($table->getDefaultDateTimeDisplayFormat()) ?? '';
                     },
-                    descriptionFormatter: function (array $record): ?string {
-                        if ($record['untracked'] ?? false) {
-                            return trans('pelican-mod-manager::strings.badges.untracked');
-                        }
-
-                        $description = $record['description'] ?? null;
-                        if (!is_string($description) || trim($description) === '') {
-                            return null;
-                        }
-
-                        return $this->truncateProjectDescription($description);
-                    },
+                    descriptionFormatter: $this->projectRowDescription(...),
                 )
                 : [
                     ImageColumn::make('icon_url')
@@ -3216,16 +3338,7 @@ class ModManagerPage extends Page implements HasTable
                         ->lineClamp(1)
                         ->extraCellAttributes(['data-mmr-swr-cell' => 'title'])
                         ->description(function (array $record): ?string {
-                            if ($record['untracked'] ?? false) {
-                                return trans('pelican-mod-manager::strings.badges.untracked');
-                            }
-
-                            $description = $record['description'] ?? null;
-                            if (!is_string($description)) {
-                                return null;
-                            }
-
-                            return $this->truncateProjectDescription($description);
+                            return $this->projectRowDescription($record);
                         }),
                     TextColumn::make('source')
                         ->label(trans('pelican-mod-manager::strings.table.columns.source'))
@@ -3276,17 +3389,51 @@ class ModManagerPage extends Page implements HasTable
             ->recordActions([
                 CatalogRowAction::compact('versions', 'info')
                     ->tooltip(trans('pelican-mod-manager::strings.actions.versions'))
+                    ->modalHeading(fn (array $record): string => $record['title'] ?? trans('pelican-mod-manager::strings.actions.versions'))
                     ->hidden(fn (array $record): bool => $record['untracked'] ?? false)
                     ->modalSubmitAction(false)
                     ->schema(function (array $record) {
                         $sourceKey = $record['source'] ?? ProjectSourceKey::Modrinth->value;
-                        $versions = $this->getCachedVersions($record['project_id'], $sourceKey);
+                        try {
+                            $selection = $this->getCachedVersions((string) $record['project_id'], $sourceKey);
+                            if ($selection->versions === []) {
+                                throw new VersionSelectionException(VersionSelectionException::NO_MATCH);
+                            }
+                        } catch (VersionSelectionException|DownloadUnavailableException $exception) {
+                            // Filament treats an empty schema as an action without
+                            // a dialog, making the Versions button look inert.
+                            return [
+                                TextEntry::make('versions_unavailable')
+                                    ->hiddenLabel()
+                                    ->color('warning')
+                                    ->state($this->versionSelectionMessage($record, $exception, dialog: true)),
+                            ];
+                        }
 
                         $installedMod = $this->getInstalledMod($record['project_id'], $sourceKey);
                         $installedVersionId = $installedMod['version_id'] ?? null;
 
                         $sections = [];
-                        foreach ($versions as $versionIndex => $versionData) {
+                        if ($selection->unlistedSpigotMinecraft !== null) {
+                            $sections[] = TextEntry::make('spigot_project_tests')
+                                ->hiddenLabel()
+                                ->color('warning')
+                                ->state(trans('pelican-mod-manager::strings.version.spigot_not_tested', [
+                                    'minecraft' => $selection->unlistedSpigotMinecraft,
+                                ]));
+                        }
+                        $warning = null;
+                        if ($selection->unverified) {
+                            $warning = trans('pelican-mod-manager::strings.version.unverified', [
+                                'target' => $this->catalogCompatibilityLabel(),
+                            ]);
+                            $sections[] = TextEntry::make('unverified_plugin')
+                                ->hiddenLabel()
+                                ->color('warning')
+                                ->state($warning);
+                        }
+
+                        foreach ($selection->versions as $versionIndex => $versionData) {
                             $sectionComponents = [
                                 TextEntry::make('type_' . $versionIndex)
                                     ->label(trans('pelican-mod-manager::strings.version.type'))
@@ -3308,12 +3455,24 @@ class ModManagerPage extends Page implements HasTable
                                     ->state(fn (): string => $this->formatExternalProjectDate($versionData['date_published'] ?? null)),
                             ];
 
+                            if ($selection->unverified) {
+                                $listed = array_filter((array) ($versionData['game_versions'] ?? []), 'is_string');
+                                $sectionComponents[] = TextEntry::make('game_versions_' . $versionIndex)
+                                    ->label(trans('pelican-mod-manager::strings.table.filters.minecraft_version'))
+                                    ->state(implode(', ', $listed) ?: trans('pelican-mod-manager::strings.page.unknown'));
+                            }
+
                             if (!empty($versionData['changelog'])) {
                                 $sectionComponents[] = TextEntry::make('changelog_' . $versionIndex)
                                     ->label(trans('pelican-mod-manager::strings.version.changelog'))
                                     ->state($versionData['changelog'])
                                     ->markdown();
                             }
+
+                            $blocked = $versionData['download_unavailable'] ?? null;
+                            $blockMessage = DownloadUnavailableException::isSupportedReason($blocked)
+                                ? $this->downloadUnavailableMessage((string) $blocked)
+                                : null;
 
                             if (($versionData['id'] ?? null) === $installedVersionId) {
                                 $headerAction = Action::make('installed_' . $versionIndex)
@@ -3324,7 +3483,12 @@ class ModManagerPage extends Page implements HasTable
                                 $sectionIcon = 'tabler-check';
                                 $sectionIconColor = 'success';
                             } else {
-                                $headerAction = Action::make('install_version_' . $versionIndex)
+                                // A refresh can reorder the list between selection and
+                                // confirmation. Never install a different row by index.
+                                $actionKey = hash('sha256', implode(':', [
+                                    $sourceKey, $record['project_id'], $versionData['id'], (int) $selection->unverified,
+                                ]));
+                                $headerAction = Action::make('install_version_' . $actionKey)
                                     ->label(trans('pelican-mod-manager::strings.actions.install'))
                                     ->icon('tabler-download')
                                     ->authorize(fn (): bool => $this->canManageCurrentInstallOrUpdate())
@@ -3341,7 +3505,7 @@ class ModManagerPage extends Page implements HasTable
                                             $sourceEnum = ProjectSourceKey::tryFrom($sourceKey) ?? ProjectSourceKey::Modrinth;
                                             $source = app(ProjectSourceRegistry::class)->get($sourceEnum);
                                             if (!$source) {
-                                                throw new Exception('Source unavailable');
+                                                throw new VersionSelectionException(VersionSelectionException::UNAVAILABLE);
                                             }
 
                                             $dependency = $this->curseForgeModFile($source, $type, (string) $record['project_id'], $versionData);
@@ -3362,7 +3526,7 @@ class ModManagerPage extends Page implements HasTable
                                             $primaryFile = $this->primaryFileForCurseForgeMod($dependency, $versionData);
 
                                             if (!$primaryFile) {
-                                                throw new Exception('No downloadable file found');
+                                                throw new VersionSelectionException(VersionSelectionException::NO_FILE);
                                             }
 
                                             $installedMod = $this->getCurrentInstalledModForOperation(
@@ -3393,14 +3557,28 @@ class ModManagerPage extends Page implements HasTable
                                             $this->forgetVersionCaches();
                                             $this->flushCachedTableRecords();
 
-                                            $this->notifyProjectOperationFailure($exception, 'install_failed');
+                                            $this->notifyProjectOperationFailure($exception, 'install_failed', $record);
                                         }
                                     });
+                                if ($selection->unverified) {
+                                    $headerAction
+                                        ->disabled($blockMessage !== null || ProjectPrimaryFile::fromVersion($versionData) === null)
+                                        ->color('warning')
+                                        ->requiresConfirmation()
+                                        ->modalHeading(trans('pelican-mod-manager::strings.version.confirm', [
+                                            'version' => $versionData['version_number'] ?? $versionData['id'],
+                                        ]))
+                                        ->modalDescription($warning);
+                                    $blockMessage ??= ProjectPrimaryFile::fromVersion($versionData) === null
+                                        ? trans('pelican-mod-manager::strings.version.no_file')
+                                        : null;
+                                }
                                 $sectionIcon = null;
                                 $sectionIconColor = null;
                             }
 
                             $section = Section::make($versionData['version_number'] ?? '')
+                                ->description($blockMessage)
                                 ->headerActions([$headerAction])
                                 ->schema($sectionComponents)
                                 ->collapsible()
@@ -3436,7 +3614,7 @@ class ModManagerPage extends Page implements HasTable
                             $source = app(ProjectSourceRegistry::class)->get($sourceKey);
 
                             if (!$source || !$type) {
-                                throw new Exception('Source unavailable');
+                                throw new VersionSelectionException(VersionSelectionException::UNAVAILABLE);
                             }
 
                             $latestVersion = $this->latestInstallableVersion($source, $record['project_id'], $server, $type);
@@ -3449,7 +3627,7 @@ class ModManagerPage extends Page implements HasTable
                             $primaryFile = $this->primaryFileForCurseForgeMod($dependency, $latestVersion);
 
                             if (!$primaryFile) {
-                                throw new Exception('No downloadable file found');
+                                throw new VersionSelectionException(VersionSelectionException::NO_FILE);
                             }
 
                             $installedMod = $this->getCurrentInstalledModForOperation(
@@ -3478,42 +3656,22 @@ class ModManagerPage extends Page implements HasTable
                             $this->forgetInstalledModsMetadata();
                             $this->forgetVersionCaches();
 
-                            $this->notifyProjectOperationFailure($exception, 'install_failed');
+                            $this->notifyProjectOperationFailure($exception, 'install_failed', $record);
                         }
                     }),
                 CatalogRowAction::compact('update', 'warning')
                     ->tooltip(trans('pelican-mod-manager::strings.actions.update'))
                     ->authorize(fn (): bool => $this->canManageCurrentProjectOperation(ProjectOperation::Update))
                     ->hidden(fn (array $record): bool => $record['untracked'] ?? false)
-                    ->visible(function (array $record) {
-                        if (empty($record['project_id'])) {
-                            return false;
-                        }
-
-                        $sourceKey = $record['source'] ?? ProjectSourceKey::Modrinth->value;
-                        $installedMod = $this->getInstalledMod($record['project_id'], $sourceKey);
-
-                        if (is_null($installedMod)) {
-                            return false;
-                        }
-
-                        // The update badge is still being resolved in the
-                        // background (see peekVisibleLatestVersions()). Default
-                        // to "installed" (see that action's visible()) rather
-                        // than claiming no update is available.
-                        if ($this->isLatestVersionPending($record['project_id'], $sourceKey)) {
-                            return false;
-                        }
-
-                        $latestVersion = $this->getCachedLatestVersion($record['project_id'], $sourceKey);
-
-                        if ($latestVersion === null) {
-                            return false;
-                        }
-
-                        return $installedMod['version_id'] !== ($latestVersion['id'] ?? null);
-                    })
+                    ->visible(fn (array $record): bool => $this->updateStatus($record)?->canUpdate() === true)
                     ->requiresConfirmation()
+                    ->mountUsing(function (array $record): void {
+                        $source = $record['source'] ?? ProjectSourceKey::Modrinth->value;
+                        $this->updateReview = $this->updateReviewKey(
+                            $this->getInstalledMod($record['project_id'], $source),
+                            $this->getCachedLatestVersion($record['project_id'], $source),
+                        );
+                    })
                     ->modalHeading(trans('pelican-mod-manager::strings.modals.update_heading'))
                     ->modalDescription(function (array $record) {
                         $sourceKey = $record['source'] ?? ProjectSourceKey::Modrinth->value;
@@ -3555,8 +3713,19 @@ class ModManagerPage extends Page implements HasTable
                             }
 
                             $latestVersion = $this->getCachedLatestVersion($record['project_id'], $sourceKey->value);
-                            if ($latestVersion === null) {
-                                $latestVersion = $this->latestInstallableVersion($source, $record['project_id'], $server, $type);
+                            // Recheck against authoritative installed metadata. Never
+                            // substitute another release after the user confirms.
+                            if ($this->updateReview !== $this->updateReviewKey($installedMod, $latestVersion)
+                                || !InstalledUpdateStatus::compare($installedMod, $latestVersion)->canUpdate()) {
+                                $this->forgetInstalledModsMetadata();
+                                $this->forgetVersionCaches();
+                                $this->flushCachedTableRecords();
+                                Notification::make()
+                                    ->title(trans('pelican-mod-manager::strings.notifications.update_changed'))
+                                    ->warning()
+                                    ->send();
+
+                                return;
                             }
 
                             if (!isset($latestVersion['id'], $latestVersion['version_number'], $latestVersion['files'])) {
@@ -3594,36 +3763,7 @@ class ModManagerPage extends Page implements HasTable
                     ->tooltip(trans('pelican-mod-manager::strings.actions.installed'))
                     ->disabled()
                     ->hidden(fn (array $record): bool => $record['untracked'] ?? false)
-                    ->visible(function (array $record) {
-                        if (empty($record['project_id'])) {
-                            return false;
-                        }
-
-                        $sourceKey = $record['source'] ?? ProjectSourceKey::Modrinth->value;
-                        $installedMod = $this->getInstalledMod($record['project_id'], $sourceKey);
-
-                        if (is_null($installedMod)) {
-                            return false;
-                        }
-
-                        // Default to "installed" while the update badge is
-                        // still resolving in the background - see the
-                        // update action's visible(). No update is shown as
-                        // available until it's actually confirmed, and the
-                        // row corrects itself once pollEnrichment reloads
-                        // the table.
-                        if ($this->isLatestVersionPending($record['project_id'], $sourceKey)) {
-                            return true;
-                        }
-
-                        $latestVersion = $this->getCachedLatestVersion($record['project_id'], $sourceKey);
-
-                        if ($latestVersion === null) {
-                            return true;
-                        }
-
-                        return $installedMod['version_id'] === ($latestVersion['id'] ?? null);
-                    }),
+                    ->visible(fn (array $record): bool => $this->updateStatus($record)?->canUpdate() === false),
                 CatalogRowAction::compact('uninstall', 'danger')
                     ->tooltip(trans('pelican-mod-manager::strings.actions.uninstall'))
                     ->authorize(fn (): bool => $this->canManageCurrentProjectOperation(ProjectOperation::Delete))
@@ -4334,92 +4474,60 @@ class ModManagerPage extends Page implements HasTable
 
         return [
             Action::make('install_modpack')
-                ->label(trans('pelican-mod-manager::strings.actions.install_modpack'))
+                ->label(trans('pelican-mod-manager::strings.modpack_updates.choose'))
                 ->icon('tabler-packages')
-                ->modalHeading(trans('pelican-mod-manager::strings.modals.install_modpack_heading'))
-                ->modalDescription(trans('pelican-mod-manager::strings.modals.install_modpack_description'))
-                ->modalSubmitActionLabel(trans('pelican-mod-manager::strings.actions.install'))
+                ->modalWidth(Width::FiveExtraLarge)
+                ->modalHeading(trans('pelican-mod-manager::strings.modpack_updates.choose'))
+                ->modalDescription(trans('pelican-mod-manager::strings.modpack_updates.setup_warning'))
+                ->modalSubmitAction(false)
                 ->schema([
-                    Select::make('project')
-                        ->label(trans('pelican-mod-manager::strings.actions.install_modpack_project'))
-                        ->searchable()
-                        ->required()
-                        ->live()
-                        ->getSearchResultsUsing(function (string $search) use ($server): array {
-                            return app(ModpackCatalog::class)->searchOptions($server, $search);
+                    Hidden::make('provider')
+                        ->default(function () use ($server): string {
+                            $provider = explode(':', $this->currentModpackSelection($server) ?? '', 2)[0];
+
+                            return array_key_exists($provider, app(ModpackCatalog::class)->archiveProviders()) ? $provider : 'modrinth';
                         })
-                        ->getOptionLabelUsing(function ($value) use ($server): ?string {
-                            $options = app(ModpackCatalog::class)->searchOptions($server, (string) $value);
-
-                            return $options[$value] ?? (is_string($value) ? $value : null);
-                        })
-                        ->afterStateUpdated(fn (callable $set) => $set('version', null)),
-                    Select::make('version')
-                        ->label(trans('pelican-mod-manager::strings.modpacks.version'))
-                        ->required()
-                        ->live()
-                        ->visible(fn (Get $get): bool => filled($get('project')))
-                        ->options(fn (Get $get): array => app(ModpackCatalog::class)->versionOptions((string) $get('project'))),
-                    Select::make('target_egg')
-                        ->label(trans('pelican-mod-manager::strings.modpacks.choose_egg'))
-                        ->helperText(trans('pelican-mod-manager::strings.modpacks.choose_egg_helper'))
-                        ->live()
-                        ->visible(function (Get $get) use ($server): bool {
-                            return $this->modpackPreview($server, $get)?->disposition === CompatibilityDisposition::Ambiguous;
-                        })
-                        ->options(function (Get $get) use ($server): array {
-                            $result = $this->modpackPreview($server, $get);
-                            $options = [];
-                            foreach ($result->alternatives ?? [] as $egg) {
-                                $options[(string) $egg->id] = $egg->name.' · '.($egg->profileId ?? $egg->loader ?? 'custom');
-                            }
-
-                            return $options;
-                        }),
-                    TextEntry::make('modpack_plan')
-                        ->label(trans('pelican-mod-manager::strings.modpacks.plan'))
-                        ->visible(fn (Get $get): bool => filled($get('project')) && filled($get('version')))
-                        ->state(function (Get $get) use ($server): string {
-                            $result = $this->modpackPreview($server, $get, $get('target_egg'));
-
-                            return $result === null
-                                ? trans('pelican-mod-manager::strings.modpacks.plan_unavailable')
-                                : $result->reasonDetail;
-                        }),
-                    Checkbox::make('confirm_egg_change')
-                        ->label(trans('pelican-mod-manager::strings.modpacks.confirm_egg_change'))
-                        ->visible(function (Get $get) use ($server): bool {
-                            $result = $this->modpackPreview($server, $get, $get('target_egg'));
-
-                            return $result !== null && $result->requiresConfirmation;
-                        }),
+                        ->dehydrated(false),
+                    Hidden::make('project_title')
+                        ->default(fn () => $this->currentModpackTitle($server))
+                        ->dehydrated(false),
+                    ViewField::make('project')
+                        ->hiddenLabel()
+                        ->view('pelican-mod-manager::components.modpack-catalog-field')
+                        ->viewData(fn (Get $get, ViewField $component): array => $this->modpackCatalogViewData($server, $get, $component))
+                        ->default(fn () => $this->currentModpackSelection($server))
+                        ->required(),
+                    Hidden::make('version')
+                        ->required(),
+                    Hidden::make('confirm_server_compatibility')
+                        ->default(false),
                 ])
                 ->action(function (array $data) use ($server): void {
                     try {
-                        $this->authorizeProjectOperation($server, ProjectOperation::Install);
-                        $outcome = app(ModpackInstallCoordinator::class)->install(
+                        $this->authorizeModpackChange($server);
+                        app(ModpackInstallCoordinator::class)->queuePreview(
                             $server,
                             (string) ($data['project'] ?? ''),
-                            isset($data['version']) ? (string) $data['version'] : null,
-                            isset($data['target_egg']) && $data['target_egg'] !== '' ? $data['target_egg'] : null,
-                            (bool) ($data['confirm_egg_change'] ?? false),
-                            $this->canEditEggProfile($server),
+                            (string) ($data['version'] ?? ''),
+                            (bool) ($data['confirm_server_compatibility'] ?? false),
                         );
-                        if ($outcome['dispatched']) {
-                            $this->notifyInstalledOperationDispatched(['dispatched' => true, 'reason' => null, 'state' => null]);
-                        } else {
-                            Notification::make()
-                                ->title(trans('pelican-mod-manager::strings.modpacks.provision_queued'))
-                                ->body($outcome['message'])
-                                ->success()
-                                ->send();
-                        }
+                        $this->notifyInstalledOperationDispatched([
+                            'dispatched' => true,
+                            'reason' => null,
+                            'state' => $this->refreshInstalledOperationState(),
+                        ]);
+                    } catch (ModpackException $exception) {
+                        Notification::make()
+                            ->title(trans('pelican-mod-manager::strings.notifications.install_failed'))
+                            ->body($exception->getMessage())
+                            ->warning()
+                            ->send();
                     } catch (Exception $exception) {
                         $this->notifyProjectOperationFailure($exception, 'install_failed');
                     }
                 })
                 ->visible(fn () => $type === ProjectType::Mod
-                    && $this->canManageProjectOperation($server, ProjectOperation::Install)),
+                    && $this->canManageModpackChange($server)),
             Action::make('open_folder')
                 ->label(fn () => trans('pelican-mod-manager::strings.page.open_folder', ['folder' => $folder]))
                 ->tooltip(fn () => trans('pelican-mod-manager::strings.page.open_folder', ['folder' => $folder]))
@@ -4541,6 +4649,73 @@ class ModManagerPage extends Page implements HasTable
         ];
     }
 
+    private ?array $modpackInventoryForRequest = null;
+
+    public bool $confirmModpackSwitch = false;
+
+    public bool $startAfterModpackUpdate = false;
+
+    private function currentModpack(Server $server): array
+    {
+        return $this->modpackInventoryForRequest ??= (function () use ($server) {
+            $inventory = app(ModpackInventory::class);
+            $state = $inventory->read($server);
+            try {
+                $state['inventory'] ??= $inventory->legacy($server, app(DaemonFileRepository::class));
+            } catch (Throwable) {
+                // Keep the normal Mod/Plugin catalog available while Wings is unreachable.
+                $state['legacy_unavailable'] = true;
+            }
+
+            return $state;
+        })();
+    }
+
+    private function currentModpackSelection(Server $server): ?string
+    {
+        $current = $this->currentModpack($server)['inventory'];
+
+        return $current === null ? null : $current['provider'].':'.$current['pack_id'];
+    }
+
+    private function currentModpackTitle(Server $server): ?string
+    {
+        $current = $this->currentModpack($server)['inventory'];
+        if ($current === null) {
+            return null;
+        }
+
+        $name = trim((string) ($current['title'] ?? $current['name'] ?? ''));
+
+        return $name !== '' ? $name : $current['pack_id'];
+    }
+
+    public function selectModpackRelease(
+        string $projectKey,
+        string $title,
+        string $versionId,
+        bool $confirmCompatibility = false,
+    ): void {
+        $mountedIndex = null;
+        foreach ($this->mountedActions as $index => $action) {
+            if (($action['name'] ?? null) === 'install_modpack') {
+                $mountedIndex = $index;
+                break;
+            }
+        }
+
+        if ($mountedIndex === null) {
+            return;
+        }
+
+        $this->mountedActions[$mountedIndex]['data']['project'] = $projectKey;
+        $this->mountedActions[$mountedIndex]['data']['project_title'] = $title;
+        $this->mountedActions[$mountedIndex]['data']['version'] = $versionId;
+        $this->mountedActions[$mountedIndex]['data']['confirm_server_compatibility'] = $confirmCompatibility;
+
+        $this->callMountedAction();
+    }
+
     protected function isInstalledScanInProgress(): bool
     {
         if (is_array($this->installedOperation)
@@ -4639,24 +4814,263 @@ class ModManagerPage extends Page implements HasTable
     }
 
     /** @return array<string, mixed> */
-    private function modpackPreview(Server $server, Get $get, mixed $explicitEggId = null): ?CompatibilityResult
+    private function modpackCatalogViewData(Server $server, Get $get, ViewField $component): array
     {
-        $project = (string) $get('project');
-        $version = $get('version');
-        if ($project === '' || $version === null || $version === '') {
-            return null;
+        $provider = ModpackProvider::tryFrom((string) $get('provider')) ?? ModpackProvider::Modrinth;
+        $serverKey = $server->getKey();
+        $selectedVersion = $get('version');
+
+        return [
+            'mode' => ModpackCatalogTable::MODE_SERVER,
+            'provider' => $provider->value,
+            'query' => '',
+            'minecraft' => null,
+            'loader' => null,
+            'serverId' => is_numeric($serverKey) ? (int) $serverKey : null,
+            'selectedVersion' => is_scalar($selectedVersion) && (string) $selectedVersion !== '' ? (string) $selectedVersion : null,
+            'titleStatePath' => $component->resolveRelativeStatePath('project_title'),
+            'versionStatePath' => $component->resolveRelativeStatePath('version'),
+            'tableKey' => 'server-modpack-'.hash('sha256', serialize([$serverKey, $provider->value])),
+        ];
+    }
+
+    private function modpackPermission(Server $server): ProjectOperation
+    {
+        $current = $this->currentModpack($server);
+
+        return $current['inventory'] === null && !($current['legacy_unavailable'] ?? false) ? ProjectOperation::Install : ProjectOperation::Update;
+    }
+
+    private function canManageModpackChange(Server $server): bool
+    {
+        return $this->canManageProjectOperation($server, $this->modpackPermission($server));
+    }
+
+    private function authorizeModpackChange(Server $server): void
+    {
+        abort_unless(static::detectProjectType($server) === ProjectType::Mod, 403);
+        $this->authorizeProjectOperation($server, $this->modpackPermission($server));
+    }
+
+    private function modpackPanelState(Server $server): ?InstalledOperationState
+    {
+        // As in polling, ignore queued/running cache entries whose lease has
+        // expired. Otherwise an interrupted worker hides both recovery actions.
+        $operation = InstalledOperationManager::OPERATION_MODPACK;
+
+        return app(InstalledOperationManager::class)->states($server, ProjectType::Mod, [$operation])[$operation];
+    }
+
+    protected function modpackUpdatePanel(Server $server): array
+    {
+        $current = $this->currentModpack($server);
+        $workflow = app(ModpackUpdateWorkflow::class);
+        $review = $this->canManageModpackChange($server) ? $workflow->review($server) : null;
+        $state = $review === null ? null : $this->modpackPanelState($server);
+        if ($state?->isActive() || app(InstalledOperationManager::class)->waitingCurseForgeModpack($server) !== null) {
+            $review = null;
         }
 
-        try {
-            return app(ModpackInstallCoordinator::class)->preview(
-                $server,
-                $project,
-                (string) $version,
-                is_scalar($explicitEggId) && (string) $explicitEggId !== '' ? $explicitEggId : null,
-            )['result'];
-        } catch (Exception) {
-            return null;
+        return [
+            'current' => $current,
+            'review' => $review,
+            'backup' => $review === null ? null : $workflow->backup($server, $review),
+            'canBackup' => user()->can(SubuserPermission::BackupCreate, $server),
+            'canViewBackups' => user()->can(SubuserPermission::BackupRead, $server),
+            'canStart' => user()->can(SubuserPermission::ControlStart, $server),
+            'canRecover' => $this->canManageModpackChange($server) && (
+                ($current['recovery']['backup'] ?? null) === null || user()->can(SubuserPermission::BackupRestore, $server)
+            ),
+        ];
+    }
+
+    public function createModpackUpdateBackup(string $token): void
+    {
+        /** @var Server $server */
+        $server = Filament::getTenant();
+        $this->authorizeModpackChange($server);
+        abort_unless(user()->can(SubuserPermission::BackupCreate, $server), 403);
+        $this->runModpackUpdateAction(fn () => app(ModpackUpdateWorkflow::class)->createBackup($server, $token, app(InitiateBackupService::class)));
+    }
+
+    public function applyModpackUpdate(string $token): void
+    {
+        /** @var Server $server */
+        $server = Filament::getTenant();
+        $this->authorizeModpackChange($server);
+        $actor = null;
+        if ($this->startAfterModpackUpdate) {
+            abort_unless(user()->can(SubuserPermission::ControlStart, $server), 403);
+            $actor = (int) user()->getKey();
         }
+        $this->runModpackUpdateAction(fn () => app(ModpackUpdateWorkflow::class)->approve($server, $token, $this->confirmModpackSwitch, $actor));
+        $this->confirmModpackSwitch = $this->startAfterModpackUpdate = false;
+    }
+
+    public function confirmModpackBackupRestored(string $token): void
+    {
+        /** @var Server $server */
+        $server = Filament::getTenant();
+        $this->authorizeModpackChange($server);
+        if (($this->currentModpack($server)['recovery']['backup'] ?? null) !== null) {
+            abort_unless(user()->can(SubuserPermission::BackupRestore, $server), 403);
+        }
+        $this->runModpackUpdateAction(fn () => app(ModpackUpdateWorkflow::class)->confirmRestored(
+            $server, $token, app(ModpackDeployment::class), app(DaemonFileRepository::class),
+        ));
+        $this->modpackInventoryForRequest = null;
+    }
+
+    public function cancelModpackUpdate(string $token): void
+    {
+        /** @var Server $server */
+        $server = Filament::getTenant();
+        $this->authorizeModpackChange($server);
+        $this->runModpackUpdateAction(fn () => app(ModpackUpdateWorkflow::class)->cancel($server, $token));
+        $this->confirmModpackSwitch = $this->startAfterModpackUpdate = false;
+    }
+
+    private function runModpackUpdateAction(callable $action): void
+    {
+        try {
+            $action();
+        } catch (ModpackException $exception) {
+            Notification::make()->title($exception->getMessage())->warning()->send();
+        } catch (Exception $exception) {
+            $this->notifyProjectOperationFailure($exception, 'install_failed');
+        }
+        $this->refreshInstalledOperationState();
+    }
+
+    /** @return array<string, mixed> */
+    protected function curseForgeManualPanel(Server $server): array
+    {
+        $operations = app(InstalledOperationManager::class);
+        $plan = $operations->waitingCurseForgeModpack($server);
+        $state = $plan === null ? null : $this->modpackPanelState($server);
+        $managed = ($plan['selection']['managed_initial'] ?? false) === true;
+
+        return [
+            'plan' => $state?->isActive() ? null : $plan,
+            'failed' => $state?->status === InstalledOperationState::STATUS_FAILED,
+            'managed' => $managed,
+            'canUpload' => $managed && user()->can(SubuserPermission::FileCreate, $server),
+            'filesUrl' => $plan === null || $managed ? '' : ListFiles::getUrl(),
+        ];
+    }
+
+    public function uploadCurseForgeDependencyAction(): Action
+    {
+        $prefix = 'pelican-mod-manager::strings.curseforge_manual.';
+
+        return Action::make('uploadCurseForgeDependency')
+            ->label(trans($prefix.'upload_jar'))
+            ->authorize(function (): bool {
+                $server = Filament::getTenant();
+
+                return $server instanceof Server
+                    && static::detectProjectType($server) === ProjectType::Mod
+                    && app(ModpackProvisioning::class)->acceptsManualFiles($server)
+                    && $this->canManageModpackChange($server)
+                    && user()->can(SubuserPermission::FileCreate, $server);
+            })
+            ->schema([
+                FileUpload::make('jar')->label(trans($prefix.'upload_jar'))
+                    ->storeFiles(false)->maxSize(CurseForgeManualFiles::MAX_FILE_BYTES / 1024)->required(),
+            ])
+            ->action(function (array $data, array $arguments) use ($prefix): void {
+                /** @var Server $server */
+                $server = Filament::getTenant();
+                $file = $data['jar'] ?? null;
+                if (!$file instanceof TemporaryUploadedFile) {
+                    return;
+                }
+
+                try {
+                    $this->stageCurseForgeDependency($server, $file, $arguments);
+                    Notification::make()->title(trans($prefix.'upload_received'))->success()->send();
+                } catch (CurseForgeManualFileException $exception) {
+                    Notification::make()->title(trans($prefix.'reasons.'.$exception->reason))->warning()->send();
+                } catch (ModpackException) {
+                    $this->notifyStaleCurseForgePlan();
+                } catch (Exception $exception) {
+                    $this->notifyProjectOperationFailure($exception, 'install_failed');
+                }
+            });
+    }
+
+    /** @param array<string, mixed> $arguments */
+    private function stageCurseForgeDependency(Server $server, TemporaryUploadedFile $upload, array $arguments): void
+    {
+        $leases = app(InstalledOperationLease::class);
+        $id = $server->getKey();
+        $lease = $leases->tryAcquire($id, ProjectType::Mod, InstalledOperationLease::OPERATION_MODPACK)
+            ?? throw new InstalledOperationBusyException();
+        try {
+            $plan = app(InstalledOperationManager::class)->waitingCurseForgeModpack($server);
+            $token = $arguments['token'] ?? null;
+            $path = $arguments['path'] ?? null;
+            $fresh = $server->fresh();
+            if ($fresh === null || !app(ModpackProvisioning::class)->acceptsManualFiles($fresh)
+                || ($plan['selection']['managed_initial'] ?? false) !== true
+                || !is_string($token) || !hash_equals($plan['token'], $token) || !is_string($path)) {
+                throw new ModpackException('The pending modpack is unavailable.');
+            }
+
+            $details = collect($plan['files'])->firstWhere('staging_path', $path);
+            if ($details === null) {
+                throw new ModpackException('The requested file is not pending.');
+            }
+            $file = new CurseForgeFile(
+                projectId: $details['project_id'], fileId: $details['file_id'], filename: $details['filename'],
+                size: $details['size'], hashes: $details['hashes'], reason: 'distribution',
+            );
+            $source = $upload->readStream();
+            if (!is_resource($source)) {
+                throw new CurseForgeManualFileException($file, 'storage_error');
+            }
+            $stream = Utils::streamFor($source);
+            try {
+                app(CurseForgeManualFiles::class)->stageUpload($fresh, app(DaemonFileRepository::class), $file, $stream, $upload->getSize());
+            } finally {
+                $stream->close();
+            }
+        } finally {
+            $leases->release($id, ProjectType::Mod, $lease);
+        }
+    }
+
+    public function resumeCurseForgeModpack(string $token): void
+    {
+        /** @var Server $server */
+        $server = Filament::getTenant();
+        abort_unless(static::detectProjectType($server) === ProjectType::Mod, 403);
+        $this->authorizeModpackChange($server);
+        $dispatched = app(InstalledOperationManager::class)->resumeCurseForgeModpack($server, $token);
+        $this->refreshInstalledOperationState();
+        if (!$dispatched) {
+            $this->notifyStaleCurseForgePlan();
+        }
+    }
+
+    public function cancelCurseForgeModpack(string $token): void
+    {
+        /** @var Server $server */
+        $server = Filament::getTenant();
+        abort_unless(static::detectProjectType($server) === ProjectType::Mod, 403);
+        $this->authorizeModpackChange($server);
+        if (!app(InstalledOperationManager::class)->cancelCurseForgeModpack($server, $token)) {
+            $this->notifyStaleCurseForgePlan();
+        }
+        $this->refreshInstalledOperationState();
+    }
+
+    private function notifyStaleCurseForgePlan(): void
+    {
+        Notification::make()
+            ->title(trans('pelican-mod-manager::strings.curseforge_manual.retry_unavailable'))
+            ->warning()
+            ->send();
     }
 
     public function content(Schema $schema): Schema
@@ -4731,6 +5145,12 @@ class ModManagerPage extends Page implements HasTable
                             ->size(TextSize::Large),
                     ]),
                 $this->getTabsContentComponent(),
+                View::make('pelican-mod-manager::components.modpack-update')
+                    ->visible(fn (): bool => $type === ProjectType::Mod)
+                    ->viewData(fn (): array => $this->modpackUpdatePanel($server)),
+                View::make('pelican-mod-manager::components.curseforge-manual')
+                    ->visible(fn (): bool => $type === ProjectType::Mod && $this->canManageModpackChange($server))
+                    ->viewData(fn (): array => $this->curseForgeManualPanel($server)),
                 Section::make()
                     ->extraAttributes(fn () => $this->installedOperationStatusExtraAttributes())
                     ->schema([
@@ -4784,6 +5204,10 @@ class ModManagerPage extends Page implements HasTable
 
         if ($this->pollEnrichmentRetry) {
             return ['wire:poll.10s' => 'pollEnrichment'];
+        }
+
+        if ($this->activeTab === 'installed' && $this->canScanInstalledProjects()) {
+            return ['wire:poll.20s.visible' => 'pollInstalledChanges'];
         }
 
         return [];
@@ -4934,7 +5358,13 @@ class ModManagerPage extends Page implements HasTable
 
         /** @var Server $server */
         $server = Filament::getTenant();
-        app(InstalledOperationManager::class)->forget(
+        $operations = app(InstalledOperationManager::class);
+        if ($state->operation === InstalledOperationManager::OPERATION_MODPACK
+            && $state->status === InstalledOperationState::STATUS_FAILED
+            && $operations->waitingCurseForgeModpack($server) !== null) {
+            return;
+        }
+        $operations->forget(
             $server,
             $state->projectType,
             $state->operation,
@@ -4983,6 +5413,74 @@ class ModManagerPage extends Page implements HasTable
         $this->installedScanCompletion = $state->toCachePayload();
     }
 
+    /** Let the cached table paint first, without waiting for Wings on mount or a tab change. */
+    private function scheduleInstalledDirectoryCheck(): void
+    {
+        if ($this->loadedInstalledScanResult !== null && !$this->pollInstalledOperations && $this->canScanInstalledProjects()) {
+            $this->js('$wire.pollInstalledChanges()');
+        }
+    }
+
+    public function pollInstalledChanges(): void
+    {
+        // A post-render check may be bundled with Filament's deferred
+        // loadTable or another action. Never suppress that action's render.
+        if (!$this->checkInstalledChanges() && $this->currentLivewireCallMethods() === ['pollInstalledChanges']) {
+            $this->skipRender();
+        }
+    }
+
+    private function checkInstalledChanges(): bool
+    {
+        if ($this->pollInstalledOperations || !$this->canScanInstalledProjects()) {
+            return false;
+        }
+
+        /** @var Server $server */
+        $server = Filament::getTenant();
+        $type = static::detectProjectType($server);
+        $actor = $this->actorUserIdForScan();
+        if (!$type || !$actor) {
+            return false;
+        }
+
+        $before = $this->installedInventorySignature;
+        if ($type === ProjectType::ResourcePack && app(InstalledOperationLease::class)->isHeld((int) $server->getKey(), $type)) {
+            return false;
+        }
+
+        $this->refreshInstalledScanDataReady();
+        if ($type->usesArchiveMetadata()) {
+            $state = app(InstalledOperationManager::class)->watchInstalledDirectory(
+                $server,
+                $type,
+                $this->loadedInstalledScanResult,
+                $actor,
+                static fn (): ?string => app(InstalledProjectService::class)->probeDirectory(
+                    $server,
+                    app(DaemonFileRepository::class),
+                    $type,
+                ),
+            );
+            if ($state?->isActive()) {
+                $this->setInstalledOperationState($state);
+            }
+        }
+
+        // Reuse the visible directory poll. Only a due render peeks at
+        // the provider caches and queues missing or stale entries.
+        $updatesDue = $this->nextInstalledUpdateCheck !== null && now()->getTimestamp() >= $this->nextInstalledUpdateCheck;
+        if ($before !== $this->installedInventorySignature || $updatesDue) {
+            $this->nextInstalledUpdateCheck = null;
+            $this->forgetVersionCaches();
+            $this->flushCachedTableRecords();
+
+            return true;
+        }
+
+        return $this->pollInstalledOperations;
+    }
+
     public function pollInstalledOperation(): void
     {
         $previousOperation = $this->installedOperation;
@@ -5000,6 +5498,12 @@ class ModManagerPage extends Page implements HasTable
                 $this->flushCachedTableRecords();
             }
 
+            $this->pollInstalledOperations = false;
+
+            return;
+        }
+
+        if (in_array($state->status, [InstalledOperationState::STATUS_WAITING_FILES, InstalledOperationState::STATUS_WAITING_REVIEW], true)) {
             $this->pollInstalledOperations = false;
 
             return;
@@ -5066,7 +5570,7 @@ class ModManagerPage extends Page implements HasTable
 
     /**
      * Invalidate the table records so a background enrichment fill (project
-     * metadata or a latest-version lookup queued by SourceCache::swrDeferred())
+     * metadata or a latest-version lookup queued by SourceCache::peekLatest())
      * that landed since the last render becomes visible. The poll request
      * itself re-renders the component; unlike resetTable(), this preserves
      * the Installed table's current page, search, and filters.
@@ -5094,6 +5598,12 @@ class ModManagerPage extends Page implements HasTable
             $this->installedEnrichmentSignature = $signature;
             $this->flushCachedTableRecords();
 
+            return;
+        }
+
+        // Reuse the active timer while enrichment is pending instead of
+        // starving directory checks or adding a second concurrent timer.
+        if ($this->checkInstalledChanges()) {
             return;
         }
 
@@ -5141,14 +5651,20 @@ class ModManagerPage extends Page implements HasTable
             $modpackState = $fetched[InstalledOperationManager::OPERATION_MODPACK];
         }
 
-        if ($modpackState?->isActive()) {
+        // A catalog-triggered scan must not hide a user-requested modpack
+        // result or the transition back to waiting after file validation.
+        if ($modpackState !== null && ($modpackState->isActive()
+            || ($modpackState->isFinished() && $this->shouldPollInstalledOperation($modpackState)))) {
             $this->setInstalledOperationState($modpackState);
 
             return $modpackState;
         }
 
-        // Scan and bulk update are mutually exclusive. The common active
-        // scan path therefore needs only the already-fetched scan state.
+        // Waiting Modpack actions have their own panels and do not drive polling.
+        if ($modpackState !== null && !$modpackState->isActive() && !$modpackState->isFinished()) {
+            $modpackState = null;
+        }
+        // Scan and bulk update are mutually exclusive.
         if ($scanState?->isActive()) {
             $this->setInstalledOperationState($scanState);
 
@@ -5320,6 +5836,9 @@ class ModManagerPage extends Page implements HasTable
         if ($state->isActive()) {
             return true;
         }
+        if (in_array($state->status, [InstalledOperationState::STATUS_WAITING_FILES, InstalledOperationState::STATUS_WAITING_REVIEW], true)) {
+            return false;
+        }
 
         return $this->handledInstalledOperation !== $state->operation.':'.($state->finishedAt ?? '');
     }
@@ -5347,6 +5866,12 @@ class ModManagerPage extends Page implements HasTable
 
         $operation = $this->installedOperationLabel((string) ($installedOperation['operation'] ?? ''));
         $status = $installedOperation['status'] ?? null;
+        $phase = $installedOperation['result']['phase'] ?? null;
+        if ($status === InstalledOperationState::STATUS_RUNNING
+            && ($installedOperation['operation'] ?? null) === InstalledOperationManager::OPERATION_MODPACK
+            && in_array($phase, ['resuming', 'loader', 'downloading', 'verifying', 'installing'], true)) {
+            return trans('pelican-mod-manager::strings.modpacks.phases.'.$phase);
+        }
         $progress = (int) ($installedOperation['progress'] ?? 0);
         $total = $installedOperation['total'] ?? null;
 
@@ -5374,6 +5899,9 @@ class ModManagerPage extends Page implements HasTable
                 ->title(trans('pelican-mod-manager::strings.operations.failed', [
                     'operation' => $this->installedOperationLabel($state->operation),
                 ]))
+                ->body($state->operation === InstalledOperationManager::OPERATION_MODPACK
+                    && in_array($state->error, ['modpack_rejected', 'server_install_unfinished'], true)
+                    ? ($state->result['message'] ?? null) : null)
                 ->danger()
                 ->send();
 
@@ -5383,16 +5911,37 @@ class ModManagerPage extends Page implements HasTable
         if ($state->operation === InstalledOperationManager::OPERATION_MODPACK) {
             $installed = (int) ($state->result['installed'] ?? 0);
             $skipped = (int) ($state->result['skipped'] ?? 0);
-            Notification::make()
-                ->title(trans('pelican-mod-manager::strings.notifications.modpack_install_success'))
-                ->body(trans('pelican-mod-manager::strings.notifications.modpack_install_success_body', [
-                    'name' => (string) ($state->result['name'] ?? ''),
-                    'version' => (string) ($state->result['version'] ?? ''),
-                    'installed' => $installed,
-                    'skipped' => $skipped,
-                ]))
-                ->success()
-                ->send();
+            $optionalUnavailable = [];
+            foreach ($state->result['warnings'] ?? [] as $warning) {
+                if (is_string($warning) && preg_match('~^unavailable:([0-9]+/[0-9]+):[a-z_]+$~D', $warning, $match) === 1) {
+                    $optionalUnavailable[] = $match[1];
+                }
+            }
+            $body = trans('pelican-mod-manager::strings.notifications.modpack_install_success_body', [
+                'name' => (string) ($state->result['name'] ?? ''),
+                'version' => (string) ($state->result['version'] ?? ''),
+                'installed' => $installed,
+                'skipped' => $skipped,
+            ]);
+            $notification = Notification::make()->title(trans('pelican-mod-manager::strings.notifications.modpack_install_success'));
+            if ($optionalUnavailable !== []) {
+                $body .= ' '.trans('pelican-mod-manager::strings.curseforge_manual.optional_skipped', [
+                    'files' => implode(', ', array_unique($optionalUnavailable)),
+                ]);
+                $notification->warning();
+            } else {
+                $notification->success();
+            }
+            if (isset($state->result['mods']) && is_array($state->result['mods'])) {
+                $body .= ' '.trans('pelican-mod-manager::strings.modpack_updates.result', [
+                    'removed' => $state->result['mods']['delete'] ?? 0, 'conflicts' => $state->result['mods']['conflict'] ?? 0,
+                ]);
+            }
+            if (in_array('power-start-failed', $state->result['warnings'] ?? [], true)) {
+                $body .= ' '.trans('pelican-mod-manager::strings.modpack_updates.start_failed');
+                $notification->warning();
+            }
+            $notification->body($body)->send();
 
             return;
         }
@@ -5433,12 +5982,68 @@ class ModManagerPage extends Page implements HasTable
         // Installed-tab status instead of a global Filament notification.
     }
 
+    /** @param array<string, mixed> $record */
+    private function versionSelectionMessage(array $record, VersionSelectionException|DownloadUnavailableException $exception, bool $dialog = false): string
+    {
+        if ($exception instanceof DownloadUnavailableException) {
+            return $this->downloadUnavailableMessage($exception->reason());
+        }
+
+        if ($exception->getPrevious() !== null) {
+            report($exception->getPrevious());
+        }
+        $prefix = 'pelican-mod-manager::strings.version.';
+        if ($exception->reason !== VersionSelectionException::NO_MATCH) {
+            return trans($prefix.$exception->reason);
+        }
+
+        /** @var Server $server */
+        $server = Filament::getTenant();
+        $type = static::detectProjectType($server);
+        $minecraft = MinecraftVersionResolver::resolve($server);
+        $loader = $type?->getLoaderSlug($server);
+        $reason = $type !== null ? CatalogVersionSelection::emptyReason($record, $type, $minecraft, $loader, $dialog) : 'no_releases';
+
+        return trans($prefix.$reason, [
+            'minecraft' => $minecraft ?? trans('pelican-mod-manager::strings.page.unknown'),
+            'loader' => $loader ?? trans('pelican-mod-manager::strings.page.unknown'),
+            'target' => $this->catalogCompatibilityLabel(),
+        ]);
+    }
+
+    private function downloadUnavailableMessage(string $reason): string
+    {
+        $bodyKey = match ($reason) {
+            DownloadUnavailableException::PREMIUM => 'download_unavailable_premium',
+            DownloadUnavailableException::UNSUPPORTED_FILE => 'download_unavailable_unsupported_file',
+            DownloadUnavailableException::UPDATE_REQUESTED => 'download_unavailable_update_requested',
+            DownloadUnavailableException::RATE_LIMITED => 'download_unavailable_rate_limited',
+            DownloadUnavailableException::VERSION_UNAVAILABLE => 'download_unavailable_version_unavailable',
+            DownloadUnavailableException::FETCH_FAILED => 'download_unavailable_fetch_failed',
+            DownloadUnavailableException::INVALID => 'download_unavailable_invalid',
+            DownloadUnavailableException::DISTRIBUTION => 'download_unavailable_distribution',
+            default => 'download_unavailable_external',
+        };
+
+        return trans('pelican-mod-manager::strings.notifications.'.$bodyKey);
+    }
+
     /**
      * Another managed operation owning the lease is normal duplicate
      * prevention. Show it as such, and report only genuine failures.
      */
-    protected function notifyProjectOperationFailure(Exception $exception, string $notificationKey): void
+    protected function notifyProjectOperationFailure(Exception $exception, string $notificationKey, array $record = []): void
     {
+        if ($exception instanceof VersionSelectionException) {
+            Notification::make()
+                ->title(trans("pelican-mod-manager::strings.notifications.{$notificationKey}"))
+                ->body($this->versionSelectionMessage($record, $exception))
+                ->warning()
+                ->send();
+
+            return;
+        }
+
         if ($exception instanceof InstalledOperationBusyException) {
             Notification::make()
                 ->title(trans('pelican-mod-manager::strings.operations.already_active'))
@@ -5455,20 +6060,9 @@ class ModManagerPage extends Page implements HasTable
         }
 
         if ($exception instanceof DownloadUnavailableException) {
-            $bodyKey = match ($exception->reason()) {
-                DownloadUnavailableException::PREMIUM => 'download_unavailable_premium',
-                DownloadUnavailableException::UNSUPPORTED_FILE => 'download_unavailable_unsupported_file',
-                DownloadUnavailableException::UPDATE_REQUESTED => 'download_unavailable_update_requested',
-                DownloadUnavailableException::RATE_LIMITED => 'download_unavailable_rate_limited',
-                DownloadUnavailableException::VERSION_UNAVAILABLE => 'download_unavailable_version_unavailable',
-                DownloadUnavailableException::FETCH_FAILED => 'download_unavailable_fetch_failed',
-                DownloadUnavailableException::INVALID => 'download_unavailable_invalid',
-                DownloadUnavailableException::DISTRIBUTION => 'download_unavailable_distribution',
-                default => 'download_unavailable_external',
-            };
             $notification = Notification::make()
                 ->title(trans('pelican-mod-manager::strings.notifications.download_unavailable'))
-                ->body(trans('pelican-mod-manager::strings.notifications.'.$bodyKey))
+                ->body($this->downloadUnavailableMessage($exception->reason()))
                 ->warning();
             if ($exception->manualDownloadUrl !== null) {
                 $notification

@@ -27,6 +27,44 @@ class InstalledProjectUpdateServiceTest extends TestCase
         parent::tearDown();
     }
 
+    public function test_bulk_update_skips_older_compatible_builds_and_manual_uploads(): void
+    {
+        $installed = [
+            'source' => 'modrinth',
+            'project_id' => 'alpha',
+            'project_slug' => 'alpha',
+            'project_title' => 'Alpha',
+            'version_id' => 'opaque',
+            'version_number' => 'special-build',
+            'filename' => 'alpha.jar',
+            'installed_at' => '2026-12-01T00:00:00Z',
+        ];
+        $document = InstalledMetadataDocument::empty()->withInstalledMods([
+            $installed + ['date_published' => '2026-11-01T00:00:00Z'],
+            ['project_id' => 'beta', 'version_number' => 'v2.1.0', 'filename' => 'beta.jar'] + $installed,
+            ['project_id' => '42', 'source' => 'curseforge', 'filename' => 'manual.jar'] + $installed,
+        ]);
+        $file = ['files' => [['filename' => 'previous.jar', 'url' => 'https://example.test/previous.jar']]];
+        $versions = Mockery::mock(VersionLookupCoordinator::class);
+        $versions->shouldReceive('lookupInstalled')->once()->andReturn(new LatestVersionLookupResult([
+            'modrinth:alpha' => [
+                'id' => 'zzzz', 'version_number' => 'other-build', 'date_published' => '2026-09-01T00:00:00Z',
+            ] + $file,
+            'modrinth:beta' => ['id' => 'yyyy', 'version_number' => '2.0.0'] + $file,
+            'curseforge:42' => ['id' => '123', 'version_number' => '3.0', 'files' => [], 'manual_update' => true],
+        ]));
+        $projects = Mockery::mock(InstalledProjectService::class);
+        $projects->shouldReceive('getInstalledMetadataReadResult')->once()->andReturn(
+            new InstalledMetadataReadResult($document, InstalledMetadataReadStatus::Current),
+        );
+        $archives = Mockery::mock(InstalledArchiveTransaction::class);
+        $archives->shouldNotReceive('installOrUpdate');
+
+        $result = (new InstalledProjectUpdateService($projects, $archives, $versions))
+            ->updateAll(new Server(), Mockery::mock(DaemonFileRepository::class), ProjectType::Mod);
+        self::assertSame(['total' => 3, 'updated' => 0, 'failed' => 0, 'skipped' => 3], $result);
+    }
+
     public function test_bulk_update_commits_metadata_from_memory_without_rereading(): void
     {
         $installed = [

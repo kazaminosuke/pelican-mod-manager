@@ -4,7 +4,6 @@ namespace Kazaminosuke\ModManager\Services;
 
 use App\Models\Server;
 use Closure;
-use DateTimeImmutable;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
@@ -28,6 +27,8 @@ final class InstalledOperationManager
 
     private const CACHE_TTL_MINUTES = 120;
 
+    private const MODPACK_WAIT_SECONDS = 7 * 86400;
+
     /**
      * Crash recovery for a queued job whose row was lost. It matches the
      * operation lease TTL; a started job releases the marker itself.
@@ -36,6 +37,9 @@ final class InstalledOperationManager
 
     /** Minimum spacing between automatic (page-triggered) scans. */
     public const AUTOMATIC_SCAN_INTERVAL_SECONDS = 300;
+
+    /** Share a cheap directory check across users, tabs and enrichment polls. */
+    public const DIRECTORY_PROBE_INTERVAL_SECONDS = 10;
 
     /**
      * Persist running progress at most this often. The first update and the
@@ -294,6 +298,69 @@ final class InstalledOperationManager
         }
 
         return $dispatch;
+    }
+
+    /**
+     * Check for external changes after the initial render and while Installed
+     * is visible. A new listing is evidence of a change, not a retry of the
+     * last scan, so it can bypass both freshness and the automatic cooldown.
+     * Never invalidate the displayable cache in the request.
+     *
+     * @param  Closure(): ?string  $readFingerprint
+     */
+    public function watchInstalledDirectory(
+        Server|int $server,
+        ProjectType $type,
+        ?InstalledScanResult $cached,
+        int $actorUserId,
+        Closure $readFingerprint,
+    ): ?InstalledOperationState {
+        if (!$type->usesArchiveMetadata() || $actorUserId < 1 || !$this->supportsAsyncDispatch()) {
+            return null;
+        }
+
+        $serverId = $this->serverId($server);
+        if ($this->leases->isHeld($serverId, $type)
+            || $this->cache->has($this->pendingKey($serverId, $type, self::OPERATION_SCAN))) {
+            return null;
+        }
+
+        $due = $this->dispatchScanIfDue($serverId, $type, $cached, $actorUserId);
+        if ($due !== null) {
+            return $due['state'];
+        }
+
+        // A legacy/managed fresh result without a digest needs one baseline
+        // scan. A stale result without one is already on the retry timer.
+        if ($cached === null || (!$cached->isFresh() && $cached->directoryFingerprint === null)) {
+            return null;
+        }
+
+        $key = $this->cacheKey($serverId, $type, self::OPERATION_SCAN).':probe';
+        if (!$this->cache->add($key, true, self::DIRECTORY_PROBE_INTERVAL_SECONDS)) {
+            return null;
+        }
+
+        $current = $readFingerprint();
+        if ($current === null || $current === $cached->directoryFingerprint || $this->leases->isHeld($serverId, $type)) {
+            return null;
+        }
+
+        // Respect the normal backoff if Wings can list the folder but the
+        // worker cannot read/save metadata. A different listing may retry now.
+        $attempt = $key.':attempt';
+        $signature = [$cached->checkedAt, $cached->directoryFingerprint, $current];
+        if ($this->cache->get($attempt) === $signature) {
+            return null;
+        }
+
+        $dispatch = $this->dispatchScan($serverId, $type, actorUserId: $actorUserId, background: true);
+        if ($dispatch['dispatched']) {
+            $this->cache->put($attempt, $signature, self::AUTOMATIC_SCAN_INTERVAL_SECONDS);
+            $this->cache->put($this->cacheKey($serverId, $type, self::OPERATION_SCAN).':auto', true, self::AUTOMATIC_SCAN_INTERVAL_SECONDS);
+        }
+
+        return $dispatch['state'];
     }
 
     /**
@@ -690,7 +757,8 @@ final class InstalledOperationManager
         $this->cache->put(
             $key,
             $state->toCachePayload(),
-            new DateTimeImmutable('+'.self::CACHE_TTL_MINUTES.' minutes'),
+            $state->status === InstalledOperationState::STATUS_WAITING_FILES
+                ? self::MODPACK_WAIT_SECONDS : self::CACHE_TTL_MINUTES * 60,
         );
 
         return $state;
@@ -721,7 +789,7 @@ final class InstalledOperationManager
     }
 
     /**
-     * @return array{dispatched: bool, reason: null|'already_active'|'sync_queue'|'dispatch_failed'|'unsupported_type', state: ?InstalledOperationState}
+     * @return array{dispatched: bool, reason: null|'already_active'|'sync_queue'|'dispatch_failed'|'unsupported_type'|'manual_pending', state: ?InstalledOperationState}
      */
     public function dispatchBulkUpdate(
         Server|int $server,
@@ -812,11 +880,112 @@ final class InstalledOperationManager
         ];
     }
 
+    /** @return array{token: string, project_id: string, version_id: string, selection: array<string, mixed>, files: list<array<string, mixed>>}|null */
+    public function waitingCurseForgeModpack(Server|int $server): ?array
+    {
+        $plan = $this->cache->get($this->curseForgePlanKey($this->serverId($server)));
+
+        return is_array($plan) ? $plan : null;
+    }
+
+    /** @param array<string, mixed> $selection @param list<array<string, mixed>> $files */
+    public function pauseCurseForgeModpack(int $serverId, string $leaseToken, string $projectId, string $versionId, array $selection, array $files, ?int $epoch = null): void
+    {
+        $type = ProjectType::Mod;
+        if (!$this->leases->owns($serverId, $type, $leaseToken, $epoch)) {
+            return;
+        }
+
+        $token = $selection['manual_token'] ?? bin2hex(random_bytes(16));
+        $selection['manual_token'] = $token;
+        $this->cache->put($this->curseForgePlanKey($serverId), [
+            'token' => $token, 'project_id' => $projectId, 'version_id' => $versionId,
+            'selection' => $selection, 'files' => $files,
+        ], self::MODPACK_WAIT_SECONDS);
+        $state = $this->state($serverId, $type, self::OPERATION_MODPACK)
+            ?? InstalledOperationState::queued(self::OPERATION_MODPACK, $serverId, $type);
+        $this->put($state->waitingForFiles());
+        $this->leases->release($serverId, $type, $leaseToken);
+    }
+
+    public function awaitModpackReview(Server $server, string $lease, ?int $epoch = null): void
+    {
+        $id = $this->serverId($server);
+        $type = ProjectType::Mod;
+        if (!$this->leases->owns($id, $type, $lease, $epoch)) {
+            return;
+        }
+        $state = $this->state($id, $type, self::OPERATION_MODPACK)
+            ?? InstalledOperationState::queued(self::OPERATION_MODPACK, $id, $type);
+        $this->put($state->waitingForFiles(InstalledOperationState::STATUS_WAITING_REVIEW));
+        $this->leases->release($id, $type, $lease);
+    }
+
+    public function modpackPhase(int $serverId, string $phase, string $leaseToken, ?int $epoch): void
+    {
+        if (!$this->leases->owns($serverId, ProjectType::Mod, $leaseToken, $epoch)) {
+            return;
+        }
+
+        $state = $this->state($serverId, ProjectType::Mod, self::OPERATION_MODPACK);
+        if ($state?->isActive()) {
+            $this->put($state->withResult([...$state->result, 'phase' => $phase]));
+        }
+    }
+
+    public function resumeCurseForgeModpack(Server|int $server, string $token): bool
+    {
+        $plan = $this->waitingCurseForgeModpack($server);
+
+        return $plan !== null && hash_equals($plan['token'], $token)
+            && $this->dispatchModpackInstall($server, ProjectType::Mod, 'curseforge', $plan['project_id'], $plan['version_id'], $plan['selection'])['dispatched'];
+    }
+
+    public function cancelCurseForgeModpack(Server|int $server, string $token): bool
+    {
+        $serverId = $this->serverId($server);
+        $type = ProjectType::Mod;
+        $lease = $this->leases->tryAcquire($serverId, $type, InstalledOperationLease::OPERATION_MODPACK);
+        if ($lease === null) {
+            return false;
+        }
+
+        try {
+            $plan = $this->waitingCurseForgeModpack($server);
+            if ($plan === null || !hash_equals($plan['token'], $token)) {
+                return false;
+            }
+            if (($plan['selection']['managed_initial'] ?? false) === true
+                && ($pendingServer = Server::query()->find($serverId)) !== null) {
+                app(ModpackProvisioning::class)->finish($pendingServer, false);
+            }
+            $this->clearCurseForgeModpack($serverId, $lease);
+            $this->forget($serverId, $type, self::OPERATION_MODPACK);
+
+            return true;
+        } finally {
+            $this->leases->release($serverId, $type, $lease);
+        }
+    }
+
+    public function clearCurseForgeModpack(int $serverId, string $leaseToken, ?int $epoch = null): void
+    {
+        if ($this->leases->owns($serverId, ProjectType::Mod, $leaseToken, $epoch)) {
+            $this->cache->forget($this->curseForgePlanKey($serverId));
+        }
+    }
+
+    private function curseForgePlanKey(int $serverId): string
+    {
+        return $this->cacheKey($serverId, ProjectType::Mod, self::OPERATION_MODPACK).':curseforge-plan';
+    }
+
     /**
      * Queue a modpack install. The job downloads the pack and places files.
      * Only mod servers accept it; the mod catalog itself is unchanged.
      *
-     * @return array{dispatched: bool, reason: null|'already_active'|'sync_queue'|'dispatch_failed'|'unsupported_type', state: ?InstalledOperationState}
+     * @param  array<string, mixed>|null  $selection  The immutable startup configuration from the creation wizard.
+     * @return array{dispatched: bool, reason: null|'already_active'|'sync_queue'|'dispatch_failed'|'unsupported_type'|'manual_pending', state: ?InstalledOperationState}
      */
     public function dispatchModpackInstall(
         Server|int $server,
@@ -824,13 +993,9 @@ final class InstalledOperationManager
         string $source,
         string $projectId,
         ?string $versionId = null,
-        ?int $deferSeconds = null,
-        ?Closure $prepare = null,
+        ?array $selection = null,
     ): array {
         $serverId = $this->serverId($server);
-        if ($prepare !== null) {
-            $deferSeconds = max($deferSeconds ?? 0, InstalledOperationLease::TTL_SECONDS);
-        }
         $source = trim($source);
         $projectId = trim($projectId);
 
@@ -843,7 +1008,11 @@ final class InstalledOperationManager
         }
 
         $current = $this->operationStateOrActive($serverId, $projectType, self::OPERATION_MODPACK);
-        if ($current?->isActive()) {
+        $resumeToken = $selection['manual_token'] ?? null;
+        // A queued scan has only a pending marker. Let the modpack claim the
+        // lease first; tryAcquire still excludes a scan that starts meanwhile.
+        $queuedScan = $current?->operation === self::OPERATION_SCAN && $current->status === InstalledOperationState::STATUS_QUEUED;
+        if ($current?->isActive() && !$queuedScan) {
             return [
                 'dispatched' => false,
                 'reason' => 'already_active',
@@ -872,10 +1041,18 @@ final class InstalledOperationManager
             ];
         }
 
+        $plan = $this->waitingCurseForgeModpack($serverId);
+        if (($plan['token'] ?? null) !== $resumeToken) {
+            $this->leases->release($serverId, $projectType, $leaseToken);
+
+            return ['dispatched' => false, 'reason' => 'manual_pending', 'state' => $current];
+        }
+
         $state = $current;
 
         try {
-            $state = $this->queue($serverId, $projectType, self::OPERATION_MODPACK);
+            $state = $this->queue($serverId, $projectType, self::OPERATION_MODPACK,
+                $plan === null ? [] : ['phase' => 'resuming']);
             if (!$this->runner->run(
                 BackgroundJob::MODPACK,
                 [
@@ -885,8 +1062,7 @@ final class InstalledOperationManager
                     'project_id' => $projectId,
                     'lease_token' => $leaseToken,
                     'version_id' => $versionId !== null ? trim($versionId) : '',
-                    'defer_until' => $deferSeconds !== null && $deferSeconds > 0 ? time() + $deferSeconds : 0,
-                    'requires_preparation' => $prepare !== null,
+                    'selection' => $selection,
                 ],
             )) {
                 throw new \RuntimeException('Unable to start the modpack install.');
@@ -913,34 +1089,11 @@ final class InstalledOperationManager
             ];
         }
 
-        if ($prepare !== null) {
-            try {
-                $prepare();
-                if (!$this->cache->put($this->modpackPreparationKey($leaseToken), true, InstalledOperationLease::TTL_SECONDS)) {
-                    throw new \RuntimeException('Unable to confirm that the modpack setup is ready.');
-                }
-            } catch (Throwable $exception) {
-                $this->fail($serverId, $projectType, self::OPERATION_MODPACK, 'modpack_preparation_failed', leaseToken: $leaseToken);
-
-                throw $exception;
-            }
-        }
-
         return [
             'dispatched' => true,
             'reason' => null,
             'state' => $state,
         ];
-    }
-
-    public function modpackPreparationIsReady(string $leaseToken): bool
-    {
-        return $this->cache->get($this->modpackPreparationKey($leaseToken)) === true;
-    }
-
-    private function modpackPreparationKey(string $leaseToken): string
-    {
-        return self::CACHE_PREFIX.':modpack_ready:'.$leaseToken;
     }
 
     /**

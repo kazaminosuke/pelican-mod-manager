@@ -53,6 +53,41 @@ class CurseForgeSourceResourcePackDistributionTest extends TestCase
         parent::tearDown();
     }
 
+    public function test_latest_update_falls_back_to_downloadable_compatible_history_when_the_index_is_incomplete(): void
+    {
+        Http::preventStrayRequests();
+        $downloadable = [
+            'id' => 2, 'modId' => 42, 'gameVersions' => ['1.21.1', 'Fabric'],
+            'fileDate' => '2026-08-12T00:00:00Z', 'fileName' => 'good.jar',
+            'downloadUrl' => 'https://example.test/good.jar',
+        ];
+        $unavailable = ['id' => 3, 'isAvailable' => false] + $downloadable;
+        $blocked = ['id' => 4, 'downloadUrl' => null, 'fileDate' => '2026-09-10T00:00:00Z'] + $downloadable;
+        $wrongVersion = ['id' => 5, 'gameVersions' => ['1.21.2', 'Fabric'], 'fileDate' => '2026-10-10T00:00:00Z'] + $downloadable;
+        Http::fake([
+            'https://api.curseforge.com/v1/mods' => Http::response(['data' => [[
+                'id' => 42,
+                'latestFiles' => [$wrongVersion, $unavailable],
+                'latestFilesIndexes' => [
+                    ['fileId' => 5, 'gameVersion' => '1.21.2', 'modLoader' => 4],
+                    ['fileId' => 3, 'gameVersion' => '1.21.1', 'modLoader' => 4],
+                ],
+            ]]]),
+            'https://api.curseforge.com/v1/mods/42/files*' => Http::response(['data' => [$blocked, $downloadable]]),
+        ]);
+
+        $result = $this->source()->fetchSourceData(new SourceFetchSpec('curseforge', 'latest', [
+            'params' => ['gameVersion' => '1.21.1', 'modLoaderType' => 4],
+            'requests' => [['source' => 'curseforge', 'project_id' => '42']],
+            'project_type' => 'mod',
+        ]), 10.0);
+
+        self::assertSame('2', $result->version('curseforge:42')['id'] ?? null);
+        Http::assertSentCount(2);
+        Http::assertSent(static fn ($request): bool => $request->method() === 'GET'
+            && $request['gameVersion'] === '1.21.1' && (int) $request['modLoaderType'] === 4);
+    }
+
     public function test_resource_pack_catalog_drops_only_explicitly_undistributable_projects(): void
     {
         Http::fake([
@@ -149,6 +184,154 @@ class CurseForgeSourceResourcePackDistributionTest extends TestCase
     {
         return [[401, 'api_authentication'], [403, 'api_forbidden'], [404, 'api_not_found'],
             [429, 'api_rate_limited'], [500, 'api_error'], [0, 'api_timeout']];
+    }
+
+    public function test_exact_dependency_metadata_preserves_downloadable_and_restricted_file_ids(): void
+    {
+        Http::preventStrayRequests();
+        Http::fake([
+            'https://api.curseforge.com/v1/mods/files' => Http::response(['data' => [
+                ['id' => 2693547, 'modId' => 264231, 'fileName' => 'iceandfire.jar', 'fileLength' => 54,
+                    'downloadUrl' => null, 'hashes' => [['algo' => 1, 'value' => str_repeat('A', 40)]]],
+                ['id' => 3043174, 'modId' => 238222, 'fileName' => 'jei.jar', 'downloadUrl' => 'https://edge.forgecdn.net/jei.jar'],
+                ['id' => 12345, 'modId' => 345678, 'fileName' => 'missing-url.jar'],
+            ]]),
+            'https://api.curseforge.com/v1/mods' => Http::response(['data' => [
+                ['id' => 264231, 'name' => 'Ice and Fire: Dragons', 'allowModDistribution' => false,
+                    'links' => ['websiteUrl' => 'https://www.curseforge.com/minecraft/mc-mods/ice-and-fire-dragons']],
+            ]]),
+            'https://api.curseforge.com/v1/mods/345678/files/12345/download-url' => Http::response(['data' => 'https://edge.forgecdn.net/missing-url.jar']),
+        ]);
+
+        $files = $this->source()->dependencyFiles([
+            ['project_id' => 264231, 'file_id' => 2693547],
+            ['project_id' => 238222, 'file_id' => 3043174],
+            ['project_id' => 9999, 'file_id' => 2693547],
+            ['project_id' => 345678, 'file_id' => 12345],
+        ]);
+
+        $manual = $files['264231/2693547'];
+        self::assertTrue($manual->canUpload());
+        self::assertSame('Ice and Fire: Dragons', $manual->name);
+        self::assertSame(['sha1' => str_repeat('a', 40)], $manual->hashes);
+        self::assertSame(54, $manual->size);
+        self::assertNull($manual->url);
+        self::assertSame('https://www.curseforge.com/minecraft/mc-mods/ice-and-fire-dragons/files/2693547', $manual->page);
+        self::assertSame('https://edge.forgecdn.net/jei.jar', $files['238222/3043174']->url);
+        self::assertSame('metadata_mismatch', $files['9999/2693547']->reason);
+        self::assertSame('https://edge.forgecdn.net/missing-url.jar', $files['345678/12345']->url);
+        Http::assertSentCount(3);
+    }
+
+    #[DataProvider('dependencyApiErrors')]
+    public function test_dependency_api_errors_are_distinct_from_distribution_policy(int $status, string $reason): void
+    {
+        Http::preventStrayRequests();
+        Http::fake(['https://api.curseforge.com/v1/mods/264231/files/2693547' => $status === 0
+            ? Http::failedConnection('timed out') : Http::response([], $status)]);
+
+        $file = $this->source()->dependencyFiles([['project_id' => 264231, 'file_id' => 2693547]])['264231/2693547'];
+
+        self::assertSame($reason, $file->reason);
+        self::assertFalse($file->canUpload());
+    }
+
+    #[DataProvider('downloadUrlErrors')]
+    public function test_only_a_verified_jar_can_be_supplied_when_the_download_url_is_denied(int $status, bool $hasHash, string $reason, bool $manual): void
+    {
+        Http::preventStrayRequests();
+        Http::fake([
+            'api.curseforge.com/v1/mods/10/files/20' => Http::response(['data' => [
+                'id' => 20, 'modId' => 10, 'fileName' => 'exact.jar', 'downloadUrl' => null,
+                'hashes' => [['algo' => 1, 'value' => $hasHash ? str_repeat('a', 40) : 'invalid']],
+            ]]),
+            'api.curseforge.com/v1/mods' => Http::response(['data' => [[
+                'id' => 10, 'allowModDistribution' => true,
+                'links' => ['websiteUrl' => 'https://www.curseforge.com/minecraft/mc-mods/exact'],
+            ]]]),
+            'api.curseforge.com/v1/mods/10/files/20/download-url' => Http::response(['data' => ''], $status),
+        ]);
+
+        $file = $this->source()->getInstallFile(10, 20);
+        self::assertNull($file->url);
+        self::assertSame('https://www.curseforge.com/minecraft/mc-mods/exact/files/20', $file->page);
+        self::assertSame($reason, $file->pendingReason());
+        self::assertSame($manual, $file->canUpload());
+        self::assertSame($manual ? '.mod-manager-curseforge/10-20.jar' : null, $file->details(true)['staging_path']);
+        Http::assertSentCount(3);
+    }
+
+    public static function downloadUrlErrors(): array
+    {
+        return [
+            [403, true, 'download_forbidden', true],
+            [200, true, 'download_unavailable', true],
+            [403, false, 'unverifiable', false],
+            [404, true, 'api_not_found', false],
+            [410, true, 'api_not_found', false],
+            [429, true, 'api_rate_limited', false],
+            [500, true, 'api_error', false],
+        ];
+    }
+
+    public function test_a_file_metadata_denial_does_not_block_other_dependencies_or_allow_unverified_uploads(): void
+    {
+        Http::preventStrayRequests();
+        Http::fake([
+            'api.curseforge.com/v1/mods/files' => Http::response(['data' => []]),
+            'api.curseforge.com/v1/mods/10/files/20' => Http::response([], 403),
+            'api.curseforge.com/v1/mods/11/files/21' => Http::response(['data' => [
+                'id' => 21, 'modId' => 11, 'fileName' => 'other.jar', 'downloadUrl' => 'https://edge.forgecdn.net/other.jar',
+            ]]),
+        ]);
+        $files = $this->source()->dependencyFiles([['project_id' => 10, 'file_id' => 20], ['project_id' => 11, 'file_id' => 21]]);
+
+        self::assertSame('api_forbidden', $files['10/20']->pendingReason());
+        self::assertFalse($files['10/20']->canUpload());
+        self::assertSame('https://edge.forgecdn.net/other.jar', $files['11/21']->url);
+        Http::assertSentCount(3);
+    }
+
+    public function test_an_unavailable_file_is_not_retried_and_rate_limiting_stops_further_url_requests(): void
+    {
+        Http::preventStrayRequests();
+        $metadata = ['modId' => 10, 'fileName' => 'mod.jar', 'hashes' => [['algo' => 1, 'value' => str_repeat('a', 40)]]];
+        Http::fake([
+            'api.curseforge.com/v1/mods/files' => Http::response(['data' => [
+                ['id' => 20, 'isAvailable' => false, 'downloadUrl' => 'https://edge.forgecdn.net/old.jar'] + $metadata,
+                ['id' => 21] + $metadata,
+                ['id' => 22] + $metadata,
+            ]]),
+            'api.curseforge.com/v1/mods' => Http::response(['data' => []]),
+            'api.curseforge.com/v1/mods/10/files/*/download-url' => Http::response([], 429),
+        ]);
+        $files = $this->source()->dependencyFiles([
+            ['project_id' => 10, 'file_id' => 20], ['project_id' => 10, 'file_id' => 21], ['project_id' => 10, 'file_id' => 22],
+        ]);
+
+        self::assertSame('file_unavailable', $files['10/20']->reason);
+        self::assertNull($files['10/20']->url);
+        self::assertFalse($files['10/20']->canUpload());
+        self::assertSame('api_rate_limited', $files['10/21']->reason);
+        self::assertSame('api_rate_limited', $files['10/22']->reason);
+        Http::assertSentCount(3);
+    }
+
+    public function test_a_rate_limited_project_lookup_is_not_mislabelled_as_a_distribution_block(): void
+    {
+        Http::preventStrayRequests();
+        Http::fake([
+            'api.curseforge.com/v1/mods/10/files/20' => Http::response(['data' => [
+                'id' => 20, 'modId' => 10, 'fileName' => 'mod.jar', 'downloadUrl' => null,
+                'hashes' => [['algo' => 1, 'value' => str_repeat('a', 40)]],
+            ]]),
+            'api.curseforge.com/v1/mods' => Http::response([], 429),
+        ]);
+
+        $file = $this->source()->getInstallFile(10, 20);
+        self::assertSame('api_rate_limited', $file->pendingReason());
+        self::assertFalse($file->canUpload());
+        Http::assertSentCount(2);
     }
 
     private function source(): CurseForgeSource

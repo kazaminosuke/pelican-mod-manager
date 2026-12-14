@@ -17,6 +17,7 @@ use Kazaminosuke\ModManager\Sources\CurseForgeSource;
 use Kazaminosuke\ModManager\Sources\HangarSource;
 use Kazaminosuke\ModManager\Sources\ModrinthSource;
 use Kazaminosuke\ModManager\Support\CatalogCompatibilityOverride;
+use Kazaminosuke\ModManager\Support\LatestVersionLookupRequest;
 use Kazaminosuke\ModManager\Support\SourceCache;
 use Kazaminosuke\ModManager\Support\SourceFetchSpec;
 use Mockery;
@@ -95,12 +96,66 @@ class CatalogVersionRequestTest extends TestCase
         });
     }
 
+    public function test_purpur_recognizes_paper_plugins_for_catalog_history_and_cached_hash_updates(): void
+    {
+        $server = new Server();
+        CatalogCompatibilityOverride::set($server, '26.3', 'purpur');
+        $cache = new Repository(new ArrayStore());
+        $executor = Mockery::mock(SourceFetchExecutorInterface::class);
+        $source = new ModrinthSource(new SourceCache($cache, new InstalledOperationManager($cache, app('config')), $executor));
+        $executor->allows('fetch')->andReturnUsing(fn (SourceFetchSpec $spec, float $timeout): mixed => $source->fetchSourceData($spec, $timeout));
+
+        $hash = str_repeat('a', 128);
+        $installed = new LatestVersionLookupRequest('modrinth', 'P1OZGk5p', 'MBRBVfoZ', hashes: ['sha512' => $hash]);
+        $proxyHash = str_repeat('b', 128);
+        $proxy = new LatestVersionLookupRequest('modrinth', 'proxy', hashes: ['sha512' => $proxyHash]);
+        $paper = ['id' => 'pUWEudRB', 'loaders' => ['folia', 'paper', 'velocity'], 'version_number' => '5.13.0'];
+        $native = ['id' => 'native', 'loaders' => ['purpur']];
+        $beta = ['id' => 'e0mLzqqD', 'loaders' => ['paper'], 'version_type' => 'beta'];
+        Http::fake([
+            'api.modrinth.com/v2/version_files/update' => static fn ($request) => Http::response(
+                $request['loaders'] === ['purpur', 'paper'] && $request['game_versions'] === ['26.3']
+                    ? [$hash => $beta, $proxyHash => ['id' => 'proxy', 'loaders' => ['velocity']]]
+                    : []
+            ),
+            'api.modrinth.com/v2/project/P1OZGk5p/version*' => Http::response([
+                $paper, $native, ['id' => 'folia', 'loaders' => ['folia']], ['id' => 'proxy', 'loaders' => ['velocity']],
+            ]),
+            'api.modrinth.com/v2/search*' => Http::response(['hits' => [], 'total_hits' => 0]),
+        ]);
+
+        $latest = $source->lookupLatestVersions([$installed, $proxy], $server, ProjectType::Plugin);
+        self::assertSame($beta, $latest->version($installed->key()));
+        self::assertSame([$proxy->key()], $latest->unresolvedKeys());
+        self::assertSame($beta, $source->peekLatestVersions([$installed, $proxy], $server, ProjectType::Plugin)->version($installed->key()));
+        self::assertSame([$paper, $native], $source->getVersionsAuthoritatively('P1OZGk5p', $server, ProjectType::Plugin));
+        self::assertSame([$paper, $native], $source->getPluginVersionsAcrossMinecraftReleases('P1OZGk5p', $server));
+        $source->search($server, ProjectType::Plugin);
+        $source->search($server, ProjectType::Plugin, filters: ['loaders' => ['purpur']]);
+
+        Http::assertSentCount(5);
+        $sent = Http::recorded()->map(static fn ($pair) => $pair[0]->data());
+        self::assertArrayNotHasKey('version_types', $sent[0]);
+        self::assertSame('["purpur","paper"]', $sent[1]['loaders']);
+        self::assertSame('["26.3"]', $sent[1]['game_versions']);
+        self::assertSame('["purpur","paper"]', $sent[2]['loaders']);
+        self::assertArrayNotHasKey('game_versions', $sent[2]);
+        self::assertSame(['categories:purpur', 'categories:paper'], json_decode($sent[3]['facets'], true)[0]);
+        self::assertSame(['categories:purpur'], json_decode($sent[4]['facets'], true)[0]);
+    }
+
     public static function providerVersions(): array
     {
         return [
             'Modrinth Fabric mod' => [ModrinthSource::class, ProjectType::Mod, 'fabric', 'demo',
                 'https://api.modrinth.com/v2/project/demo/version', [],
                 ['game_versions' => '["1.21.4"]', 'include_changelog' => 'false', 'loaders' => '["fabric"]']],
+            'Modrinth Folia plugin' => [ModrinthSource::class, ProjectType::Plugin, 'folia', 'demo',
+                'https://api.modrinth.com/v2/project/demo/version', [],
+                ['game_versions' => '["1.21.4"]', 'loaders' => '["folia"]']],
+            'Modrinth Paper plugin' => [ModrinthSource::class, ProjectType::Plugin, 'paper', 'demo',
+                'https://api.modrinth.com/v2/project/demo/version', [],
+                ['game_versions' => '["1.21.4"]', 'loaders' => '["paper"]']],
             'CurseForge Fabric mod' => [CurseForgeSource::class, ProjectType::Mod, 'fabric', '42',
                 'https://api.curseforge.com/v1/mods/42/files', ['data' => []],
                 ['gameVersion' => '1.21.4', 'pageSize' => '50', 'modLoaderType' => '4']],

@@ -95,6 +95,9 @@ class InstalledArchiveTransaction
             // A rename keeps the size and mtime, so this is what the next scan
             // lists for the activated file.
             $fileDetails = $this->fileDetails($listed, $primaryFile);
+            if (is_string($versionData['date_published'] ?? null)) {
+                $fileDetails['date_published'] = $versionData['date_published'];
+            }
 
             if ($destinationExists) {
                 $backupFilename = $this->uniqueHiddenName('prev');
@@ -284,7 +287,7 @@ class InstalledArchiveTransaction
             $type,
             $source,
             $metadataSession,
-            array_intersect_key($installedMod, ['file_signature' => true, 'hashes' => true]),
+            array_intersect_key($installedMod, ['file_signature' => true, 'hashes' => true, 'date_published' => true]),
         )) {
             report(new Exception('Failed to restore old mod metadata during rollback'));
         }
@@ -317,6 +320,9 @@ class InstalledArchiveTransaction
             'installed_at' => gmdate('c'),
         ];
 
+        if ($type === ProjectType::Mod) {
+            $entry['managed_by'] = 'catalog';
+        }
         if ($author !== null) {
             $entry['author'] = $author;
         }

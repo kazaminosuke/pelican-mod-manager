@@ -55,6 +55,7 @@ final class ModManagerDiagnostics
 
         try {
             $response = UpstreamHttp::json(['x-api-key' => trim($key)])
+                ->withoutRedirecting()
                 ->timeout(8)
                 ->connectTimeout(3)
                 ->get('https://api.curseforge.com/v1/games/432');

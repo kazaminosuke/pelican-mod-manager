@@ -268,6 +268,51 @@ class InstalledOperationManagerTest extends TestCase
         self::assertSame([], $runner->spawned);
     }
 
+    public function test_directory_checks_are_coalesced_and_only_changes_bypass_the_scan_cooldown(): void
+    {
+        $cache = new Repository(new ArrayStore());
+        $runner = PluginBackgroundRunner::fake();
+        $leases = new InstalledOperationLease($cache);
+        $manager = new InstalledOperationManager($cache, Mockery::mock(ConfigRepository::class), $leases, $runner);
+        $cached = InstalledScanResult::success([], 3, directoryFingerprint: 'old');
+        $unexpected = static fn () => self::fail('This request must not even read Wings.');
+
+        self::assertNull($manager->watchInstalledDirectory(42, ProjectType::Plugin, $cached, 7, static fn () => 'old'));
+        self::assertNull($manager->watchInstalledDirectory(42, ProjectType::Plugin, $cached, 7, $unexpected));
+        self::assertNull($manager->watchInstalledDirectory(43, ProjectType::Plugin, $cached, 7, static fn () => null));
+        self::assertNull($manager->watchInstalledDirectory(44, ProjectType::ResourcePack, $cached, 7, $unexpected));
+        self::assertNull($manager->watchInstalledDirectory(44, ProjectType::Plugin, $cached, 0, $unexpected));
+        $leases->run(44, ProjectType::Plugin, InstalledOperationLease::OPERATION_UPDATE, static function () use ($manager, $cached, $unexpected): void {
+            self::assertNull($manager->watchInstalledDirectory(44, ProjectType::Plugin, $cached, 7, $unexpected));
+        });
+        self::assertCount(0, $runner->spawned);
+
+        $cache->put('mod_manager_operation:v1:44:plugin:scan:auto', true, 300);
+        $state = $manager->watchInstalledDirectory(44, ProjectType::Plugin, $cached->asStale(), 7, static fn () => 'new');
+        self::assertTrue($state?->isBackground());
+        self::assertFalse($leases->isHeld(44, ProjectType::Plugin));
+        self::assertNull($manager->watchInstalledDirectory(44, ProjectType::Plugin, $cached, 7, $unexpected));
+        self::assertCount(1, $runner->spawned);
+    }
+
+    public function test_directory_change_is_not_queued_if_a_mutation_started_during_the_probe(): void
+    {
+        $cache = new Repository(new ArrayStore());
+        $runner = PluginBackgroundRunner::fake();
+        $leases = new InstalledOperationLease($cache);
+        $manager = new InstalledOperationManager($cache, Mockery::mock(ConfigRepository::class), $leases, $runner);
+        $cached = InstalledScanResult::success([], 1, directoryFingerprint: 'old');
+
+        $state = $manager->watchInstalledDirectory(42, ProjectType::Mod, $cached, 7, static function () use ($leases): string {
+            $leases->tryAcquire(42, ProjectType::Mod, InstalledOperationLease::OPERATION_UNINSTALL);
+
+            return 'new';
+        });
+
+        self::assertNull($state);
+        self::assertCount(0, $runner->spawned);
+    }
+
     public function test_missing_result_queues_a_visible_scan_and_stale_result_a_background_one(): void
     {
         $cache = new Repository(new ArrayStore());
