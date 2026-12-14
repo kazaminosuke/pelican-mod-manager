@@ -289,6 +289,7 @@ return [
         'loader' => 'The source lists no matching release for loader :loader. Check the loader in the catalog compatibility settings.',
         'platform' => 'No release matches the :loader platform and its version. Check the platform settings.',
         'minecraft' => 'No release is listed for Minecraft :minecraft. Check the Minecraft version in the catalog compatibility settings.',
+        'spigot_not_tested' => 'Minecraft :minecraft is not listed as tested for this Spigot project. The list covers the whole project, not each release. This does not mean the plugin is incompatible.',
         'plugin_not_listed' => 'No release is listed for :target. That does not mean the plugin cannot run. Open Version Selection to check for other releases.',
         'unverified' => 'The source does not list support for :target. These plugin releases may still work, but compatibility is unverified. Check the release notes before installing.',
         'confirm' => 'Install :version without verified compatibility?',

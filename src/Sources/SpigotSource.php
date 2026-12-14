@@ -281,19 +281,35 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
     /** @return array<int, mixed> */
     public function getVersions(string $projectId, Server $server, ProjectType $type): array
     {
+        return $this->versionHistory($projectId, $type)['versions'];
+    }
+
+    /**
+     * SpiGet's testedVersions describes a resource, not individual releases.
+     * Cache the project list once alongside the history, then compare it to
+     * the active server outside the shared cache.
+     *
+     * @return array{versions: array<int, mixed>, unlistedMinecraft: ?string}
+     */
+    public function versionHistory(string $projectId, ProjectType $type, ?Server $server = null): array
+    {
         $resourceId = $this->normalizeResourceId($projectId);
         if ($type !== ProjectType::Plugin || $resourceId === null) {
-            return [];
+            return ['versions' => [], 'unlistedMinecraft' => null];
         }
 
-        // The Versions dialog needs the full history, not the latest-only
-        // install lookup below. Do not turn an upstream failure into [].
-        $versions = $this->sourceCache->swrForAction(
+        $history = $this->sourceCache->swrForAction(
             $this->versionsSpec($resourceId, resolveDownloads: true),
             CacheProfile::InstalledLatest,
         );
 
-        return is_array($versions) ? $versions : [];
+        $tested = $history['testedVersions'] ?? [];
+        $target = $server !== null && $tested !== [] ? MinecraftVersionResolver::resolve($server) : null;
+
+        return [
+            'versions' => $history['versions'] ?? [],
+            'unlistedMinecraft' => filled($target) && !$this->testedVersionsInclude($history, $target) ? $target : null,
+        ];
     }
 
     /**
@@ -982,7 +998,7 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
         return [$this->verifyAndAttachSpigetCdnDownload($version, $projectId, $deadline)];
     }
 
-    /** @return array<int, array<string, mixed>> */
+    /** @return array<int, array<string, mixed>>|array{versions: array<int, array<string, mixed>>, testedVersions: list<string>} */
     protected function fetchVersions(SourceFetchSpec $spec, float $timeoutSeconds): array
     {
         $projectId = $this->normalizeResourceId((string) ($spec->arguments['project_id'] ?? ''));
@@ -1047,6 +1063,13 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
             if (count($payload) < self::VERSION_PAGE_SIZE) {
                 break;
             }
+        }
+
+        if ($versions !== [] && ($spec->arguments['include_project_tests'] ?? false)) {
+            return [
+                'versions' => $versions,
+                'testedVersions' => $this->versionFilterValues($resource['testedVersions'] ?? []),
+            ];
         }
 
         return $versions;
@@ -2254,6 +2277,7 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
         return $this->spec(self::OPERATION_VERSIONS, [
             'project_id' => $projectId,
             'resolve_downloads' => $resolveDownloads,
+            ...($resolveDownloads ? ['include_project_tests' => true] : []),
         ]);
     }
 

@@ -21,6 +21,7 @@ use Kazaminosuke\ModManager\Services\InstalledOperationManager;
 use Kazaminosuke\ModManager\Sources\SpigotSource;
 use Kazaminosuke\ModManager\Support\CacheProfile;
 use Kazaminosuke\ModManager\Support\CatalogCompatibilityOverride;
+use Kazaminosuke\ModManager\Support\CatalogVersionSelection;
 use Kazaminosuke\ModManager\Support\LatestVersionLookupRequest;
 use Kazaminosuke\ModManager\Support\ProjectPrimaryFile;
 use Kazaminosuke\ModManager\Support\SourceCache;
@@ -674,6 +675,48 @@ class SpigotSourceTest extends TestCase
         self::assertSame('https://cdn.spiget.org/file/spiget-resources/50.jar', $latest['files'][0]['url']);
         self::assertSame($first->versions(), $second->versions());
         self::assertSame([], $second->pendingKeys());
+        Http::assertSentCount(2);
+    }
+
+    public function test_dialog_compares_cached_project_tests_to_each_server_without_reclassifying_releases(): void
+    {
+        $source = $this->sourceWithExecutor();
+        $server = new Server();
+        Http::fake([
+            'api.spiget.org/v2/resources/68965/versions*' => Http::response([
+                ['id' => 643931, 'name' => '3.7.2'],
+                ['id' => 643930, 'name' => '3.7.1'],
+            ]),
+            'api.spiget.org/v2/resources/68965?*' => Http::response($this->spigetResource(68965, 'LPC', ['1.21', '26.2'])),
+        ]);
+
+        CatalogCompatibilityOverride::set($server, '26.3', 'purpur');
+        $selection = CatalogVersionSelection::forDialog($source, '68965', $server, ProjectType::Plugin);
+        self::assertSame('26.3', $selection->unlistedSpigotMinecraft);
+        self::assertFalse($selection->unverified);
+        self::assertCount(2, $selection->versions);
+        self::assertArrayNotHasKey('game_versions', $selection->versions[0]);
+        self::assertNotNull(ProjectPrimaryFile::fromVersion($selection->versions[0]));
+
+        CatalogCompatibilityOverride::set($server, '1.21.4', 'paper');
+        $other = CatalogVersionSelection::forDialog($source, '68965', $server, ProjectType::Plugin);
+        self::assertNull($other->unlistedSpigotMinecraft);
+        self::assertSame($selection->versions, $other->versions);
+        Http::assertSentCount(2);
+    }
+
+    public function test_dialog_does_not_invent_a_tested_version_when_the_resource_metadata_fails(): void
+    {
+        Http::fake([
+            'api.spiget.org/v2/resources/50/versions*' => Http::response([['id' => 3, 'name' => '1.0']]),
+            'api.spiget.org/v2/resources/50?*' => Http::response([], 503),
+        ]);
+        $server = new Server();
+        CatalogCompatibilityOverride::set($server, '26.3', 'purpur');
+
+        $selection = CatalogVersionSelection::forDialog($this->sourceWithExecutor(), '50', $server, ProjectType::Plugin);
+        self::assertNull($selection->unlistedSpigotMinecraft);
+        self::assertCount(1, $selection->versions);
         Http::assertSentCount(2);
     }
 

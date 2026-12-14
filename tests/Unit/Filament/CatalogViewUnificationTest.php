@@ -379,6 +379,30 @@ final class CatalogViewUnificationTest extends TestCase
             ->warning());
     }
 
+    public function test_spigot_version_dialog_warns_once_about_project_tests_and_keeps_manual_selection(): void
+    {
+        config(['pelican-mod-manager.latest_minecraft_version' => '26.3']);
+        Http::fake([
+            'api.spiget.org/v2/resources/9089/versions*' => Http::response([
+                ['id' => 3, 'name' => '3.7.2'],
+                ['id' => 2, 'name' => '3.7.1'],
+            ]),
+            'api.spiget.org/v2/resources/9089?*' => Http::response([
+                'id' => 9089, 'name' => 'EssentialsX', 'testedVersions' => ['1.21', '26.2'],
+            ]),
+        ]);
+        $this->fakeAllModManagerSources();
+        $this->bindStubDaemonFileRepository();
+        $this->configureServerPanelFor(ProjectType::Plugin);
+
+        $page = Livewire::test(ModManagerPage::class)->set('activeTab', 'spigot')->call('loadTable');
+        $page->mountTableAction('versions', 'spigot:9089');
+        $html = $page->getMountedActionModalHtml();
+        self::assertSame(1, substr_count($html, trans('pelican-mod-manager::strings.version.spigot_not_tested', ['minecraft' => '26.3'])));
+        self::assertStringNotContainsString('compatibility is unverified', $html);
+        self::assertSame(2, $this->xpathFor($html)->query('//button[@aria-label="Install" and not(@disabled)]')?->length);
+    }
+
     public function test_non_modrinth_mod_manager_providers_preserve_external_links_and_layout_in_tile_view(): void
     {
         $this->fakeAllModManagerSources();

@@ -289,6 +289,7 @@ return [
         'loader' => 'Keine Version für den Loader :loader gefunden. Prüfe den Loader in den Kompatibilitätseinstellungen des Katalogs.',
         'platform' => 'Keine Version passt zur Plattform :loader und ihrer Version. Prüfe die Plattformeinstellungen.',
         'minecraft' => 'Für Minecraft :minecraft ist keine Version aufgeführt. Prüfe die Minecraft-Version in den Kompatibilitätseinstellungen des Katalogs.',
+        'spigot_not_tested' => 'Minecraft :minecraft ist für dieses Spigot-Projekt nicht als getestet aufgeführt. Die Liste gilt für das gesamte Projekt, nicht für einzelne Versionen. Das bedeutet nicht, dass das Plugin inkompatibel ist.',
         'plugin_not_listed' => 'Für :target ist keine Version aufgeführt. Das Plugin könnte dennoch funktionieren. Prüfe weitere Versionen in der Versionsauswahl.',
         'unverified' => 'Die Quelle nennt :target nicht als unterstützt. Diese Plugins könnten dennoch funktionieren, ihre Kompatibilität ist aber unbestätigt. Prüfe die Versionshinweise vor der Installation.',
         'confirm' => ':version ohne bestätigte Kompatibilität installieren?',

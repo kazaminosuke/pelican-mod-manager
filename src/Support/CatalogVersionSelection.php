@@ -20,6 +20,7 @@ final readonly class CatalogVersionSelection
     private function __construct(
         public array $versions,
         public bool $unverified = false,
+        public ?string $unlistedSpigotMinecraft = null,
     ) {}
 
     /** @return array<int, array<string, mixed>> */
@@ -42,10 +43,13 @@ final readonly class CatalogVersionSelection
     {
         try {
             // Spigot has separate latest-only and full-history endpoints.
-            $versions = $source instanceof SpigotSource
-                ? self::validated($source->getVersions($projectId, $server, $type))
-                : self::compatible($source, $projectId, $server, $type);
+            if ($source instanceof SpigotSource) {
+                $history = $source->versionHistory($projectId, $type, $server);
 
+                return new self(self::validated($history['versions']), unlistedSpigotMinecraft: $history['unlistedMinecraft']);
+            }
+
+            $versions = self::compatible($source, $projectId, $server, $type);
             if ($versions !== [] || $type !== ProjectType::Plugin || !$source instanceof PluginVersionHistoryInterface) {
                 return new self($versions);
             }

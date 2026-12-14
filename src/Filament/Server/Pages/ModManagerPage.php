@@ -3413,6 +3413,14 @@ class ModManagerPage extends Page implements HasTable
                         $installedVersionId = $installedMod['version_id'] ?? null;
 
                         $sections = [];
+                        if ($selection->unlistedSpigotMinecraft !== null) {
+                            $sections[] = TextEntry::make('spigot_project_tests')
+                                ->hiddenLabel()
+                                ->color('warning')
+                                ->state(trans('pelican-mod-manager::strings.version.spigot_not_tested', [
+                                    'minecraft' => $selection->unlistedSpigotMinecraft,
+                                ]));
+                        }
                         $warning = null;
                         if ($selection->unverified) {
                             $warning = trans('pelican-mod-manager::strings.version.unverified', [
