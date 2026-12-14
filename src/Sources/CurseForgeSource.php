@@ -1206,6 +1206,7 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
                             'Accept-Encoding' => 'gzip, deflate',
                             'x-api-key' => $this->apiKey(),
                         ])
+                        ->withoutRedirecting()
                         ->withOptions(['decode_content' => true])
                         ->timeout($requestTimeout)
                         ->connectTimeout(min(1.0, $requestTimeout))
@@ -2222,6 +2223,7 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
         $timeoutSeconds = max(0.1, $timeoutSeconds);
 
         return UpstreamHttp::json(['x-api-key' => $this->apiKey()])
+            ->withoutRedirecting()
             ->timeout($timeoutSeconds)
             ->connectTimeout(min(1.0, $timeoutSeconds));
     }
