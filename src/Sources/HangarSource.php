@@ -468,7 +468,7 @@ class HangarSource implements BatchLatestVersionSourceInterface, PluginVersionHi
             $requestsByProject[$request->projectId][] = $request;
         }
 
-        $projectIds = array_keys($requestsByProject);
+        $projectIds = array_map('strval', array_keys($requestsByProject));
         sort($projectIds, SORT_STRING);
         $spec = $this->spec(self::OPERATION_LATEST, [
             'project_ids' => $projectIds,
@@ -523,7 +523,7 @@ class HangarSource implements BatchLatestVersionSourceInterface, PluginVersionHi
             $requestsByProject[$request->projectId][] = $request;
         }
 
-        $projectIds = array_keys($requestsByProject);
+        $projectIds = array_map('strval', array_keys($requestsByProject));
         sort($projectIds, SORT_STRING);
         $spec = $this->spec(self::OPERATION_LATEST, [
             'project_ids' => $projectIds,
