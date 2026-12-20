@@ -68,7 +68,8 @@ class ScanPerformanceAndResilienceTest extends TestCase
     #[TestWith([206, false])]
     #[TestWith([503, false])]
     #[TestWith([206, true])]
-    public function test_installed_scan_does_not_cache_rejected_file_responses(int $status, bool $parallel): void
+    #[TestWith([200, true, true])]
+    public function test_installed_scan_does_not_cache_rejected_file_responses(int $status, bool $parallel, bool $changedSize = false): void
     {
         $this->bootContainer();
         $bytes = ['retry.jar' => 'ordinary archive bytes'];
@@ -76,12 +77,15 @@ class ScanPerformanceAndResilienceTest extends TestCase
             $bytes['other.jar'] = 'another ordinary archive';
         }
         $requests = [];
-        Http::fake(static function (HttpClientRequest $request) use ($bytes, $status, &$requests) {
+        Http::fake(static function (HttpClientRequest $request) use ($bytes, $status, $changedSize, &$requests) {
             parse_str(parse_url($request->url(), PHP_URL_QUERY), $query);
             $name = basename($query['file']);
             $requests[$name] = ($requests[$name] ?? 0) + 1;
 
-            return Http::response($bytes[$name], $name === 'retry.jar' && $requests[$name] === 1 ? $status : 200);
+            $firstAttempt = $name === 'retry.jar' && $requests[$name] === 1;
+            $body = $firstAttempt && $changedSize ? 'replacement' : $bytes[$name];
+
+            return Http::response($body, $firstAttempt ? $status : 200);
         });
 
         $doc = InstalledMetadataDocument::empty();
