@@ -368,6 +368,64 @@ final class ModpackInstallerTest extends TestCase
         self::assertArrayNotHasKey('mods/optional.jar', $wings->files);
     }
 
+    #[DataProvider('optionalSharedPathCases')]
+    public function test_a_curseforge_path_is_claimed_only_by_resolved_dependencies(bool $optionalFirst, bool $supplied, bool $alsoRequired = false): void
+    {
+        $wings = new MemoryModpackWings();
+        $required = new CurseForgeFile(10, 20, 'same-name.jar', 'https://edge.forgecdn.net/required.jar');
+        $optional = new CurseForgeFile(11, 21, 'same-name.jar', hashes: ['sha1' => sha1($wings->body)], reason: 'distribution');
+        if ($supplied) {
+            $wings->files[$optional->stagingPath()] = $wings->body;
+        }
+        $forge = Mockery::mock(CurseForgeSource::class);
+        $forge->shouldReceive('dependencyFiles')->once()->andReturn(['10/20' => $required, '11/21' => $optional]);
+        $files = [
+            ['projectID' => 10, 'fileID' => 20, 'required' => true],
+            ['projectID' => 11, 'fileID' => 21, 'required' => $alsoRequired],
+        ];
+        $pack = $this->curseForgePack($optionalFirst ? array_reverse($files) : $files);
+
+        if ($supplied) {
+            $this->expectException(ModpackException::class);
+            $this->expectExceptionMessage('CurseForge dependencies target the same file');
+        }
+
+        try {
+            $result = $this->deploy(new ModpackInstaller($wings, $forge), $wings,
+                $this->server(), Mockery::mock(DaemonFileRepository::class), $pack);
+            self::assertFalse($alsoRequired, 'A missing required file must block deployment.');
+            self::assertContains('unavailable:11/21:missing_upload', $result['warnings']);
+            self::assertSame([$required->url], $wings->attemptedUrls);
+            self::assertSame($wings->body, $wings->files['mods/same-name.jar']);
+        } catch (CurseForgeDependenciesPending $exception) {
+            if (!$alsoRequired) {
+                throw $exception;
+            }
+            self::assertSame([11], array_column($exception->files, 'project_id'));
+            self::assertSame([true], array_column($exception->files, 'required'));
+            self::assertSame(['missing_upload'], array_column($exception->files, 'reason'));
+            self::assertSame([], $wings->files);
+            self::assertSame([], $wings->attemptedUrls);
+        } finally {
+            if ($supplied) {
+                self::assertSame([$optional->stagingPath() => $wings->body], $wings->files);
+                self::assertSame([], $wings->attemptedUrls);
+            }
+        }
+    }
+
+    public static function optionalSharedPathCases(): array
+    {
+        return [
+            'absent optional first' => [true, false],
+            'absent optional last' => [false, false],
+            'absent required first' => [true, false, true],
+            'absent required last' => [false, false, true],
+            'resolved optional first' => [true, true],
+            'resolved optional last' => [false, true],
+        ];
+    }
+
     public function test_duplicate_curseforge_dependency_is_required_even_if_listed_as_optional_first(): void
     {
         $wings = new MemoryModpackWings();
