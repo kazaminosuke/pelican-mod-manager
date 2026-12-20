@@ -441,10 +441,10 @@ final class ModpackDeployment
             if (($mod['managed_by'] ?? null) !== 'catalog' || !is_string($mod['filename'] ?? null)) {
                 continue;
             }
-            // The lightweight scan metadata can lag an external removal.
-            // A catalog record alone is not an active duplicate on disk.
+            // Scan metadata can lag an external removal. A real directory
+            // replacing the archive is not another installed copy of the mod.
             $listed = $directory[strtolower($mod['filename'])] ?? null;
-            if ($listed === null) {
+            if ($listed === null || (($listed['directory'] ?? false) === true && ($listed['symlink'] ?? true) === false)) {
                 continue;
             }
             $path = 'mods/'.$listed['name'];
