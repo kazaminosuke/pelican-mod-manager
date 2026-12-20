@@ -2973,7 +2973,14 @@ class ModManagerPage extends Page implements HasTable
                     $this->preloadedModpackOperationState = $snapshot['modpack'];
                     $state = $this->refreshInstalledOperationState($scanState, $snapshot['bulk'], true);
                     if ($state === null) {
-                        $this->pollInstalledOperations = $scanResult === null && !$this->operationQueueWarningShown;
+                        if ($scanResult === null && $scanState?->status === InstalledOperationState::STATUS_FAILED) {
+                            // Notification acknowledgment is shared across tabs,
+                            // but does not turn a failed scan into a running one.
+                            $this->installedOperation = $scanState->toCachePayload();
+                            $this->pollInstalledOperations = false;
+                        } else {
+                            $this->pollInstalledOperations = $scanResult === null && !$this->operationQueueWarningShown;
+                        }
                     }
 
                     $filtered = $this->applyInstalledSearch($installedMods, $unknownFiles, $search);

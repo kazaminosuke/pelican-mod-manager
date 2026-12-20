@@ -620,6 +620,40 @@ final class CatalogViewUnificationTest extends TestCase
             ->assertSet('pollInstalledOperations', true);
     }
 
+    public function test_acknowledged_initial_scan_failure_stops_the_busy_spinner_for_both_tabs(): void
+    {
+        $this->freezeTime();
+        $this->fakeCatalogSources();
+        $this->bindStubDaemonFileRepository();
+        $this->configureServerPanelFor(ProjectType::Mod);
+        $server = Filament::getTenant();
+        assert($server instanceof Server);
+
+        $page = Livewire::test(ModManagerPage::class)->set('activeTab', 'installed');
+        $page->assertSet('pollInstalledOperations', true);
+        $operations = app(InstalledOperationManager::class);
+        $runner = app(PluginBackgroundRunner::class);
+        $token = $runner->spawned[0]['payload']['dispatch_token'];
+        $claim = $operations->claimQueuedScan($server->id, ProjectType::Mod, $token);
+        self::assertSame('claimed', $claim['status']);
+        $operation = InstalledOperationManager::OPERATION_SCAN;
+        $operations->fail($server, ProjectType::Mod, $operation, 'metadata_unavailable', leaseToken: $claim['lease_token']);
+        $operations->releasePendingDispatch($server->id, ProjectType::Mod, $operation, $token);
+
+        $heading = trans('pelican-mod-manager::strings.table.empty.installed_error_heading');
+        $page->call('pollInstalledOperation')
+            ->assertSet('pollInstalledOperations', false)
+            ->assertSee($heading);
+        $secondTab = Livewire::test(ModManagerPage::class)->set('activeTab', 'installed')
+            ->assertSet('pollInstalledOperations', false)
+            ->assertSee($heading);
+
+        $this->travel(InstalledOperationManager::AUTOMATIC_SCAN_INTERVAL_SECONDS + 1)->seconds();
+        $secondTab->call('pollInstalledChanges')
+            ->assertSet('pollInstalledOperations', true)
+            ->assertDontSee($heading);
+    }
+
     public function test_idle_installed_poll_rechecks_versions_only_after_the_latest_cache_lifetime(): void
     {
         $this->freezeTime();
