@@ -93,6 +93,79 @@ class CurseForgeSourceResourcePackDistributionTest extends TestCase
             && $request['gameVersion'] === '1.21.1' && (int) $request['modLoaderType'] === 4);
     }
 
+    #[DataProvider('continuedHistoryResponses')]
+    public function test_installed_lookup_continues_only_unsettled_curseforge_histories(string $secondPage): void
+    {
+        app()->instance(ExceptionHandler::class, $this->createStub(ExceptionHandler::class));
+        Http::preventStrayRequests();
+        $available = static fn (int $id, int $project): array => [
+            'id' => $id, 'modId' => $project, 'fileName' => "update-$id.jar",
+            'gameVersions' => ['1.21.1', 'Fabric'], 'fileDate' => '2026-11-01T00:00:00Z',
+            'downloadUrl' => "https://edge.forgecdn.net/update-$id.jar",
+        ];
+        $blocked = static fn (int $id): array => [
+            'downloadUrl' => null, 'fileDate' => '2026-12-01T00:00:00Z',
+        ] + $available($id, 42);
+        $page = static fn (array $files, int $index, int $total): array => [
+            'data' => $files,
+            'pagination' => ['index' => $index, 'pageSize' => 50, 'resultCount' => count($files), 'totalCount' => $total],
+        ];
+        Http::fake([
+            'https://api.curseforge.com/v1/mods' => Http::response(['data' => []]),
+            'https://api.curseforge.com/v1/mods/42/files*' => function ($request) use ($secondPage, $available, $blocked, $page) {
+                if ((int) ($request['index'] ?? 0) === 0) {
+                    return Http::response($page(array_map($blocked, range(100, 51)), 0, 51));
+                }
+
+                self::assertSame(50, (int) $request['index']);
+                self::assertSame('1.21.1', $request['gameVersion']);
+                self::assertSame(4, (int) $request['modLoaderType']);
+                self::assertSame(50, (int) $request['pageSize']);
+
+                return match ($secondPage) {
+                    'downloadable' => Http::response($page([$available(50, 42)], 50, 51)),
+                    'exhausted' => Http::response($page([], 50, 50)),
+                    'wrong index' => Http::response($page([$blocked(50)], 0, 51)),
+                    'has third page' => Http::response($page([$blocked(50)], 50, 52)),
+                    default => Http::response(null, 503),
+                };
+            },
+            'https://api.curseforge.com/v1/mods/43/files*' => Http::response($page([$available(212, 43)], 0, 70)),
+            'https://api.curseforge.com/v1/mods/44/files*' => Http::response($page([], 0, 0)),
+        ]);
+        $server = new Server();
+        CatalogCompatibilityOverride::set($server, '1.21.1', 'fabric');
+        try {
+            $requests = array_map(static fn (string $id) => new LatestVersionLookupRequest('curseforge', $id, '1'), ['42', '43', '44']);
+            $result = $this->source()->lookupLatestVersions($requests, $server, ProjectType::Mod);
+        } finally {
+            CatalogCompatibilityOverride::clear();
+        }
+
+        self::assertSame('212', $result->version('curseforge:43')['id'] ?? null);
+        self::assertSame(['curseforge:44'], $result->unresolvedKeys());
+        if ($secondPage === 'downloadable') {
+            self::assertSame('50', $result->version('curseforge:42')['id'] ?? null);
+            self::assertArrayNotHasKey('manual_update', $result->version('curseforge:42'));
+            self::assertSame([], $result->failures());
+        } elseif ($secondPage === 'exhausted') {
+            self::assertSame('100', $result->version('curseforge:42')['id'] ?? null);
+            self::assertTrue($result->version('curseforge:42')['manual_update'] ?? false);
+            self::assertSame([], $result->failures());
+        } else {
+            self::assertNull($result->version('curseforge:42'));
+            self::assertSame(['curseforge:42'], array_keys($result->failures()));
+        }
+        Http::assertSentCount(5); // Bulk + three initial histories + only 42's continuation.
+    }
+
+    public static function continuedHistoryResponses(): array
+    {
+        return [
+            ['downloadable'], ['exhausted'], ['unavailable'], ['wrong index'], ['has third page'],
+        ];
+    }
+
     public function test_curseforge_bulk_file_rate_limit_does_not_hide_already_known_updates(): void
     {
         app()->instance(ExceptionHandler::class, $this->createStub(ExceptionHandler::class));

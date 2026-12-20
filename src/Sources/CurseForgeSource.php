@@ -72,7 +72,7 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
 
     protected const CATEGORY_ID_DATAPACK = 5193;
 
-    /** CurseForge rejects catalog requests whose index plus page size exceeds this. */
+    /** CurseForge rejects paginated requests whose index plus page size exceeds this. */
     protected const MAX_SEARCH_RESULTS = 10_000;
 
     protected const SEARCH_PAGE_SIZE = 20;
@@ -1225,12 +1225,91 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
             return $versionsByProjectId;
         }
 
+        $indices = array_fill_keys(array_keys($pending), 0);
+        $manualCandidates = [];
+
+        while ($indices !== []) {
+            $responses = $this->fetchFileHistoryPages($indices, $params, $deadline);
+            $next = [];
+
+            foreach ($indices as $projectId => $index) {
+                try {
+                    $response = $responses[$projectId] ?? null;
+
+                    if ($response instanceof ConnectionException) {
+                        throw $response;
+                    }
+                    if (!$response instanceof Response || !$response->successful()) {
+                        throw new Exception("CurseForge versions lookup failed for project $projectId");
+                    }
+
+                    $payload = $this->fileListPayload($response);
+                    $nextIndex = $this->nextLatestHistoryIndex(
+                        $response->json('pagination'),
+                        $index,
+                        count($payload['data']),
+                    );
+                    $versions = $this->normalizeVersions($payload, $type);
+                    $downloadable = $this->downloadableVersions($versions);
+                    if ($downloadable !== []) {
+                        $versionsByProjectId[$projectId] = $downloadable;
+
+                        continue;
+                    }
+
+                    // Preserve a manual choice only after the known history
+                    // is exhausted without any automatic download.
+                    if ($type === ProjectType::Mod && $versions !== []) {
+                        $previous = $manualCandidates[$projectId] ?? null;
+                        if ($previous === null || strcmp($versions[0]['date_published'] ?? '', $previous['date_published'] ?? '') > 0) {
+                            $manualCandidates[$projectId] = $versions[0];
+                        }
+                    }
+
+                    if ($nextIndex !== null) {
+                        // At most one extra page, still under the same batch
+                        // deadline. Hitting the bound isn't a confirmed miss.
+                        if ($index !== 0 || $nextIndex + (int) ($params['pageSize'] ?? 50) > self::MAX_SEARCH_RESULTS) {
+                            throw new Exception("CurseForge file history check limit reached for project $projectId");
+                        }
+
+                        $next[$projectId] = $nextIndex;
+
+                        continue;
+                    }
+
+                    if (isset($manualCandidates[$projectId])) {
+                        $manual = $manualCandidates[$projectId];
+                        $manual['manual_update'] = true;
+                        $versionsByProjectId[$projectId] = [$manual];
+                    }
+                } catch (Exception $exception) {
+                    report($exception);
+                    $this->lastWarmVersionFailures[(string) $projectId] = $exception->getMessage();
+                }
+            }
+
+            $indices = $next;
+        }
+
+        return $versionsByProjectId;
+    }
+
+    /**
+     * @param array<string|int, int> $indices
+     * @param array<string, int|string> $params
+     * @return array<string|int, mixed>
+     */
+    private function fetchFileHistoryPages(array $indices, array $params, float $deadline): array
+    {
         try {
             $requestTimeout = $this->remainingTimeout($deadline);
-            $responses = Http::pool(function (Pool $pool) use ($pending, $params, $requestTimeout) {
+
+            return Http::pool(function (Pool $pool) use ($indices, $params, $requestTimeout) {
                 $requests = [];
 
-                foreach (array_keys($pending) as $projectId) {
+                foreach ($indices as $projectId => $index) {
+                    $requestParams = $index === 0 ? $params : (['index' => $index] + $params);
                     $requests[] = $pool->as((string) $projectId)
                         ->asJson()
                         ->withHeaders([
@@ -1241,46 +1320,37 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
                         ->withOptions(['decode_content' => true])
                         ->timeout($requestTimeout)
                         ->connectTimeout(min(1.0, $requestTimeout))
-                        ->get(self::BASE_URL."/mods/$projectId/files", $params);
+                        ->get(self::BASE_URL."/mods/$projectId/files", $requestParams);
                 }
 
                 return $requests;
             });
         } catch (Exception $exception) {
             report($exception);
-            $responses = [];
+
+            return [];
+        }
+    }
+
+    private function nextLatestHistoryIndex(mixed $pagination, int $index, int $count): ?int
+    {
+        if ($pagination === null && $index === 0) {
+            // No cursor to follow; preserve existing initial list handling.
+            return null;
         }
 
-        foreach ($pending as $projectId => $_pending) {
-            try {
-                $response = $responses[$projectId] ?? null;
-
-                if ($response instanceof ConnectionException) {
-                    throw $response;
-                }
-                if (!$response instanceof Response || !$response->successful()) {
-                    throw new Exception("CurseForge versions lookup failed for project $projectId");
-                }
-
-                $versions = $this->normalizeVersions($this->fileListPayload($response), $type);
-            } catch (Exception $exception) {
-                report($exception);
-                $this->lastWarmVersionFailures[(string) $projectId] = $exception->getMessage();
-
-                continue;
-            }
-
-            $downloadable = $this->downloadableVersions($versions);
-            if ($downloadable !== []) {
-                $versionsByProjectId[$projectId] = $downloadable;
-            } elseif ($type === ProjectType::Mod && $versions !== []) {
-                // Only the single-mod action can verify a manual upload.
-                $versions[0]['manual_update'] = true;
-                $versionsByProjectId[$projectId] = $versions;
-            }
+        $next = $index + $count;
+        if (!is_array($pagination)
+            || ($pagination['index'] ?? null) !== $index
+            || ($pagination['resultCount'] ?? null) !== $count
+            || !is_int($pagination['totalCount'] ?? null)
+            || $pagination['totalCount'] < 0
+            || ($count === 0 && $index < $pagination['totalCount'])
+            || ($count !== 0 && $next > $pagination['totalCount'])) {
+            throw new Exception('Invalid CurseForge file history pagination.');
         }
 
-        return $versionsByProjectId;
+        return $next < $pagination['totalCount'] ? $next : null;
     }
 
     /**
