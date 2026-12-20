@@ -56,9 +56,7 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
 
     protected const CATALOG_PAGE_SIZE = 20;
 
-    protected const VERSION_PAGE_SIZE = 25;
-
-    protected const VERSION_MAX_PAGES = 4;
+    protected const VERSION_HISTORY_LIMIT = 100;
 
     protected const LATEST_VERSION_POOL_SIZE = 4;
 
@@ -1038,19 +1036,19 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
         }
 
         $resolveDownloads = (bool) ($spec->arguments['resolve_downloads'] ?? true);
-        $deadline = microtime(true) + max(0.1, $timeoutSeconds);
-        $versionsUrl = fn (int $page): string => $this->spigetResourceUrl($projectId, '/versions', [
-            'size' => self::VERSION_PAGE_SIZE,
-            'page' => $page,
+        $versionsUrl = $this->spigetResourceUrl($projectId, '/versions', [
+            'size' => self::VERSION_HISTORY_LIMIT,
+            'page' => 1,
             'sort' => '-releaseDate',
         ]);
 
-        // The resource and the first version page are independent; one round
-        // trip keeps a cold versions modal within the render budget.
+        // SpiGet serves the entire supported history window in one page.
+        // Fetch it alongside project metadata, without waiting for three
+        // more sequential pages or probing any download URLs.
         $responses = $this->pool([
             'resource' => $this->spigetResourceUrl($projectId),
-            'versions' => $versionsUrl(1),
-        ], $this->remainingTimeout($deadline));
+            'versions' => $versionsUrl,
+        ], $timeoutSeconds);
 
         try {
             $resource = $this->poolJson($responses['resource'] ?? null, $projectId);
@@ -1058,41 +1056,14 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
             $resource = null;
         }
 
-        $firstPage = $this->poolJson($responses['versions'] ?? null, $projectId);
+        $payload = $this->poolJson($responses['versions'] ?? null, $projectId);
         $versions = [];
-
-        for ($page = 1; $page <= self::VERSION_MAX_PAGES; $page++) {
-            if ($page === 1) {
-                $payload = $firstPage;
-            } else {
-                try {
-                    $payload = $this->getJson($versionsUrl($page), [], $this->remainingTimeout($deadline));
-                } catch (Throwable $exception) {
-                    if ($versions !== []) {
-                        report($exception);
-
-                        break;
-                    }
-
-                    throw $exception;
-                }
-            }
-
-            if ($payload === []) {
-                break;
-            }
-
-            foreach ($payload as $version) {
-                $normalized = is_array($version) ? $this->normalizeSpigetVersion($projectId, $version, $resource) : null;
-                if ($normalized !== null) {
-                    $versions[] = $resolveDownloads
-                        ? $this->withModalDownloadCandidate($normalized)
-                        : $this->withoutDownloadUrl($normalized);
-                }
-            }
-
-            if (count($payload) < self::VERSION_PAGE_SIZE) {
-                break;
+        foreach (array_slice($payload, 0, self::VERSION_HISTORY_LIMIT) as $version) {
+            $normalized = is_array($version) ? $this->normalizeSpigetVersion($projectId, $version, $resource) : null;
+            if ($normalized !== null) {
+                $versions[] = $resolveDownloads
+                    ? $this->withModalDownloadCandidate($normalized)
+                    : $this->withoutDownloadUrl($normalized);
             }
         }
 

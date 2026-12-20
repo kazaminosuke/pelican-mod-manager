@@ -17,6 +17,7 @@ use Kazaminosuke\ModManager\Contracts\SourceFetchExecutorInterface;
 use Kazaminosuke\ModManager\Enums\ProjectType;
 use Kazaminosuke\ModManager\Exceptions\PartialSourceFetchException;
 use Kazaminosuke\ModManager\Exceptions\SourceFetchNotFoundException;
+use Kazaminosuke\ModManager\Exceptions\VersionSelectionException;
 use Kazaminosuke\ModManager\Services\InstalledOperationManager;
 use Kazaminosuke\ModManager\Sources\SpigotSource;
 use Kazaminosuke\ModManager\Support\CacheProfile;
@@ -541,6 +542,59 @@ class SpigotSourceTest extends TestCase
         self::assertSame([], $result->versions());
     }
 
+    public function test_version_history_reads_the_same_latest_hundred_in_one_page(): void
+    {
+        $catalog = array_map(static fn (int $id): array => [
+            'id' => $id, 'name' => 'Release '.$id, 'releaseDate' => 1_700_000_000 + $id,
+        ], range(146, 1));
+        Http::fake([
+            'api.spiget.org/v2/resources/50/versions?*' => static function ($request) use ($catalog) {
+                $size = (int) $request['size'];
+                $page = (int) $request['page'];
+
+                return Http::response(array_slice($catalog, ($page - 1) * $size, $size), 200, [
+                    'X-Page-Size' => (string) $size,
+                    'X-Total' => (string) count($catalog),
+                ]);
+            },
+            'api.spiget.org/v2/resources/50?*' => Http::response($this->spigetResource(50, 'FreePlugin', ['26.3'])),
+        ]);
+        $server = new Server();
+        CatalogCompatibilityOverride::set($server, '26.4', 'paper');
+        $source = $this->sourceWithExecutor();
+
+        $history = $source->versionHistory('50', ProjectType::Plugin, $server);
+
+        self::assertSame(array_map('strval', range(146, 47)), array_column($history['versions'], 'id'));
+        self::assertSame('26.4', $history['unlistedMinecraft']);
+        self::assertSame('https://www.spigotmc.org/resources/50/download?version=47', $history['versions'][99]['files'][0]['url']);
+        self::assertSame($history, $source->versionHistory('50', ProjectType::Plugin, $server));
+        Http::assertSentCount(2);
+        Http::assertNotSent(static fn ($request): bool => str_contains($request->url(), '/download'));
+    }
+
+    public function test_version_history_distinguishes_an_empty_list_from_a_provider_outage_without_retrying(): void
+    {
+        Http::fake([
+            'api.spiget.org/v2/resources/50/versions?*' => Http::response([]),
+            'api.spiget.org/v2/resources/51/versions?*' => Http::response(null, 503),
+            'api.spiget.org/v2/resources/50?*' => Http::response($this->freeSpigetResource(50, 3)),
+            'api.spiget.org/v2/resources/51?*' => Http::response($this->freeSpigetResource(51, 3)),
+        ]);
+        $source = $this->sourceWithExecutor();
+        $server = new Server();
+
+        self::assertSame([], CatalogVersionSelection::forDialog($source, '50', $server, ProjectType::Plugin)->versions);
+        try {
+            CatalogVersionSelection::forDialog($source, '51', $server, ProjectType::Plugin);
+            self::fail('A provider outage must not look like a valid empty list.');
+        } catch (VersionSelectionException $exception) {
+            self::assertSame(VersionSelectionException::UNAVAILABLE, $exception->reason);
+        }
+
+        Http::assertSentCount(4);
+    }
+
     public function test_each_version_uses_its_own_official_download_url(): void
     {
         Http::fake([
@@ -595,7 +649,7 @@ class SpigotSourceTest extends TestCase
             parse_str((string) parse_url($request->url(), PHP_URL_QUERY), $query);
 
             return str_contains($request->url(), '/resources/50/versions?')
-                && ($query['size'] ?? null) === '25'
+                && ($query['size'] ?? null) === '100'
                 && ($query['page'] ?? null) === '1'
                 && ($query['sort'] ?? null) === '-releaseDate';
         });
