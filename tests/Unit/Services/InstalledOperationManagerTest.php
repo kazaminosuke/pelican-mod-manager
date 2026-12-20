@@ -118,7 +118,8 @@ class InstalledOperationManagerTest extends TestCase
                 && $payload['status'] === InstalledOperationState::STATUS_QUEUED
                 && $payload['result']['force'] === true
                 && $payload['result']['actor_user_id'] === 7
-                && $payload['result']['background'] === false);
+                && $payload['result']['background'] === false)
+            ->andReturnTrue();
         $config = Mockery::mock(ConfigRepository::class);
         $runner = PluginBackgroundRunner::fake();
 
@@ -482,6 +483,49 @@ class InstalledOperationManagerTest extends TestCase
         self::assertSame(1, $attempts);
         self::assertTrue($manager->dispatchScan(42, $type, force: true, actorUserId: 7)['dispatched']);
         self::assertSame(2, $attempts);
+    }
+
+    public function test_rejected_initial_scan_state_is_not_dispatched_and_keeps_background_backoff(): void
+    {
+        $container = new Container();
+        $container->instance(ExceptionHandler::class, $this->createStub(ExceptionHandler::class));
+        Container::setInstance($container);
+        $store = new class extends ArrayStore
+        {
+            public bool $rejectScanQueue = true;
+
+            public function put($key, $value, $seconds)
+            {
+                if ($this->rejectScanQueue && $key === 'mod_manager_operation:v1:42:mod:scan'
+                    && ($value['status'] ?? null) === InstalledOperationState::STATUS_QUEUED) {
+                    return false;
+                }
+
+                return parent::put($key, $value, $seconds);
+            }
+        };
+        $cache = new Repository($store);
+        $runner = PluginBackgroundRunner::fake();
+        $manager = new InstalledOperationManager($cache, new LaravelConfigRepository(), runner: $runner);
+        $type = ProjectType::Mod;
+        $stale = InstalledScanResult::success([], 3, checkedAt: time() - 86400);
+
+        $failed = $manager->dispatchScanIfDue(42, $type, $stale, 7);
+        self::assertFalse($failed['dispatched']);
+        self::assertSame('dispatch_failed', $failed['reason']);
+        self::assertTrue($failed['state']->isBackground());
+        self::assertSame(InstalledOperationState::STATUS_FAILED, $failed['state']->status);
+        self::assertSame([], $runner->spawned);
+        self::assertFalse($cache->has('mod_manager_operation:v1:42:mod:scan:pending'));
+        self::assertNull($manager->dispatchScanIfDue(42, $type, $stale, 7));
+
+        $store->rejectScanQueue = false;
+        self::assertTrue($manager->dispatchScan(42, $type, force: true, actorUserId: 7)['dispatched']);
+        self::assertCount(1, $runner->spawned);
+        $claimed = $manager->claimQueuedScan(42, $type, $runner->spawned[0]['payload']['dispatch_token']);
+        self::assertSame('claimed', $claimed['status']);
+        self::assertTrue($claimed['state']->result['force']);
+        self::assertFalse($claimed['state']->isBackground());
     }
 
     public function test_same_directory_observation_is_not_redispatched_while_queue_is_unavailable(): void

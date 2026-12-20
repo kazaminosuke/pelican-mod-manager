@@ -218,11 +218,15 @@ final class InstalledOperationManager
         $state = $current;
 
         try {
-            $state = $this->queue($serverId, $projectType, self::OPERATION_SCAN, [
+            $queued = InstalledOperationState::queued(self::OPERATION_SCAN, $serverId, $projectType, [
                 'force' => $force,
                 'actor_user_id' => $actorUserId,
                 'background' => $background,
             ]);
+            if (!$this->persistState($queued)) {
+                throw new \RuntimeException('Unable to save the queued installed-file scan state.');
+            }
+            $state = $queued;
             if (!$this->runner->run(
                 BackgroundJob::SCAN,
                 [
@@ -244,6 +248,7 @@ final class InstalledOperationManager
                     $projectType,
                     self::OPERATION_SCAN,
                     'dispatch_failed',
+                    ['background' => $background],
                 );
             } catch (Throwable $stateException) {
                 report($stateException);
