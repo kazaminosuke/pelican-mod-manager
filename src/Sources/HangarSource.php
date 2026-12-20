@@ -978,7 +978,7 @@ class HangarSource implements BatchLatestVersionSourceInterface, PluginVersionHi
         $responseBytes = null;
 
         try {
-            $response = $this->getJson('/projects', $params, $timeoutSeconds);
+            $response = $this->getJson('/projects', $params, $timeoutSeconds, requireResultList: true);
             if ($debugTiming) {
                 $responseBytes = strlen(json_encode($response) ?: '');
             }
@@ -1118,7 +1118,7 @@ class HangarSource implements BatchLatestVersionSourceInterface, PluginVersionHi
             throw new Exception('Invalid Hangar versions parameters.');
         }
 
-        $response = $this->getJson("/projects/$projectId/versions", $params, $timeoutSeconds);
+        $response = $this->getJson("/projects/$projectId/versions", $params, $timeoutSeconds, requireResultList: true);
         if (!is_array($response['result'] ?? null)) {
             throw new Exception("Invalid Hangar versions response for project [$projectId].");
         }
@@ -1296,7 +1296,7 @@ class HangarSource implements BatchLatestVersionSourceInterface, PluginVersionHi
             $response = $this->getJson("/projects/$projectId/versions", [
                 'limit' => self::PAGE_SIZE,
                 'offset' => $page * self::PAGE_SIZE,
-            ], $this->remainingTimeout($deadline));
+            ], $this->remainingTimeout($deadline), requireResultList: true);
 
             $versions = $response['result'] ?? null;
 
@@ -1646,20 +1646,22 @@ class HangarSource implements BatchLatestVersionSourceInterface, PluginVersionHi
     }
 
     /** @param array<string, mixed> $query */
-    protected function getJson(string $path, array $query, float $timeoutSeconds): array
+    protected function getJson(string $path, array $query, float $timeoutSeconds, bool $requireResultList = false): array
     {
         $timeoutSeconds = max(0.1, $timeoutSeconds);
-        $response = Http::asJson()
+        $http = Http::asJson()
             ->withHeaders($this->authHeaders())
             ->timeout($timeoutSeconds)
             ->connectTimeout(min(3.0, $timeoutSeconds))
             ->throw()
             // Query::build preserves repeated version keys rather than
             // Laravel/Guzzle's default version[0] syntax for arrays.
-            ->get(self::BASE_URL.$path, is_array($query['version'] ?? null) ? Query::build($query) : $query)
-            ->json();
+            ->get(self::BASE_URL.$path, is_array($query['version'] ?? null) ? Query::build($query) : $query);
 
-        if (!is_array($response)) {
+        $response = $http->json();
+        // Associative decoding merges a genuine [] with a malformed {}.
+        // In a cacheable list endpoint only the former is an empty success.
+        if (!is_array($response) || ($requireResultList && !is_array($http->object()?->result ?? null))) {
             throw new Exception("Invalid Hangar response for [$path].");
         }
 
