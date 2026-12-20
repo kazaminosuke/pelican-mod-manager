@@ -621,7 +621,7 @@ final class ModpackDeployment
                     $this->wings->deleteQuietly($repo, $server, $directory, $attemptTemp);
                     $lastError = $error;
                     if ($singleUrl && $attempt === 0 && hrtime(true) - $startedAt <= 60_000_000_000
-                        && WingsRemoteFilesystem::isTransientTransferFailure($error)) {
+                        && WingsRemoteFilesystem::isTransientTransferFailure($error, foregroundPull: true)) {
                         continue;
                     }
 
