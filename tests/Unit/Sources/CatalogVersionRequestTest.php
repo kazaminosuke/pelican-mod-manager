@@ -3,6 +3,7 @@
 namespace Kazaminosuke\ModManager\Tests\Unit\Sources;
 
 use App\Models\Server;
+use Exception;
 use Illuminate\Cache\ArrayStore;
 use Illuminate\Cache\Repository;
 use Illuminate\Config\Repository as Config;
@@ -78,7 +79,7 @@ class CatalogVersionRequestTest extends TestCase
         $source = new $sourceClass(new SourceCache($cache, new InstalledOperationManager($cache, app('config')), $executor));
         $executor->expects('fetch')->andReturnUsing(fn (SourceFetchSpec $spec, float $timeout) => $source->fetchSourceData($spec, $timeout));
 
-        $this->expectException(\Exception::class);
+        $this->expectException(Exception::class);
         $this->expectExceptionMessage('projects response');
         $source->getProjectsByIdsForMetadataWarm(['42']);
     }
@@ -231,7 +232,7 @@ class CatalogVersionRequestTest extends TestCase
             'api.modrinth.com/v2/version_files/update' => static fn ($request) => Http::response(
                 $request['loaders'] === ['purpur', 'paper'] && $request['game_versions'] === ['26.3']
                     ? [$hash => $beta, $proxyHash => ['id' => 'proxy', 'project_id' => 'proxy', 'loaders' => ['velocity']]]
-                    : []
+                    : '{ }'
             ),
             'api.modrinth.com/v2/project/P1OZGk5p/version*' => Http::response([
                 $paper, $native, ['id' => 'folia', 'loaders' => ['folia']], ['id' => 'proxy', 'loaders' => ['velocity']],
@@ -257,6 +258,54 @@ class CatalogVersionRequestTest extends TestCase
         self::assertArrayNotHasKey('game_versions', $sent[2]);
         self::assertSame(['categories:purpur', 'categories:paper'], json_decode($sent[3]['facets'], true)[0]);
         self::assertSame(['categories:purpur'], json_decode($sent[4]['facets'], true)[0]);
+    }
+
+    #[TestWith(['[]'])]
+    #[TestWith(['{"error":"temporarily unavailable"}'])]
+    public function test_modrinth_bulk_lookup_rejects_malformed_envelopes(string $body): void
+    {
+        $server = new Server();
+        CatalogCompatibilityOverride::set($server, '1.21.4', 'fabric');
+        $cache = new Repository(new ArrayStore());
+        $executor = Mockery::mock(SourceFetchExecutorInterface::class);
+        $source = new ModrinthSource(new SourceCache($cache, new InstalledOperationManager($cache, app('config')), $executor));
+        $executor->allows('fetch')->andReturnUsing($source->fetchSourceData(...));
+        Http::fake(['api.modrinth.com/v2/version_files/update' => Http::response($body, 200, ['Content-Type' => 'application/json'])]);
+        $installed = new LatestVersionLookupRequest('modrinth', 'Alpha123', hashes: ['sha512' => str_repeat('a', 128)]);
+
+        $this->expectException(Exception::class);
+        $this->expectExceptionMessage('Invalid Modrinth bulk latest-version response.');
+        $source->lookupLatestVersions([$installed], $server, ProjectType::Mod);
+    }
+
+    public function test_modrinth_bulk_lookup_preserves_valid_updates_and_uses_empty_object_for_no_matches(): void
+    {
+        $server = new Server();
+        CatalogCompatibilityOverride::set($server, '1.21.4', 'fabric');
+        $cache = new Repository(new ArrayStore());
+        $executor = Mockery::mock(SourceFetchExecutorInterface::class);
+        $source = new ModrinthSource(new SourceCache($cache, new InstalledOperationManager($cache, app('config')), $executor));
+        $executor->allows('fetch')->andReturnUsing($source->fetchSourceData(...));
+        $alphaHash = str_repeat('a', 128);
+        $betaHash = str_repeat('b', 128);
+        $emptyHash = str_repeat('c', 128);
+        $alpha = new LatestVersionLookupRequest('modrinth', 'Alpha123', hashes: ['sha512' => $alphaHash]);
+        $beta = new LatestVersionLookupRequest('modrinth', 'Beta4567', hashes: ['sha512' => $betaHash]);
+        $empty = new LatestVersionLookupRequest('modrinth', 'Empty123', hashes: ['sha512' => $emptyHash]);
+        $candidate = ['id' => 'AlphaNew', 'project_id' => 'Alpha123', 'version_number' => '2.0'];
+        Http::fake(['api.modrinth.com/v2/version_files/update' => Http::sequence()
+            ->push([$alphaHash => $candidate, $betaHash => null])
+            ->push('{}', 200, ['Content-Type' => 'application/json'])]);
+
+        $partial = $source->lookupLatestVersions([$alpha, $beta], $server, ProjectType::Mod);
+        self::assertSame($candidate, $partial->version($alpha->key()));
+        self::assertArrayHasKey($beta->key(), $partial->failures());
+        self::assertSame([], $partial->unresolvedKeys());
+
+        $noUpdate = $source->lookupLatestVersions([$empty], $server, ProjectType::Mod);
+        self::assertSame([$empty->key()], $noUpdate->unresolvedKeys());
+        self::assertSame([], $noUpdate->failures());
+        Http::assertSentCount(2);
     }
 
     public function test_modrinth_changed_installed_hash_does_not_recheck_unrelated_projects(): void

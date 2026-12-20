@@ -1517,12 +1517,16 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
         }
 
         try {
-            $payload = $this->http($timeoutSeconds)
+            $response = $this->http($timeoutSeconds)
                 ->throw()
-                ->post(self::BASE_URL.'/version_files/update', $request)
-                ->json();
+                ->post(self::BASE_URL.'/version_files/update', $request);
+            $payload = $response->json();
 
-            if (!is_array($payload)) {
+            // The API returns a hash-keyed object, including {} for no matches.
+            // Associative decoding alone mistakes [] and error objects for
+            // authoritative absence and caches them as "no update".
+            if (!is_array($payload) || !str_starts_with(ltrim($response->body()), '{')
+                || array_diff_key($payload, $requestsByHash) !== []) {
                 throw new Exception('Invalid Modrinth bulk latest-version response.');
             }
 
@@ -1532,9 +1536,17 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
             $failuresByKey = [];
 
             foreach ($requestsByHash as $hash => $keys) {
-                $version = $payload[$hash] ?? null;
-                if (!is_array($version) || $version === []) {
+                if (!array_key_exists($hash, $payload)) {
                     array_push($unresolvedKeys, ...$keys);
+
+                    continue;
+                }
+
+                $version = $payload[$hash];
+                if (!is_array($version) || !is_string($version['id'] ?? null) || trim($version['id']) === '') {
+                    foreach ($keys as $key) {
+                        $failuresByKey[$key] = 'Modrinth returned invalid update data for the installed project.';
+                    }
 
                     continue;
                 }
@@ -1581,7 +1593,7 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
                 failuresByKey: $failuresByKey,
             );
             if ($failuresByKey !== []) {
-                throw new PartialSourceFetchException('Modrinth latest-version project identity could not be confirmed for every file.', $result);
+                throw new PartialSourceFetchException('Modrinth did not return a usable latest version for every file.', $result);
             }
 
             return $result;
