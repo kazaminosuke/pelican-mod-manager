@@ -105,6 +105,7 @@ class InstalledArchiveTransaction
         $tempFilename = $this->uniqueHiddenName('pull');
         $backupFilename = null;
         $activated = false;
+        $activationUncertain = false;
 
         try {
             if ($verifiedUpload !== null) {
@@ -134,10 +135,27 @@ class InstalledArchiveTransaction
                 }
             }
 
-            $this->wings->move($fileRepository, $server, $folder, $tempFilename, $newFilename);
+            try {
+                $this->wings->move($fileRepository, $server, $folder, $tempFilename, $newFilename);
+                $listedAfterMove = $this->isListedExactly($fileRepository, $server, $folder, $newFilename);
+            } catch (Throwable $activationError) {
+                $listedAfterMove = $this->verifyInterruptedActivation(
+                    $fileRepository, $server, $folder, $tempFilename, $newFilename, $listed, (array) ($primaryFile['hashes'] ?? []),
+                );
+                if ($listedAfterMove === null) {
+                    $activationUncertain = true;
+
+                    $recovery = $backupFilename === null ? '' : " The previous archive backup is [$backupFilename].";
+
+                    throw new Exception("Wings could not verify the result of archive activation. Inspect [$newFilename] before retrying.".$recovery, previous: $activationError);
+                }
+                if (!$listedAfterMove) {
+                    throw $activationError;
+                }
+            }
             // Wings can return success for a rename with a missing source.
             // Never index the new version or delete the old JAR on that basis.
-            if (!$this->isListedExactly($fileRepository, $server, $folder, $newFilename)) {
+            if (!$listedAfterMove) {
                 throw new Exception('Wings did not activate the requested archive.');
             }
             $activated = true;
@@ -220,7 +238,7 @@ class InstalledArchiveTransaction
         } catch (Throwable $exception) {
             $this->wings->deleteQuietly($fileRepository, $server, $folder, $tempFilename);
 
-            if (!$activated && $backupFilename !== null && $backupOriginalFilename !== null) {
+            if (!$activated && !$activationUncertain && $backupFilename !== null && $backupOriginalFilename !== null) {
                 try {
                     $this->wings->move($fileRepository, $server, $folder, $backupFilename, $backupOriginalFilename);
                 } catch (Throwable $restoreException) {
@@ -277,6 +295,72 @@ class InstalledArchiveTransaction
         $listed = $this->wings->findListedFile($fileRepository, $server, $folder, $filename);
 
         return ($listed['name'] ?? null) === $filename;
+    }
+
+    /**
+     * A transport failure is not proof that Wings did not rename the file.
+     * Confirm the exact destination, disappearance of our unique staged file,
+     * preserved listing signature and published content, only on this path.
+     *
+     * @param array<string, mixed> $staged
+     * @param array<string, mixed> $publishedHashes
+     * @return bool|null True if verified, false if still staged, null if uncertain.
+     */
+    private function verifyInterruptedActivation(
+        DaemonFileRepository $fileRepository,
+        Server $server,
+        string $folder,
+        string $tempFilename,
+        string $newFilename,
+        array $staged,
+        array $publishedHashes,
+    ): ?bool {
+        try {
+            $destination = $this->wings->findListedFile($fileRepository, $server, $folder, $newFilename);
+            $remainingStage = $this->wings->findListedFile($fileRepository, $server, $folder, $tempFilename);
+            if ($destination === null && ($remainingStage['name'] ?? null) === $tempFilename) {
+                return false;
+            }
+
+            $signature = InstalledProjectService::fileSignatureFromListing($staged);
+            if ($remainingStage !== null || ($destination['name'] ?? null) !== $newFilename || $signature === null
+                || ($destination['symlink'] ?? false) === true || ($destination['is_symlink'] ?? false) === true
+                || ($destination['file'] ?? $destination['is_file'] ?? true) !== true
+                || $signature !== InstalledProjectService::fileSignatureFromListing($destination)) {
+                return null;
+            }
+
+            foreach (['sha512' => 128, 'sha256' => 64, 'sha1' => 40] as $algorithm => $length) {
+                $expected = $publishedHashes[$algorithm] ?? null;
+                if (!is_string($expected) || strlen($expected) !== $length || !ctype_xdigit($expected)) {
+                    continue;
+                }
+
+                $stream = $this->wings->readStream($fileRepository, $server, $folder.'/'.$newFilename);
+                try {
+                    $digest = hash_init($algorithm);
+                    $size = 0;
+                    while (!$stream->eof()) {
+                        $chunk = $stream->read(262144);
+                        $size += strlen($chunk);
+                        if (($chunk === '' && !$stream->eof()) || $size > $signature['size']) {
+                            return null;
+                        }
+                        hash_update($digest, $chunk);
+                    }
+
+                    return $size === $signature['size'] && hash_equals(strtolower($expected), hash_final($digest)) ? true : null;
+                } finally {
+                    $stream->close();
+                }
+            }
+        } catch (Throwable $verificationError) {
+            if (function_exists('report') && app()->bound(ExceptionHandler::class)) {
+                report($verificationError);
+            }
+        }
+
+        return null;
     }
 
     private function rollbackActivatedArchive(
