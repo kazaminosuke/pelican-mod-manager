@@ -27,6 +27,7 @@ use Kazaminosuke\ModManager\Support\InstalledMetadataWriteSession;
 use Kazaminosuke\ModManager\Support\InstalledOperationLease;
 use Kazaminosuke\ModManager\Support\WingsRemoteFilesystem;
 use Mockery;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\StreamInterface;
 use ZipArchive;
@@ -540,6 +541,30 @@ class InstalledArchiveTransactionTest extends TestCase
         }
     }
 
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function test_verification_read_failure_never_redownloads_the_archive(bool $persistent): void
+    {
+        $wings = new RecordingWingsRemoteFilesystem();
+        $failure = new ConnectionException('verification read interrupted');
+        $wings->prefixFailures = $persistent ? [$failure, $failure] : [$failure];
+        $transaction = new InstalledArchiveTransaction($this->projects($wings, saved: true), $wings);
+        $file = $this->primaryFile();
+
+        try {
+            $transaction->installOrUpdate($this->server(), Mockery::mock(DaemonFileRepository::class),
+                ProjectType::Mod, $this->record(), $this->version(), $file);
+            self::assertFalse($persistent);
+        } catch (ProjectDownloadFailedException $error) {
+            self::assertTrue($persistent);
+            self::assertSame($file['url'], $error->downloadUrl);
+        }
+
+        self::assertSame([$file['url']], array_values($wings->pullUrls));
+        self::assertSame(2, $wings->prefixReads);
+        self::assertSame($persistent ? [] : ['sodium.jar'], $wings->committedFilenames);
+    }
+
     public function test_background_pull_does_not_commit_metadata_or_delete_old_archive(): void
     {
         $wings = new RecordingWingsRemoteFilesystem();
@@ -938,6 +963,11 @@ class RecordingWingsRemoteFilesystem extends WingsRemoteFilesystem
 
     public string $pulledHeader = "PK\x03\x04";
 
+    /** @var list<Exception> */
+    public array $prefixFailures = [];
+
+    public int $prefixReads = 0;
+
     public bool $backgroundPull = false;
 
     public int $pulledSize = 2048;
@@ -999,6 +1029,11 @@ class RecordingWingsRemoteFilesystem extends WingsRemoteFilesystem
         string $filename,
         int $bytes = 4,
     ): string {
+        $this->prefixReads++;
+        if (($failure = array_shift($this->prefixFailures)) !== null) {
+            throw $failure;
+        }
+
         return $this->pulledHeader;
     }
 
