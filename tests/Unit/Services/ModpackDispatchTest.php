@@ -13,6 +13,7 @@ use Kazaminosuke\ModManager\Support\InstalledOperationState;
 use Kazaminosuke\ModManager\Support\PluginBackgroundRunner;
 use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 final class ModpackDispatchTest extends TestCase
@@ -89,6 +90,58 @@ final class ModpackDispatchTest extends TestCase
         self::assertSame($plan, $manager->waitingCurseForgeModpack(42));
         $manager->clearCurseForgeModpack(42, $resumed['lease_token']);
         $manager->complete(42, ProjectType::Mod, InstalledOperationManager::OPERATION_MODPACK, leaseToken: $resumed['lease_token']);
+        self::assertNull($manager->waitingCurseForgeModpack(42));
+        self::assertFalse($manager->resumeCurseForgeModpack(42, $plan['token']));
+    }
+
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function test_manual_plan_cancellation_does_not_report_success_when_the_plan_remains(bool $gone): void
+    {
+        $store = new class extends ArrayStore
+        {
+            public bool $reject = true;
+
+            public bool $gone = false;
+
+            public function forget($key)
+            {
+                if ($this->reject && str_ends_with($key, ':curseforge-plan')) {
+                    if ($this->gone) {
+                        parent::forget($key);
+                    }
+
+                    return false;
+                }
+
+                return parent::forget($key);
+            }
+        };
+        $cache = new Repository($store);
+        $leases = new InstalledOperationLease($cache);
+        $runner = PluginBackgroundRunner::fake();
+        $manager = new InstalledOperationManager($cache, Mockery::mock(ConfigRepository::class), $leases, $runner);
+        self::assertTrue($manager->dispatchModpackInstall(42, ProjectType::Mod, 'curseforge', '285109', '4612979')['dispatched']);
+        $manager->pauseCurseForgeModpack(42, $runner->spawned[0]['payload']['lease_token'], '285109', '4612979', [], []);
+        $plan = $manager->waitingCurseForgeModpack(42);
+        self::assertNotNull($plan);
+
+        $store->gone = $gone;
+        if ($gone) {
+            self::assertTrue($manager->cancelCurseForgeModpack(42, $plan['token']));
+            self::assertNull($manager->waitingCurseForgeModpack(42));
+            self::assertNull($leases->currentOperation(42, ProjectType::Mod));
+
+            return;
+        }
+        self::assertFalse($manager->cancelCurseForgeModpack(42, $plan['token']));
+        self::assertSame($plan, $manager->waitingCurseForgeModpack(42));
+        self::assertNull($leases->currentOperation(42, ProjectType::Mod));
+        self::assertSame(InstalledOperationState::STATUS_WAITING_FILES, $manager->state(42, ProjectType::Mod, InstalledOperationManager::OPERATION_MODPACK)?->status);
+        self::assertSame('manual_pending', $manager->dispatchModpackInstall(42, ProjectType::Mod, 'curseforge', 'different')['reason']);
+
+        $store->reject = false;
+        self::assertTrue($manager->cancelCurseForgeModpack(42, $plan['token']));
         self::assertNull($manager->waitingCurseForgeModpack(42));
         self::assertFalse($manager->resumeCurseForgeModpack(42, $plan['token']));
     }
