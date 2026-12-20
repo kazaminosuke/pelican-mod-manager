@@ -2008,7 +2008,10 @@ class ModManagerPage extends Page implements HasTable
     {
         return hash('sha256', json_encode([
             $installed['source'] ?? null, $installed['project_id'] ?? null,
-            $installed['version_id'] ?? null, $latest['id'] ?? null,
+            // The old and new labels are what the confirmation displays.
+            // Providers can edit release metadata without changing the ID.
+            $installed['version_id'] ?? null, $installed['version_number'] ?? null,
+            $latest['id'] ?? null, $latest['version_number'] ?? null,
         ], JSON_THROW_ON_ERROR));
     }
 
