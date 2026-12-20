@@ -370,6 +370,44 @@ class ModManagerPagePayloadTest extends TestCase
         }
     }
 
+    public function test_uninstall_does_not_delete_metadata_for_an_externally_case_renamed_archive(): void
+    {
+        $previousContainer = Container::getInstance();
+        $previousFacade = Facade::getFacadeApplication();
+        $container = new Container();
+        $service = Mockery::mock(InstalledProjectService::class);
+        $server = new Server();
+        $files = Mockery::mock(DaemonFileRepository::class);
+        $files->shouldReceive('setServer')->with($server)->andReturnSelf();
+        $files->shouldReceive('getDirectory')->with('plugins')->andReturn([
+            ['name' => 'Example.jar', 'file' => true],
+        ]);
+        $files->shouldNotReceive('deleteFiles');
+        $service->shouldNotReceive('removeModMetadata');
+        $service->shouldReceive('getProjectFolder')->andReturn('plugins');
+        $original = ['source' => 'modrinth', 'project_id' => 'example', 'project_slug' => 'example',
+            'project_title' => 'Example', 'filename' => 'example.jar', 'version_id' => 'v1',
+            'version_number' => '1.0', 'installed_at' => '2026-07-01T00:00:00Z'];
+        $document = InstalledMetadataDocument::empty()->withInstalledMods([$original]);
+        $service->shouldReceive('getInstalledMetadataReadResult')->andReturn(
+            new InstalledMetadataReadResult($document, InstalledMetadataReadStatus::Current),
+        );
+        $container->instance(InstalledProjectService::class, $service);
+        Container::setInstance($container);
+        Facade::setFacadeApplication($container);
+
+        try {
+            $this->expectExceptionMessage('Rescan installed files before uninstalling.');
+            (new \ReflectionMethod(ModManagerPage::class, 'performUninstall'))->invoke(
+                new TestableModManagerPage(), $server, $files, ['project_id' => 'example', 'source' => 'modrinth'], ProjectType::Plugin,
+            );
+        } finally {
+            Facade::clearResolvedInstance(InstalledProjectService::class);
+            Container::setInstance($previousContainer);
+            Facade::setFacadeApplication($previousFacade);
+        }
+    }
+
     public function test_cached_installed_tab_badge_reads_current_scan_count(): void
     {
         $previousContainer = Container::getInstance();

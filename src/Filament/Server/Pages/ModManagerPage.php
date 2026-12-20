@@ -107,6 +107,7 @@ use Kazaminosuke\ModManager\Support\ProjectPrimaryFile;
 use Kazaminosuke\ModManager\Support\ProjectSourceRegistry;
 use Kazaminosuke\ModManager\Support\RequestPerformanceProfiler;
 use Kazaminosuke\ModManager\Support\ServerModManagerSettings;
+use Kazaminosuke\ModManager\Support\WingsRemoteFilesystem;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\On;
 use Livewire\Attributes\Url;
@@ -2500,6 +2501,14 @@ class ModManagerPage extends Page implements HasTable
         $sourceKey = ProjectSourceKey::tryFrom($record['source'] ?? '') ?? ProjectSourceKey::Modrinth;
         $safeFilename = $this->getUninstallFilename($server, $fileRepository, $type, $sourceKey, $record);
         $folder = ModManager::getProjectFolder($server, $fileRepository, $type);
+
+        // Wings treats an absent exact filename as a successful deletion.
+        // If the archive was renamed externally, do not discard its metadata
+        // or silently delete a differently named file.
+        $listed = app(WingsRemoteFilesystem::class)->findListedFile($fileRepository, $server, $folder, $safeFilename);
+        if ($listed !== null && ($listed['name'] ?? null) !== $safeFilename) {
+            throw new Exception('The installed archive filename has changed. Rescan installed files before uninstalling.');
+        }
 
         $fileRepository->setServer($server)
             ->deleteFiles('/', [$folder.'/'.$safeFilename])
