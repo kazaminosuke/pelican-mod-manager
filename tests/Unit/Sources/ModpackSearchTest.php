@@ -18,6 +18,7 @@ use Kazaminosuke\ModManager\Contracts\SourceFetchExecutorInterface;
 use Kazaminosuke\ModManager\Enums\ModpackProvider;
 use Kazaminosuke\ModManager\Enums\ProjectType;
 use Kazaminosuke\ModManager\Exceptions\DownloadUnavailableException;
+use Kazaminosuke\ModManager\Exceptions\ModpackException;
 use Kazaminosuke\ModManager\Exceptions\VersionSelectionException;
 use Kazaminosuke\ModManager\Services\InstalledOperationManager;
 use Kazaminosuke\ModManager\Services\ModpackCatalog;
@@ -622,6 +623,36 @@ final class ModpackSearchTest extends TestCase
             } else {
                 Facade::clearResolvedInstance('cache');
             }
+        }
+    }
+
+    public function test_ftb_catalog_reports_failed_pack_details_instead_of_no_matches(): void
+    {
+        Cache::swap(new LaravelCacheRepository(new ArrayStore()));
+        try {
+            $handler = Mockery::mock(ExceptionHandler::class);
+            $handler->shouldReceive('report')->twice()->with(Mockery::type(ModpackException::class));
+            app()->instance(ExceptionHandler::class, $handler);
+            Http::fake([
+                'api.feed-the-beast.com/v1/modpacks/public/modpack/search/*' => Http::sequence()
+                    ->push(['status' => 'success', 'packs' => [18]])
+                    ->push(['status' => 'success', 'packs' => []])
+                    ->push(['status' => 'success']),
+                'api.feed-the-beast.com/v1/modpacks/public/modpack/18' => Http::response([], 503),
+            ]);
+            $catalog = new ModpackCatalog(
+                new ModrinthSource($this->cache(new CapturingExecutor())),
+                new CurseForgeSource($this->cache(new CapturingExecutor())),
+                new FtbModpackSource(), new TechnicModpackSource(), new AtlauncherModpackSource(),
+            );
+
+            $search = fn () => $catalog->searchPage(new Server(), ModpackProvider::Ftb, 'unavailable', 1);
+            self::assertSame(['hits' => [], 'total_hits' => 0, 'error' => true], $search());
+            self::assertSame(['hits' => [], 'total_hits' => 0, 'error' => false], $search());
+            self::assertSame(['hits' => [], 'total_hits' => 0, 'error' => true], $search());
+            Http::assertSentCount(4);
+        } finally {
+            Facade::clearResolvedInstance('cache');
         }
     }
 

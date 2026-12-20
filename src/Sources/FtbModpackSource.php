@@ -45,8 +45,12 @@ final class FtbModpackSource
             ->throw()
             ->json();
 
+        if (!is_array($response['packs'] ?? null) || !array_is_list($response['packs'])) {
+            throw new ModpackException('FTB returned an invalid catalog response.');
+        }
+
         $ids = [];
-        foreach (array_slice(is_array($response['packs'] ?? null) ? $response['packs'] : [], 0, 6) as $id) {
+        foreach (array_slice($response['packs'], 0, 6) as $id) {
             if (self::isId($id)) {
                 $ids[(string) $id] = (string) $id;
             }
@@ -56,6 +60,7 @@ final class FtbModpackSource
         }
 
         $packs = $pending = [];
+        $unavailable = false;
         foreach ($ids as $id) {
             $pack = Cache::get(self::summaryKey($id));
             if (is_array($pack)) {
@@ -71,12 +76,25 @@ final class FtbModpackSource
             ));
             foreach ($pending as $id) {
                 $response = $responses[$id] ?? null;
-                if ($response instanceof Response && $response->successful()) {
-                    $pack = $this->publicPack($response->json(), $id);
-                    if ($pack !== []) {
-                        $packs[$id] = $pack;
-                        Cache::put(self::summaryKey($id), $pack, 60);
-                    }
+                if (!$response instanceof Response || (!$response->successful() && !$response->notFound())) {
+                    $unavailable = true;
+
+                    continue;
+                }
+                if ($response->notFound()) {
+                    continue;
+                }
+
+                $body = $response->json();
+                if (!is_array($body) || !self::isId($body['id'] ?? null) || (string) $body['id'] !== $id) {
+                    $unavailable = true;
+
+                    continue;
+                }
+                $pack = $this->publicPack($body, $id);
+                if ($pack !== []) {
+                    $packs[$id] = $pack;
+                    Cache::put(self::summaryKey($id), $pack, 60);
                 }
             }
         }
@@ -88,6 +106,10 @@ final class FtbModpackSource
             if ($version !== null) {
                 $descriptors[] = $this->descriptor($pack, $version);
             }
+        }
+
+        if ($descriptors === [] && $unavailable) {
+            throw new ModpackException('FTB pack details are temporarily unavailable.');
         }
 
         return $descriptors;
