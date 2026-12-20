@@ -272,6 +272,37 @@ final class InstalledScanRevalidationTest extends TestCase
         self::assertNull($service->probeDirectory($server, $files, ProjectType::Datapack));
     }
 
+    public function test_incomplete_listing_signature_still_detects_available_metadata_changes(): void
+    {
+        $service = $this->scriptedService([]);
+        $server = $this->server();
+        $files = Mockery::mock(DaemonFileRepository::class);
+        $files->shouldReceive('setServer')->andReturnSelf();
+        $files->shouldReceive('getDirectory')->with('plugins')->times(6)->andReturn(
+            [['name' => 'plugin.jar', 'size' => 10]],
+            [['name' => 'plugin.jar', 'size' => '10']],
+            [['name' => 'plugin.jar', 'size' => 11]],
+            [['name' => 'plugin.jar', 'modified' => '2026-11-01T00:00:00Z']],
+            [['name' => 'plugin.jar', 'modified_at' => '2026-11-01T00:00:00Z']],
+            [['name' => 'plugin.jar', 'modified' => '2026-11-02T00:00:00Z']],
+        );
+
+        $size = $service->probeDirectory($server, $files, ProjectType::Plugin);
+        self::assertNotNull($size);
+        self::assertSame($size, $service->probeDirectory($server, $files, ProjectType::Plugin));
+        self::assertNotSame($size, $service->probeDirectory($server, $files, ProjectType::Plugin));
+
+        $modified = $service->probeDirectory($server, $files, ProjectType::Plugin);
+        self::assertNotNull($modified);
+        self::assertSame($modified, $service->probeDirectory($server, $files, ProjectType::Plugin));
+        self::assertNotSame($modified, $service->probeDirectory($server, $files, ProjectType::Plugin));
+
+        // Partial evidence is only for the directory probe; it must not
+        // qualify the file for reuse of stale hashes or installed identity.
+        self::assertNull(InstalledProjectService::fileSignatureFromListing(['size' => 10]));
+        self::assertNull(InstalledProjectService::fileSignatureFromListing(['modified' => '2026-11-01T00:00:00Z']));
+    }
+
     public function test_file_recorded_by_an_install_is_trusted_by_its_signature(): void
     {
         $scan = $this->scanFixture(lookupCalls: 0, installedOverrides: [
