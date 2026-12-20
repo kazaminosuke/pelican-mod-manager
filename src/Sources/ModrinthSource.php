@@ -442,12 +442,6 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
     private function buildSearchSpec(Server $server, ProjectType $type, int $page, ?string $search, array $filters): ?SourceFetchSpec
     {
         $minecraftLoader = $type->getLoaderSlug($server);
-        // Modrinth models plugins and datapacks as mod projects with a
-        // platform category. `project_type:plugin/datapack` is not a valid
-        // primary project-type facet and is silently ignored by the API.
-        $projectType = in_array($type, [ProjectType::Plugin, ProjectType::Datapack], true)
-            ? ProjectType::Mod->value
-            : $type->value;
         $rawVersions = array_key_exists('versions', $filters) ? $filters['versions'] : ($filters['version'] ?? []);
         $disableVersionFilter = CatalogFields::disablesVersionFilter($rawVersions);
         $requestedVersions = $disableVersionFilter ? [] : $this->versionFilterValues($rawVersions);
@@ -464,25 +458,31 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
         if ($type === ProjectType::ResourcePack) {
             $facetGroups = [
                 array_map(static fn (string $version): string => "versions:$version", $versionFacetValues),
-                ["project_type:{$projectType}"],
-            ];
-        } elseif ($type === ProjectType::Datapack) {
-            $facetGroups = [
-                ['categories:datapack'],
-                array_map(static fn (string $version): string => "versions:$version", $versionFacetValues),
-                ["project_type:{$projectType}"],
+                ["project_type:{$type->value}"],
             ];
         } else {
-            if (!$minecraftLoader && $selectedLoaders === [] && $selectedPlatforms === []) {
+            $compatibility = match ($type) {
+                ProjectType::Datapack => ['datapack'],
+                default => $selectedLoaders !== [] || $selectedPlatforms !== []
+                    ? array_values(array_unique([...$selectedLoaders, ...$selectedPlatforms]))
+                    : $this->compatibleLoaders($type, $minecraftLoader),
+            };
+            if ($compatibility === []) {
                 return null;
             }
 
-            $selectedCompatibility = [...$selectedLoaders, ...$selectedPlatforms];
             $facetGroups = [
-                array_map(static fn (string $loader): string => "categories:$loader", $selectedCompatibility !== [] ? $selectedCompatibility : $this->compatibleLoaders($type, $minecraftLoader)),
+                array_map(static fn (string $loader): string => "categories:$loader", $compatibility),
                 array_map(static fn (string $version): string => "versions:$version", $versionFacetValues),
-                ["project_type:{$projectType}"],
             ];
+
+            // Provider platform categories are the project discriminator for
+            // plugins/datapacks. The v2 search index's project_type:mod
+            // excludes most compatible results, even when their v2 response
+            // represents the project as a mod.
+            if ($type === ProjectType::Mod) {
+                $facetGroups[] = ['project_type:mod'];
+            }
         }
 
         // An unresolved server version is still a valid catalog query. Do not

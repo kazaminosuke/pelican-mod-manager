@@ -163,7 +163,7 @@ class ModrinthSourceSearchCacheTest extends TestCase
             ]);
     }
 
-    public function test_datapack_search_uses_modrinths_real_mod_type_and_datapack_category(): void
+    public function test_datapack_search_keeps_the_selected_version_without_a_primary_mod_type(): void
     {
         $executor = Mockery::mock(SourceFetchExecutorInterface::class);
         $executor->shouldReceive('fetch')
@@ -171,8 +171,7 @@ class ModrinthSourceSearchCacheTest extends TestCase
             ->withArgs(function ($spec): bool {
                 self::assertSame([
                     ['categories:datapack'],
-                    ['versions:1.21.1'],
-                    ['project_type:mod'],
+                    ['versions:1.21.4'],
                     ['categories:worldgen'],
                 ], json_decode($spec->arguments['query']['facets'], true, 512, JSON_THROW_ON_ERROR));
 
@@ -181,7 +180,32 @@ class ModrinthSourceSearchCacheTest extends TestCase
             ->andReturn(['hits' => [], 'total_hits' => 0]);
 
         (new ModrinthSource($this->sourceCache($this->cache(), $executor)))
-            ->search($this->server(), ProjectType::Datapack, filters: ['categories' => ['worldgen']]);
+            ->search($this->server(), ProjectType::Datapack, filters: [
+                'versions' => ['1.21.4'],
+                'categories' => ['worldgen'],
+            ]);
+    }
+
+    public function test_plugin_search_keeps_selected_version_and_paper_platform_without_a_primary_mod_type(): void
+    {
+        $server = $this->server();
+        CatalogCompatibilityOverride::set($server, '1.21.1', 'purpur');
+        $expected = ['hits' => [['project_id' => 'ViaVersion']], 'total_hits' => 12];
+        $executor = Mockery::mock(SourceFetchExecutorInterface::class);
+        $executor->shouldReceive('fetch')->once()->withArgs(function ($spec): bool {
+            $query = $spec->arguments['query'];
+            self::assertSame([
+                ['categories:purpur', 'categories:paper'],
+                ['versions:1.21.4'],
+            ], json_decode($query['facets'], true, 512, JSON_THROW_ON_ERROR));
+            self::assertSame('ViaVersion', $query['query']);
+            self::assertSame(20, $query['offset']);
+
+            return true;
+        })->andReturn($expected);
+        $source = new ModrinthSource($this->sourceCache($this->cache(), $executor));
+
+        self::assertSame($expected, $source->search($server, ProjectType::Plugin, 2, 'ViaVersion', ['versions' => ['1.21.4']]));
     }
 
     public function test_resource_pack_category_groups_apply_but_environment_does_not(): void
