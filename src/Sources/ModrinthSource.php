@@ -1359,12 +1359,14 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
         if ($loaders !== []) {
             $query['loaders'] = json_encode($loaders, JSON_THROW_ON_ERROR);
         }
-        $versions = $this->http($timeoutSeconds)
+        $response = $this->http($timeoutSeconds)
             ->throw()
-            ->get(self::BASE_URL."/project/$projectId/version", $query)
-            ->json();
+            ->get(self::BASE_URL."/project/$projectId/version", $query);
+        $versions = $response->json();
 
-        if (!is_array($versions) || !array_is_list($versions)) {
+        // Associative decoding collapses {} to []; only a real JSON array
+        // can confirm there are no compatible versions.
+        if (!str_starts_with(ltrim($response->body()), '[') || !is_array($versions) || !array_is_list($versions)) {
             throw new Exception('Invalid Modrinth versions response.');
         }
 
