@@ -851,7 +851,7 @@ final class ModpackCreationWizardTest extends TestCase
                 ['type' => 'public', 'name' => 'SevTech: Ages', 'safeName' => 'SevTechAges'],
             ]]),
             'api.atlauncher.com/v1/pack/SevTechAges/' => Http::response(['data' => [
-                'name' => 'SevTech: Ages', 'versions' => [['version' => '3.2.3', 'minecraft' => '1.12.2']],
+                'name' => 'SevTech: Ages', 'safeName' => 'SevTechAges', 'versions' => [['version' => '3.2.3', 'minecraft' => '1.12.2']],
             ]]),
         ]);
         $service = Mockery::mock(ServerCreationService::class);
