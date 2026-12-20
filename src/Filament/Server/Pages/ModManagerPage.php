@@ -947,7 +947,7 @@ class ModManagerPage extends Page implements HasTable
         }
 
         $scanCacheKey = ModManager::getHashScanCacheKey($server, $type);
-        $this->setInstalledScanResult(InstalledScanResult::fromCache(Cache::get($scanCacheKey)));
+        $this->setInstalledScanResult(InstalledScanResult::fromCache(Cache::get($scanCacheKey)), $server);
     }
 
     /**
@@ -1016,9 +1016,14 @@ class ModManagerPage extends Page implements HasTable
         }
     }
 
-    protected function setInstalledScanResult(?InstalledScanResult $scanResult): void
+    protected function setInstalledScanResult(?InstalledScanResult $scanResult, ?Server $server = null): void
     {
-        $this->installedInventorySignature = $scanResult === null ? null : hash('sha256', serialize($scanResult->toCachePayload()));
+        // A managed update can change the version without changing the
+        // file listing, so acknowledge metadata and scan observations together.
+        $this->installedInventorySignature = $scanResult === null ? null : hash('sha256', serialize([
+            $scanResult->toCachePayload(),
+            $server === null ? 0 : CacheVersion::hydration($server),
+        ]));
         $this->loadedInstalledScanResult = $scanResult;
         $this->installedScanDataReady = $scanResult !== null;
         $this->installedFilesCount = $scanResult?->diskFileCount;
@@ -1278,7 +1283,7 @@ class ModManagerPage extends Page implements HasTable
                 : InstalledScanResult::fromCache(
                     Cache::get(ModManager::getHashScanCacheKey($server, $type)),
                 );
-            $this->setInstalledScanResult($scanResult);
+            $this->setInstalledScanResult($scanResult, $server);
         }
 
         if ($this->isModManagerTimingEnabled()) {
@@ -2941,10 +2946,10 @@ class ModManagerPage extends Page implements HasTable
                     $operations = app(InstalledOperationManager::class);
                     $snapshot = $operations->installedTabCacheSnapshot($server, $type, $scanCacheKey);
                     $scanResult = InstalledScanResult::fromCache($snapshot['scan_result']);
+                    $this->setInstalledScanResult($scanResult, $server);
                     $installedMods = $this->getInstalledModsMetadata();
                     $unknownFiles = $scanResult === null ? [] : $scanResult->unknownFiles;
                     $this->unknownFiles = $unknownFiles;
-                    $this->setInstalledScanResult($scanResult);
 
                     $scanState = $snapshot['scan'];
 
@@ -5500,6 +5505,9 @@ class ModManagerPage extends Page implements HasTable
         // the provider caches and queues missing or stale entries.
         $updatesDue = $this->nextInstalledUpdateCheck !== null && now()->getTimestamp() >= $this->nextInstalledUpdateCheck;
         if ($before !== $this->installedInventorySignature || $updatesDue) {
+            if ($type->usesArchiveMetadata() && $before !== $this->installedInventorySignature) {
+                $this->forgetInstalledModsMetadata();
+            }
             $this->nextInstalledUpdateCheck = null;
             $this->forgetVersionCaches();
             $this->flushCachedTableRecords();

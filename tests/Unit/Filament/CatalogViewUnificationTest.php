@@ -32,6 +32,7 @@ use Kazaminosuke\ModManager\Filament\Components\ModpackCatalogTable;
 use Kazaminosuke\ModManager\Filament\Server\Pages\MinecraftDatapackPage;
 use Kazaminosuke\ModManager\Filament\Server\Pages\MinecraftResourcePackPage;
 use Kazaminosuke\ModManager\Filament\Server\Pages\ModManagerPage;
+use Kazaminosuke\ModManager\Jobs\BackgroundJob;
 use Kazaminosuke\ModManager\Providers\ModManagerServiceProvider;
 use Kazaminosuke\ModManager\Services\InstalledOperationManager;
 use Kazaminosuke\ModManager\Services\InstalledProjectService;
@@ -41,6 +42,7 @@ use Kazaminosuke\ModManager\Services\VersionLookupCoordinator;
 use Kazaminosuke\ModManager\Sources\CurseForgeSource;
 use Kazaminosuke\ModManager\Sources\ModrinthSource;
 use Kazaminosuke\ModManager\Support\CacheProfile;
+use Kazaminosuke\ModManager\Support\CacheVersion;
 use Kazaminosuke\ModManager\Support\CatalogTileColumns;
 use Kazaminosuke\ModManager\Support\CurseForgeFile;
 use Kazaminosuke\ModManager\Support\InstalledMetadataDocument;
@@ -696,6 +698,57 @@ final class CatalogViewUnificationTest extends TestCase
         self::assertSame(2, $peeks);
         self::assertStringContainsString('data-mmr-swr-row-action="update"', $page->html());
         $page->assertDontSee('0.6.0 → 0.7.0');
+    }
+
+    public function test_passive_installed_poll_refreshes_metadata_when_file_observation_is_unchanged(): void
+    {
+        $this->freezeTime();
+        $this->fakeCatalogSources();
+        $this->bindStubDaemonFileRepository(includeInstalledMetadata: true);
+        $this->configureServerPanelFor(ProjectType::Mod);
+        $server = Filament::getTenant();
+        assert($server instanceof Server);
+        $service = app(InstalledProjectService::class);
+        $fingerprint = $service->probeDirectory($server, app(DaemonFileRepository::class), ProjectType::Mod);
+        $scan = InstalledScanResult::success([], 2, directoryFingerprint: $fingerprint);
+        $scanKey = $service->getHashScanCacheKey($server, ProjectType::Mod);
+        cache()->put($scanKey, $scan->toCachePayload(), 3600);
+
+        app(ModrinthSource::class)->primeProjects(['AANobbMI' => ['title' => 'Sodium', 'slug' => 'sodium']]);
+        app(CurseForgeSource::class)->primeProjects(['394468' => ['title' => 'Lithium', 'slug' => 'lithium']]);
+        $versions = $this->createStub(VersionLookupCoordinator::class);
+        $versions->method('peekInstalled')->willReturn(new LatestVersionLookupResult(versionsByKey: [
+            'modrinth:AANobbMI' => [
+                'id' => 'new-release', 'version_number' => '0.7.0',
+                'files' => [['filename' => 'sodium.jar', 'url' => 'https://example.test/sodium.jar']],
+            ],
+        ]));
+        $this->app->instance(VersionLookupCoordinator::class, $versions);
+
+        $page = Livewire::test(ModManagerPage::class)->set('activeTab', 'installed')
+            ->assertSet('pollInstalledOperations', false);
+        self::assertStringContainsString('data-mmr-swr-row-action="update"', $page->html());
+
+        $prefix = "installed_metadata_display:v2:{$server->id}:mod:";
+        $metadata = cache()->get($prefix.CacheVersion::hydration($server));
+        self::assertIsArray($metadata);
+        $old = null;
+        foreach ($metadata as &$row) {
+            if ($row['project_id'] === 'AANobbMI') {
+                $old = $row['version_id'];
+                $row['version_id'] = 'new-release';
+                $row['version_number'] = '0.7.0';
+            }
+        }
+        unset($row);
+        self::assertSame('v1', $old);
+        CacheVersion::bumpHydration($server);
+        cache()->put($prefix.CacheVersion::hydration($server), $metadata, 3600);
+
+        $page->call('pollInstalledChanges')->assertSet('pollInstalledOperations', false);
+        self::assertStringNotContainsString('data-mmr-swr-row-action="update"', $page->html());
+        self::assertSame($scan->toCachePayload(), cache()->get($scanKey));
+        self::assertNotContains(BackgroundJob::SCAN, array_column(app(PluginBackgroundRunner::class)->spawned, 'type'));
     }
 
     public function test_installed_update_becomes_visible_while_another_provider_is_still_checking(): void
