@@ -74,10 +74,10 @@ final class InstalledScanResult
      * Apply one managed file change (install, update, or removal) without a
      * rescan. The count follows the directory: a filename that was not on
      * disk adds a file, a removed one drops it, and replacing a file in place
-     * changes nothing. Keep freshness, but discard the old directory digest:
-     * the next listing check must establish a new baseline.
+     * changes nothing. Keep freshness, and discard the old directory digest
+     * unless the mutation proved a new one.
      */
-    public function withFileChange(?string $addedFilename, ?string $removedFilename, bool $addedExisted): self
+    public function withFileChange(?string $addedFilename, ?string $removedFilename, bool $addedExisted, ?string $verifiedFingerprint = null): self
     {
         $unknownFiles = $this->unknownFiles;
         $diskFileCount = $this->diskFileCount;
@@ -107,6 +107,7 @@ final class InstalledScanResult
             cacheHit: $this->cacheHit,
             failure: $this->failure,
             checkedAt: $this->checkedAt,
+            directoryFingerprint: $verifiedFingerprint,
         );
     }
 
