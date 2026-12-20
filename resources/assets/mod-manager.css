@@ -1,14 +1,19 @@
 .mcloader-badge .fi-icon{width:1em!important;height:1em!important;}
-.mmr-table-scroll-ctn .fi-ta-main{display:flex;flex-direction:column;height:calc(var(--mmr-viewport-height, 100dvh) - var(--mmr-table-top, 24rem) - var(--mmr-table-bottom, 2rem));min-height:15rem;}
+.mmr-table-scroll-ctn .fi-ta-main{display:flex;flex-direction:column;height:max(0px,calc(var(--mmr-viewport-height, 100dvh) - var(--mmr-table-top, min(24rem, 45dvh)) - var(--mmr-table-bottom, 2rem)));min-height:0;overflow:auto;container:mmr-table/size;}
 .mmr-table-scroll-ctn{container-type:inline-size;}
 .mmr-table-scroll-ctn .mmr-project-icon-cell .fi-ta-image img{display:block;inline-size:4.5cqi;height:auto!important;block-size:auto!important;aspect-ratio:1;object-fit:cover;}
 .mmr-table-scroll-ctn .fi-ta-main>*{flex:0 0 auto;}
 .mmr-table-scroll-ctn .fi-ta-content-ctn,.mmr-table-scroll-ctn .fi-ta-empty-state{flex:1 1 auto;min-height:0;}
 .mmr-table-scroll-ctn .fi-ta-content-ctn{overflow-y:auto;}
+/* On very short viewports, keep the toolbar, rows, and pager reachable with
+   one scrollbar on the table card instead of an inner and an outer one. */
+@container mmr-table (height < 12rem){
+    .mmr-table-scroll-ctn .fi-ta-content-ctn{flex:1 0 auto;overflow:visible;}
+}
 .mmr-table-scroll-ctn .fi-ta-content-ctn:has(>.fi-ta-table-loading-ctn){display:flex;flex-direction:column;}
 .mmr-table-scroll-ctn .fi-ta-table-loading-ctn{flex:1 1 auto;height:100%;min-height:8rem;}
 .mmr-table-scroll-ctn .fi-ta-empty-state{display:flex;align-items:center;justify-content:center;}
-.mmr-table-scroll-ctn .fi-ta-main:has(>.mmr-installed-scan-pending){height:auto;min-height:0;}
+.mmr-table-scroll-ctn .fi-ta-main:has(>.mmr-installed-scan-pending){height:auto;overflow:visible;container-type:normal;}
 .mmr-table-scroll-ctn .fi-ta-main:has(>.mmr-installed-scan-pending)>.fi-ta-content-ctn{display:none;}
 .mmr-installed-scan-pending{display:flex;align-items:center;gap:.5rem;padding:1rem;}
 .fi-ta-split.mmr-tile-stats{flex-wrap:wrap;gap:.25rem .75rem;}
@@ -33,7 +38,7 @@
 .mmr-table-scroll-ctn .mmr-pagination-placeholder-icon{transform:scaleX(-1);}
 .mmr-catalog-sort-toolbar{width:12rem;min-width:10rem;}
 .mmr-table-scroll-ctn [data-mmr-active-filters="0"] .fi-icon-btn-badge-ctn{display:none;}
-@media (max-width:40rem){.mmr-table-scroll-ctn .fi-ta-main{min-height:36rem;}.mmr-table-scroll-ctn .fi-ta-header-toolbar>div:last-child{width:100%;max-width:100%;flex:1 1 100%;flex-wrap:wrap;}.mmr-catalog-sort-toolbar{width:min(100%,10rem);min-width:8rem;}}
+@media (max-width:40rem){.mmr-table-scroll-ctn .fi-ta-header-toolbar>div:last-child{width:100%;max-width:100%;flex:1 1 100%;flex-wrap:wrap;}.mmr-catalog-sort-toolbar{width:min(100%,10rem);min-width:8rem;}}
 .mmr-table-scroll-ctn .fi-ta-table>thead{position:sticky;top:0;z-index:1;}
 .mmr-table-scroll-ctn .mmr-row-action{flex-shrink:0;}
 .mmr-table-scroll-ctn .mmr-row-action[data-mmr-swr-row-action-color="info"]{color:rgb(59 130 246);}
