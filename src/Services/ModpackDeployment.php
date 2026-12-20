@@ -419,13 +419,20 @@ final class ModpackDeployment
         if (!is_array($metadata['installed_mods'] ?? null)) {
             throw new ModpackException('The individual mod inventory is unreadable.');
         }
+        $directory = $this->listing($server, $repo, 'mods');
         $files = [];
         $projects = [];
         foreach ($metadata['installed_mods'] as $mod) {
             if (($mod['managed_by'] ?? null) !== 'catalog' || !is_string($mod['filename'] ?? null)) {
                 continue;
             }
-            $path = 'mods/'.$mod['filename'];
+            // The lightweight scan metadata can lag an external removal.
+            // A catalog record alone is not an active duplicate on disk.
+            $listed = $directory[strtolower($mod['filename'])] ?? null;
+            if ($listed === null) {
+                continue;
+            }
+            $path = 'mods/'.$listed['name'];
             $files[strtolower($path)] = true;
             $source = $mod['source'] ?? null;
             $projectId = $mod['project_id'] ?? null;
