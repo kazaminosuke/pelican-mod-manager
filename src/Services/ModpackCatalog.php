@@ -35,6 +35,8 @@ final class ModpackCatalog
 
     public const PAGE_SIZE = 20;
 
+    public const CATALOG_PAGE_LIMIT = 500;
+
     /** @return array<string, string> */
     public function providers(): array
     {
@@ -77,7 +79,7 @@ final class ModpackCatalog
         ?string $loader = null,
     ): array {
         $query = mb_substr(trim($query), 0, 100);
-        $page = min(500, max(1, $page));
+        $page = min(self::CATALOG_PAGE_LIMIT, max(1, $page));
         $minecraft = is_string($minecraft) && preg_match('/^\d+(?:\.\d+){1,2}$/D', $minecraft) === 1 ? $minecraft : null;
         $loader = in_array($loader, ['forge', 'neoforge', 'fabric', 'quilt'], true) ? $loader : null;
 
@@ -128,7 +130,7 @@ final class ModpackCatalog
             $hits[] = $hit;
         }
 
-        return ['hits' => $hits, 'total_hits' => min((int) $result['total_hits'], 10000), 'error' => false];
+        return ['hits' => $hits, 'total_hits' => min((int) $result['total_hits'], self::CATALOG_PAGE_LIMIT * self::PAGE_SIZE), 'error' => false];
     }
 
     public static function externalProjectUrl(

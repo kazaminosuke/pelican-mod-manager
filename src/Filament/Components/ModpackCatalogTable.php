@@ -254,7 +254,23 @@ final class ModpackCatalogTable extends Component implements HasActions, HasSche
                 $minecraft = $hasFilters ? $this->selectedMinecraftFilter() : null;
                 $loader = $hasFilters ? $this->selectedLoaderFilter() : null;
 
+                $pageName = $this->getTablePaginationPageName();
+                $requestedPage = $page;
+                // Providers without server-side paging return one bounded list.
+                $page = $hasFilters ? min(ModpackCatalog::CATALOG_PAGE_LIMIT, max(1, $page)) : 1;
                 $result = $this->searchPage($provider, (string) ($search ?? ''), $page, $minecraft, $loader);
+                if (!$result['error']) {
+                    $lastPage = max(1, (int) ceil($result['total_hits'] / ModpackCatalog::PAGE_SIZE));
+                    if ($page > $lastPage) {
+                        $page = $lastPage;
+                        if ($result['total_hits'] > 0) {
+                            $result = $this->searchPage($provider, (string) ($search ?? ''), $page, $minecraft, $loader);
+                        }
+                    }
+                }
+                if ($page !== $requestedPage) {
+                    $this->paginators[$pageName] = $page;
+                }
                 $this->lastSearchErrored = $result['error'];
 
                 $keyName = ArrayRecord::getKeyName();
@@ -273,6 +289,7 @@ final class ModpackCatalogTable extends Component implements HasActions, HasSche
                     $result['total_hits'],
                     ModpackCatalog::PAGE_SIZE,
                     $page,
+                    ['pageName' => $pageName],
                 );
             })
             ->deferLoading(false)

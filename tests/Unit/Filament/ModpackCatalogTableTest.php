@@ -396,6 +396,47 @@ final class ModpackCatalogTableTest extends TestCase
         self::assertSame(10, $server->get('serverId'));
     }
 
+    public function test_single_version_filter_resets_page_and_keeps_compatible_results_visible(): void
+    {
+        Http::fake([
+            'api.modrinth.com/v2/tag/game_version' => Http::response([
+                ['version' => '1.21.4', 'version_type' => 'release'],
+            ]),
+            'api.modrinth.com/v2/search*' => static function ($request) {
+                $facets = json_decode($request['facets'], true, 512, JSON_THROW_ON_ERROR);
+                $filtered = in_array(['versions:1.21.4'], $facets, true);
+
+                return Http::response([
+                    'hits' => $filtered && (int) $request['offset'] !== 0 ? [] : [[
+                        'project_id' => $filtered ? 'FilteredPack' : 'AllPack',
+                        'title' => $filtered ? 'Compatible version fixture' : 'Unfiltered pack fixture',
+                    ]],
+                    'total_hits' => $filtered ? 1 : 43,
+                ]);
+            },
+        ]);
+        $table = Livewire::test(ModpackCatalogTable::class, [
+            'provider' => ModpackProvider::Modrinth->value,
+            'targetStatePath' => 'data.mm_project',
+        ]);
+        $pageName = $table->instance()->getTablePaginationPageName();
+
+        $table->call('setPage', 2, $pageName)
+            ->set('tableDeferredFilters.catalog_version.value', '1.21.4')
+            ->call('applyTableFilters')
+            ->assertSee('Compatible version fixture')
+            ->assertSet('paginators.'.$pageName, 1);
+
+        // A back/forward or direct page request can still exceed the filtered
+        // range. Clamp it here, not just when Apply resets the page.
+        $table->call('setPage', 2, $pageName)
+            ->assertSee('Compatible version fixture')
+            ->assertSet('paginators.'.$pageName, 1);
+        Http::assertSent(static fn ($request): bool => str_contains($request->url(), '/search')
+            && (int) $request['offset'] === 0
+            && str_contains($request['facets'], 'versions:1.21.4'));
+    }
+
     public function test_explicit_all_version_filter_omits_minecraft_version_constraint(): void
     {
         Http::fake([
