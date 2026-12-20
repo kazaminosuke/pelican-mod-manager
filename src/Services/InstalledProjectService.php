@@ -2277,14 +2277,6 @@ class InstalledProjectService
         ProjectSourceKey $source = ProjectSourceKey::Modrinth,
         array $fileDetails = [],
     ): bool {
-        try {
-            $folder = $this->resolveMetadataFolder($server, $fileRepository, $type);
-        } catch (Exception $exception) {
-            report($exception);
-
-            return false;
-        }
-
         $entry = [
             'source' => $source->value,
             'project_id' => $projectId,
@@ -2306,6 +2298,20 @@ class InstalledProjectService
         // file_signature / hashes let the next scan trust this file without
         // downloading it again.
         $entry += array_intersect_key($fileDetails, ['file_signature' => true, 'hashes' => true, 'date_published' => true]);
+
+        return $this->upsertInstalledMetadataEntry($server, $fileRepository, $entry, $type);
+    }
+
+    /** @param array<string, mixed> $entry */
+    public function upsertInstalledMetadataEntry(Server $server, DaemonFileRepository $fileRepository, array $entry, ?ProjectType $type = null): bool
+    {
+        try {
+            $folder = $this->resolveMetadataFolder($server, $fileRepository, $type);
+        } catch (Exception $exception) {
+            report($exception);
+
+            return false;
+        }
 
         return $this->metadataRepository->mutate(
             $server,

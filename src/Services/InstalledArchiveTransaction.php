@@ -72,7 +72,7 @@ class InstalledArchiveTransaction
         $document = $metadataSession?->document()
             ?? $this->authoritativeDocument($server, $fileRepository, $type);
 
-        $this->assertInstalledSelection($document, $source, $projectId, $installedMod);
+        $originalInstalledMod = $this->matchInstalledSelection($document, $source, $projectId, $installedMod);
         $this->assertFilenameAvailable($document, $source, $projectId, $newFilename);
 
         $destination = $this->wings->findListedFile($fileRepository, $server, $folder, $newFilename);
@@ -214,7 +214,7 @@ class InstalledArchiveTransaction
                         );
                         $backupFilename = null;
 
-                        $this->restoreInstalledMetadata($server, $fileRepository, $installedMod, $type, $metadataSession);
+                        $this->restoreInstalledMetadata($server, $fileRepository, $originalInstalledMod, $type, $metadataSession);
 
                         throw $deleteException;
                     }
@@ -398,23 +398,10 @@ class InstalledArchiveTransaction
             return;
         }
 
-        $source = ProjectSourceKey::tryFrom((string) ($installedMod['source'] ?? '')) ?? ProjectSourceKey::Modrinth;
-
-        if (!$this->commitMetadataEntry(
-            $server,
-            $fileRepository,
-            $this->requiredString($installedMod, 'project_id'),
-            $this->firstRequiredString($installedMod, ['project_slug', 'slug']),
-            $this->firstRequiredString($installedMod, ['project_title', 'title']),
-            $this->requiredString($installedMod, 'version_id'),
-            $this->firstRequiredString($installedMod, ['version_number', 'versionNumber']),
-            $this->safeFilename($this->requiredString($installedMod, 'filename')),
-            $this->optionalString($installedMod['author'] ?? null),
-            $type,
-            $source,
-            $metadataSession,
-            array_intersect_key($installedMod, ['file_signature' => true, 'hashes' => true, 'date_published' => true]),
-        )) {
+        $saved = $metadataSession === null
+            ? $this->projects->upsertInstalledMetadataEntry($server, $fileRepository, $installedMod, $type)
+            : $metadataSession->upsert($installedMod);
+        if (!$saved) {
             report(new Exception('Failed to restore old mod metadata during rollback'));
         }
     }
@@ -520,13 +507,16 @@ class InstalledArchiveTransaction
         return $result->document;
     }
 
-    /** @param array<string, mixed>|null $expected */
-    private function assertInstalledSelection(
+    /**
+     * @param array<string, mixed>|null $expected
+     * @return array<string, mixed>|null
+     */
+    private function matchInstalledSelection(
         InstalledMetadataDocument $document,
         ProjectSourceKey $source,
         string $projectId,
         ?array $expected,
-    ): void {
+    ): ?array {
         $current = null;
         foreach ($document->installedMods() as $record) {
             if (($record['source'] ?? null) === $source->value && ($record['project_id'] ?? null) === $projectId) {
@@ -536,7 +526,7 @@ class InstalledArchiveTransaction
         }
 
         if ($current === null && $expected === null) {
-            return;
+            return null;
         }
 
         if ($current !== null && $expected !== null
@@ -544,7 +534,7 @@ class InstalledArchiveTransaction
             && ($expected['project_id'] ?? null) === $projectId
             && ($expected['version_id'] ?? null) === ($current['version_id'] ?? null)
             && ($expected['filename'] ?? null) === ($current['filename'] ?? null)) {
-            return;
+            return $current;
         }
 
         // Another operation may have committed while this caller was waiting
