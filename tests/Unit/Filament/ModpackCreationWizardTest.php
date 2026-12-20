@@ -375,7 +375,12 @@ final class ModpackCreationWizardTest extends TestCase
         self::assertSame('completed', $state?->status, (string) ($state?->result['message'] ?? ''));
         self::assertSame('backup-42', $state->result['backup']);
         self::assertFalse(Backup::query()->where('uuid', 'backup-42')->firstOrFail()->is_locked);
-        self::assertCount($manual ? 2 : 1, Http::recorded(fn ($request) => $request->url() === 'https://edge.forgecdn.net/job-pack.zip'));
+        self::assertCount(1, Http::recorded(fn ($request) => $request->url() === 'https://edge.forgecdn.net/job-pack.zip'));
+        if ($manual) {
+            // The dependency resume may reuse the archive but still resolves the
+            // selected file through the official metadata API.
+            self::assertCount(2, Http::recorded(fn ($request) => $request->url() === 'https://api.curseforge.com/v1/mods/285109/files/4612979'));
+        }
         self::assertSame('default-v2', $wings->files['config/old.toml']);
         self::assertArrayNotHasKey('mods/old.bin', $wings->files);
         self::assertNull($workflow->review($server));
