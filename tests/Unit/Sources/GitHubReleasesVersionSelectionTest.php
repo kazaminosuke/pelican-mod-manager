@@ -181,8 +181,11 @@ class GitHubReleasesVersionSelectionTest extends TestCase
 
     #[TestWith([false])]
     #[TestWith([true])]
-    public function test_repository_lookup_failure_is_preserved_for_every_spelling_of_its_name(bool $graphql): void
-    {
+    #[TestWith([false, true])]
+    public function test_repository_lookup_failure_is_preserved_for_every_spelling_of_its_name(
+        bool $graphql,
+        bool $invalidSuccessBody = false,
+    ): void {
         app()->instance(ExceptionHandler::class, $this->createStub(ExceptionHandler::class));
         if ($graphql) {
             config()->set('pelican-mod-manager.github_token', 'fixture-token');
@@ -202,7 +205,9 @@ class GitHubReleasesVersionSelectionTest extends TestCase
             ])]);
         } else {
             Http::fake([
-                'https://api.github.com/repos/example/failing/releases*' => Http::response(null, 503),
+                'https://api.github.com/repos/example/failing/releases*' => $invalidSuccessBody
+                    ? Http::response(['message' => 'Provider temporarily unavailable'])
+                    : Http::response(null, 503),
                 'https://api.github.com/repos/example/healthy/releases*' => Http::response([
                     ['tag_name' => 'v2', 'assets' => [$this->asset('plugin.jar')]],
                 ]),
@@ -229,6 +234,20 @@ class GitHubReleasesVersionSelectionTest extends TestCase
         self::assertSame($latest->versions(), $preview->versions());
         self::assertSame($latest->unresolvedKeys(), $preview->unresolvedKeys());
         Http::assertSentCount($graphql ? 1 : 3);
+    }
+
+    #[TestWith(['{"message":"Upstream temporarily unavailable"}'])]
+    #[TestWith(['{}'])]
+    #[TestWith(['{"0":{"tag_name":"v1","assets":[]}}'])]
+    public function test_release_list_rejects_non_list_200_response(string $body): void
+    {
+        Http::fake(['https://api.github.com/repos/example/project/releases*' => Http::response(
+            $body, 200, ['Content-Type' => 'application/json'],
+        )]);
+
+        $this->expectException(\Exception::class);
+        $this->expectExceptionMessage('Invalid GitHub response');
+        $this->source->getVersionsAuthoritatively('example/project', new Server(), ProjectType::Plugin);
     }
 
     public function test_no_published_versions_and_invalid_repository_are_empty_without_extra_requests(): void
