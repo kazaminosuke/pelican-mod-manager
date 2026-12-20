@@ -633,6 +633,79 @@ class ScanPerformanceAndResilienceTest extends TestCase
         self::assertSame(['plugins/retry.jar', 'plugins/library.jar', 'plugins/retry.jar'], $service->reads);
     }
 
+    public function test_scan_does_not_cache_bytes_that_differ_in_size_from_the_listed_file(): void
+    {
+        $this->bootContainer();
+        $jar = $this->buildJar('Pending', '1.2.3', 'Tester');
+        $lookedUp = [];
+        $spigot = Mockery::mock(SpigotSource::class);
+        $spigot->shouldReceive('isConfigured', 'supportsProjectType')->andReturnTrue();
+        $spigot->shouldReceive('supportsHashLookup')->andReturnFalse();
+        $spigot->shouldReceive('identifyFromArchiveMetadata')->andReturnUsing(static function (array $metadata) use (&$lookedUp): ?array {
+            $lookedUp[] = $metadata['filename'];
+
+            return null;
+        });
+        $registry = Mockery::mock(ProjectSourceRegistry::class);
+        $registry->shouldReceive('availableFor')->andReturn([$spigot]);
+        $registry->shouldReceive('get')->with(ProjectSourceKey::Spigot)->andReturn($spigot);
+
+        $listing = [['name' => 'retry.jar', 'size' => strlen($jar), 'modified' => 'now', 'file' => true]];
+        $doc = InstalledMetadataDocument::empty();
+        $repo = Mockery::mock(InstalledMetadataRepository::class);
+        $repo->shouldReceive('read')->andReturnUsing(static function () use (&$doc): InstalledMetadataReadResult {
+            return new InstalledMetadataReadResult($doc, InstalledMetadataReadStatus::Current);
+        });
+        $repo->shouldReceive('mutate')->andReturnUsing(static function ($server, $files, $folder, Closure $apply) use (&$doc): bool {
+            $doc = $apply($doc);
+
+            return true;
+        });
+        $service = new class($registry, $repo, $jar) extends InstalledProjectService
+        {
+            public ?object $nextRetryStream = null;
+
+            public array $reads = [];
+
+            public function __construct(ProjectSourceRegistry $registry, InstalledMetadataRepository $repo, private readonly string $jar)
+            {
+                parent::__construct($registry, $repo);
+            }
+
+            protected function openDaemonFileStream(DaemonFileRepository $fileRepository, Server $server, string $path): object
+            {
+                $this->reads[] = $path;
+                if ($path === 'plugins/retry.jar' && $this->nextRetryStream !== null) {
+                    $stream = $this->nextRetryStream;
+                    $this->nextRetryStream = null;
+
+                    return $stream;
+                }
+
+                return Utils::streamFor($path === 'plugins/library.jar' ? 'not a plugin' : $this->jar);
+            }
+        };
+
+        $server = new Server();
+        $server->forceFill(['id' => 126]);
+        $files = Mockery::mock(DaemonFileRepository::class);
+        $files->shouldReceive('setServer')->with($server)->andReturnSelf();
+        $files->shouldReceive('getDirectory')->with('plugins')->andReturn($listing);
+        // A complete valid response for a newer archive at the same path.
+        $service->nextRetryStream = Utils::streamFor($this->buildJar('Replacement', '2.0.0', 'A different author'.str_repeat('!', 64)));
+
+        $result = $service->scanAndImportModsResult($server, $files, ProjectType::Plugin);
+        $entries = array_column($doc->unresolvedFiles(), null, 'filename');
+        self::assertArrayNotHasKey('last_checked_at', $entries['retry.jar']);
+        self::assertArrayNotHasKey('hashes', $entries['retry.jar']);
+        self::assertSame('hash_computation_partial_failure', $result->failure);
+        self::assertSame([], $lookedUp);
+
+        self::assertTrue($service->scanAndImportModsResult($server, $files, ProjectType::Plugin, revalidate: true)->successful);
+        self::assertSame(['retry.jar'], $lookedUp);
+        self::assertSame(['plugins/retry.jar', 'plugins/retry.jar'], $service->reads);
+    }
+
     /** @return array{0: Container, 1: CacheRepository} */
     private function bootContainer(): array
     {

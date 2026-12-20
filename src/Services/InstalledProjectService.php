@@ -813,11 +813,17 @@ class InstalledProjectService
                 $reportProgress($displayProgress, $totalDiskFiles);
             };
 
+            $expectedSizes = [];
+            foreach ($filesNeedingHash as $filename) {
+                $expectedSizes[$filename] = $filesToResolve[$filename]['file_signature']['size'] ?? null;
+            }
+
             $this->computeScanHashesBatch(
                 $fileRepository,
                 $server,
                 $folder,
                 $filesNeedingHash,
+                $expectedSizes,
                 $shouldExtractDescriptors,
                 $computeMurmur2,
                 $hashesByFilename,
@@ -1580,6 +1586,7 @@ class InstalledProjectService
      * second time from Wings.
      *
      * @param  array<int, string>  $filenames
+     * @param  array<string, int|null>  $expectedSizes
      * @param  array<string, array{murmur2?: string, sha512?: string, sha256?: string}>  $hashesByFilename
      * @param  array<string, BukkitPluginDescriptor|null>  $preextractedDescriptors
      * @param  array<int, string>  $hashFailures
@@ -1591,6 +1598,7 @@ class InstalledProjectService
         Server $server,
         string $folder,
         array $filenames,
+        array $expectedSizes,
         bool $extractPluginDescriptors,
         bool $computeMurmur2,
         array &$hashesByFilename,
@@ -1605,6 +1613,7 @@ class InstalledProjectService
                 $server,
                 $folder,
                 $filenames,
+                $expectedSizes,
                 $extractPluginDescriptors,
                 $computeMurmur2,
                 $hashesByFilename,
@@ -1626,28 +1635,34 @@ class InstalledProjectService
             $extractDescriptor = $extractPluginDescriptors && str_ends_with(strtolower($filename), '.jar');
 
             try {
-                if ($extractDescriptor && !$this->hasCustomHashComputationOverride()) {
+                $byteCount = null;
+                $descriptor = null;
+                if ($this->hasCustomHashComputationOverride()) {
+                    $hashes = $this->computeDaemonFileHashes($fileRepository, $server, $path);
+                } elseif ($extractDescriptor) {
                     [$hashes, $descriptor] = $this->computeDaemonFileHashesAndDescriptor(
                         $fileRepository,
                         $server,
                         $path,
                         $filename,
                         $computeMurmur2,
+                        $byteCount,
                     );
-                    $hashesByFilename[$filename] = $hashes;
-                    $preextractedDescriptors[$filename] = $descriptor;
-                } elseif (!$computeMurmur2 && !$this->hasCustomHashComputationOverride()) {
-                    $hashesByFilename[$filename] = $this->computeDaemonFileCryptoHashes(
-                        $fileRepository,
-                        $server,
-                        $path,
-                    );
+                } elseif (!$computeMurmur2) {
+                    $hashes = $this->computeDaemonFileCryptoHashes($fileRepository, $server, $path, $byteCount);
                 } else {
-                    $hashesByFilename[$filename] = $this->computeDaemonFileHashes(
-                        $fileRepository,
-                        $server,
-                        $path,
-                    );
+                    $hashes = $this->computeDaemonFileHashesWithSize($fileRepository, $server, $path, $byteCount);
+                }
+
+                $expectedSize = $expectedSizes[$filename] ?? null;
+                if ($expectedSize !== null && $byteCount !== null && $byteCount !== $expectedSize) {
+                    $preextractedDescriptors[$filename] = null;
+                    throw new Exception("Installed file size changed during scan [{$filename}].");
+                }
+
+                $hashesByFilename[$filename] = $hashes;
+                if ($extractDescriptor && !$this->hasCustomHashComputationOverride()) {
+                    $preextractedDescriptors[$filename] = $descriptor;
                 }
             } catch (Exception $exception) {
                 report($exception);
@@ -1682,6 +1697,7 @@ class InstalledProjectService
      * before unlinking each temp file.
      *
      * @param  array<int, string>  $filenames
+     * @param  array<string, int|null>  $expectedSizes
      * @param  array<string, array{murmur2?: string, sha512?: string, sha256?: string}>  $hashesByFilename
      * @param  array<string, BukkitPluginDescriptor|null>  $preextractedDescriptors
      * @param  array<int, string>  $hashFailures
@@ -1693,6 +1709,7 @@ class InstalledProjectService
         Server $server,
         string $folder,
         array $filenames,
+        array $expectedSizes,
         bool $extractPluginDescriptors,
         bool $computeMurmur2,
         array &$hashesByFilename,
@@ -1770,6 +1787,11 @@ class InstalledProjectService
                         throw new Exception("Wings did not return a complete file for [{$filename}].");
                     }
 
+                    $expectedSize = $expectedSizes[$filename] ?? null;
+                    if ($expectedSize !== null && filesize($tmp) !== $expectedSize) {
+                        $preextractedDescriptors[$filename] = null;
+                        throw new Exception("Installed file size changed during scan [{$filename}].");
+                    }
                     $hashesByFilename[$filename] = $this->computeLocalFileHashes($tmp, $computeMurmur2);
 
                     if ($extractPluginDescriptors && str_ends_with(strtolower($filename), '.jar')) {
@@ -2069,12 +2091,22 @@ class InstalledProjectService
      */
     protected function computeDaemonFileHashes(DaemonFileRepository $fileRepository, Server $server, string $path): array
     {
+        $byteCount = null;
+
+        return $this->computeDaemonFileHashesWithSize($fileRepository, $server, $path, $byteCount);
+    }
+
+    /** @return array{murmur2: string, sha512: string, sha256: string} */
+    private function computeDaemonFileHashesWithSize(DaemonFileRepository $fileRepository, Server $server, string $path, ?int &$byteCount): array
+    {
+        $byteCount = 0;
         $sha512 = hash_init('sha512');
         $sha256 = hash_init('sha256');
 
         $murmur2 = CurseForgeFingerprint::hashStream(
             fn () => $this->openDaemonFileStream($fileRepository, $server, $path),
-            static function (string $chunk) use ($sha512, $sha256): void {
+            static function (string $chunk) use ($sha512, $sha256, &$byteCount): void {
+                $byteCount += strlen($chunk);
                 hash_update($sha512, $chunk);
                 hash_update($sha256, $chunk);
             },
@@ -2093,8 +2125,9 @@ class InstalledProjectService
      *
      * @return array{sha512: string, sha256: string}
      */
-    protected function computeDaemonFileCryptoHashes(DaemonFileRepository $fileRepository, Server $server, string $path): array
+    protected function computeDaemonFileCryptoHashes(DaemonFileRepository $fileRepository, Server $server, string $path, ?int &$byteCount = null): array
     {
+        $byteCount = 0;
         $sha512 = hash_init('sha512');
         $sha256 = hash_init('sha256');
         $stream = $this->openDaemonFileStream($fileRepository, $server, $path);
@@ -2105,6 +2138,7 @@ class InstalledProjectService
                 if ($chunk === '') {
                     continue;
                 }
+                $byteCount += strlen($chunk);
                 hash_update($sha512, $chunk);
                 hash_update($sha256, $chunk);
             }
@@ -2130,7 +2164,9 @@ class InstalledProjectService
         string $path,
         string $filename,
         bool $computeMurmur2 = true,
+        ?int &$byteCount = null,
     ): array {
+        $byteCount = 0;
         $tmp = tempnam(sys_get_temp_dir(), 'pmm-scan-jar-');
         $jarPath = $tmp !== false ? $tmp.'.jar' : null;
         if ($tmp !== false) {
@@ -2146,7 +2182,8 @@ class InstalledProjectService
         $sha256 = hash_init('sha256');
 
         try {
-            $consumeChunk = static function (string $chunk) use ($sha512, $sha256, &$jarOut): void {
+            $consumeChunk = static function (string $chunk) use ($sha512, $sha256, &$jarOut, &$byteCount): void {
+                $byteCount += strlen($chunk);
                 hash_update($sha512, $chunk);
                 hash_update($sha256, $chunk);
                 if (is_resource($jarOut)) {
