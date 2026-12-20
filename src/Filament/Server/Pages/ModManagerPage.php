@@ -601,6 +601,10 @@ class ModManagerPage extends Page implements HasTable
 
     private function isSoleLivewirePoll(string $method): bool
     {
+        if (!app()->bound('request')) {
+            return false;
+        }
+
         $components = request()->input('components');
         $id = $this->getId();
         if (!is_array($components) || !is_string($id) || $id === '') {

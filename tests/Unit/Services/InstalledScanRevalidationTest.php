@@ -159,11 +159,6 @@ final class InstalledScanRevalidationTest extends TestCase
                 return 7;
             }
 
-            protected function currentLivewireCallMethods(): array
-            {
-                return ['pollInstalledChanges'];
-            }
-
             public function skipRender($html = null)
             {
                 return $this;
