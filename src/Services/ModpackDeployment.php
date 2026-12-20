@@ -649,7 +649,9 @@ final class ModpackDeployment
                 return ['temp' => $attemptTemp, ...$verified];
             } catch (Throwable $error) {
                 $this->wings->deleteQuietly($repo, $server, $directory, $attemptTemp);
-                $lastError = $error;
+                $lastError = $error instanceof ConnectionException || $error instanceof RequestException
+                    ? new ModpackException("Failed to read [$path].", 0, $error)
+                    : $error;
             }
         }
 
