@@ -74,13 +74,7 @@ final class ResourcePackService
         }
 
         $properties = $fileRepository->setServer($server)->getContent('server.properties');
-        $settings = [];
-        foreach (preg_split('/\r\n|\n|\r/', $properties) ?: [] as $line) {
-            if (preg_match('/^\s*(resource-pack(?:-sha1)?)\s*[=:]\s*(.*)$/', $line, $matches) === 1) {
-                // Java Properties re-escapes delimiters when Minecraft saves.
-                $settings[$matches[1]] = strtr(trim($matches[2]), ['\\:' => ':', '\\=' => '=', '\\\\' => '\\']);
-            }
-        }
+        $settings = ServerProperties::resourcePackValues($properties);
 
         return ($settings['resource-pack'] ?? '') === $installed['url']
             && strtolower($settings['resource-pack-sha1'] ?? '') === $installed['sha1']

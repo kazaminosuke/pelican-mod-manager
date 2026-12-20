@@ -21,6 +21,22 @@ final class ServerPropertiesTest extends TestCase
         );
     }
 
+    public function test_differently_cased_keys_do_not_replace_the_minecraft_properties(): void
+    {
+        self::assertSame(
+            "Resource-Pack=typo\nRESOURCE-PACK-SHA1=typo\nresource-pack=https://example.test/pack.zip\nresource-pack-sha1=hash\n",
+            ServerProperties::withResourcePack("Resource-Pack=typo\nRESOURCE-PACK-SHA1=typo\n", 'https://example.test/pack.zip', 'hash'),
+        );
+    }
+
+    public function test_updates_existing_colon_and_whitespace_values_without_duplicates(): void
+    {
+        self::assertSame(
+            "resource-pack : https://example.test/pack.zip\nresource-pack-sha1\thash\n",
+            ServerProperties::withResourcePack("resource-pack : old\nresource-pack-sha1\toldhash\n", 'https://example.test/pack.zip', 'hash'),
+        );
+    }
+
     public function test_adds_missing_values_using_the_existing_newline_style(): void
     {
         self::assertSame(
