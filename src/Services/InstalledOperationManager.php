@@ -8,6 +8,7 @@ use Illuminate\Container\Container;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Kazaminosuke\ModManager\Enums\ProjectType;
+use Kazaminosuke\ModManager\Exceptions\ModpackException;
 use Kazaminosuke\ModManager\Jobs\BackgroundJob;
 use Kazaminosuke\ModManager\Support\InstalledOperationLease;
 use Kazaminosuke\ModManager\Support\InstalledOperationState;
@@ -977,10 +978,13 @@ final class InstalledOperationManager
 
         $token = $selection['manual_token'] ?? bin2hex(random_bytes(16));
         $selection['manual_token'] = $token;
-        $this->cache->put($this->curseForgePlanKey($serverId), [
+        $saved = $this->cache->put($this->curseForgePlanKey($serverId), [
             'token' => $token, 'project_id' => $projectId, 'version_id' => $versionId,
             'selection' => $selection, 'files' => $files,
         ], self::MODPACK_WAIT_SECONDS);
+        if (!$saved) {
+            throw new ModpackException('The manual dependency plan could not be saved.');
+        }
         $state = $this->state($serverId, $type, self::OPERATION_MODPACK)
             ?? InstalledOperationState::queued(self::OPERATION_MODPACK, $serverId, $type);
         $this->put($state->waitingForFiles());

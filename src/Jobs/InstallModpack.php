@@ -164,6 +164,26 @@ final class InstallModpack
         $isCurseForge = $this->source === ModpackProvider::CurseForge->value;
         $isFtb = $this->source === ModpackProvider::Ftb->value;
         $resume = $this->selection['manual_token'] ?? null;
+        $recordFailure = function (Throwable $exception) use ($server, $type, $operations, $provisioning, $resume, $failProvisioning): void {
+            report($exception);
+            try {
+                $failProvisioning();
+                if ($provisioning !== null && $resume !== null) {
+                    $operations->clearCurseForgeModpack($this->serverId, $this->leaseToken, $this->claimEpoch);
+                }
+            } catch (Throwable $cleanupError) {
+                report($cleanupError);
+            }
+            $operations->fail(
+                $server,
+                $type,
+                InstalledOperationManager::OPERATION_MODPACK,
+                $exception instanceof ModpackException ? 'modpack_rejected' : 'modpack_failed',
+                ['message' => $exception->getMessage()],
+                $this->leaseToken,
+                $this->claimEpoch,
+            );
+        };
         $archiveHash = null;
         $file = null;
         $reviewArchive = null;
@@ -452,26 +472,17 @@ final class InstallModpack
             $selection['archive_sha256'] = $archiveHash;
             $selection['server_pack'] = false;
             $selection['artifact_id'] = $file['artifact_id'] ?? $file['version_id'];
-            if (isset($review['token']) && is_string($review['token'])) {
-                app(ModpackUpdateWorkflow::class)->extendTtl($server, $review['token'], 7 * 86400);
+            try {
+                if (isset($review['token']) && is_string($review['token'])) {
+                    app(ModpackUpdateWorkflow::class)->extendTtl($server, $review['token'], 7 * 86400);
+                }
+                $reviewArchive?->remember($temp, $archiveHash);
+                $operations->pauseCurseForgeModpack($this->serverId, $this->leaseToken, $this->projectId, $file['version_id'], $selection, $pending->files, $this->claimEpoch);
+            } catch (Throwable $pauseError) {
+                $recordFailure($pauseError);
             }
-            $reviewArchive?->remember($temp, $archiveHash);
-            $operations->pauseCurseForgeModpack($this->serverId, $this->leaseToken, $this->projectId, $file['version_id'], $selection, $pending->files, $this->claimEpoch);
         } catch (Throwable $exception) {
-            report($exception);
-            $failProvisioning();
-            if ($provisioning !== null && $resume !== null) {
-                $operations->clearCurseForgeModpack($this->serverId, $this->leaseToken, $this->claimEpoch);
-            }
-            $operations->fail(
-                $server,
-                $type,
-                InstalledOperationManager::OPERATION_MODPACK,
-                $exception instanceof ModpackException ? 'modpack_rejected' : 'modpack_failed',
-                ['message' => $exception->getMessage()],
-                $this->leaseToken,
-                $this->claimEpoch,
-            );
+            $recordFailure($exception);
         } finally {
             if (is_file($temp)) {
                 unlink($temp);
