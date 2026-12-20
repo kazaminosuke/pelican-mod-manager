@@ -130,11 +130,10 @@ final class ModManagerBrowserAssetsTest extends TestCase
         self::assertStringNotContainsString('[data-mmr-view-toggle]{order:', $css);
         self::assertStringContainsString('data-mmr-active-filters', $page);
         self::assertStringContainsString('[data-mmr-active-filters="0"] .fi-icon-btn-badge-ctn{display:none;}', $css);
-        self::assertStringContainsString("CatalogSelectFilter::make('catalog_version')", $page);
-        self::assertStringContainsString("CatalogSelectFilter::make('catalog_loader')", $page);
+        self::assertStringContainsString("SelectFilter::make('catalog_version')", $page);
+        self::assertStringContainsString("SelectFilter::make('catalog_loader')", $page);
         self::assertStringContainsString('->options(fn () => $this->getCatalogVersionFilterOptions())', $page);
         self::assertStringContainsString('CatalogFields::VERSION_ALL', $page);
-        self::assertStringContainsString('->activeCountExcludedValues(fn (): array => $this->catalogDefaultLoaderValues())', $page);
     }
 
     public function test_catalog_filters_are_compact_and_reuse_compatibility_as_placeholders(): void
@@ -146,7 +145,6 @@ final class ModManagerBrowserAssetsTest extends TestCase
         self::assertStringContainsString("->extraAttributes(['class' => 'fi-fixed-positioning-context'])", $page);
         self::assertStringContainsString('->placeholder(fn (): string => $this->catalogVersionFilterPlaceholder())', $page);
         self::assertStringContainsString("SelectFilter::make('catalog_version')", $page);
-        self::assertStringContainsString('->default(fn (): array => $this->catalogDefaultLoaderValues())', $page);
         self::assertStringContainsString('->displayFormat(fn (): ?string => $this->catalogDateDisplayFormat())', $page);
         self::assertStringContainsString("return app()->getLocale() === 'ja' ? 'Y年n月j日以降' : null;", $page);
         self::assertStringContainsString("return \$date->format('Y年n月j日').'以降';", $page);

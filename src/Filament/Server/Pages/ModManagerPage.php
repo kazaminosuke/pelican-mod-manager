@@ -67,7 +67,6 @@ use Kazaminosuke\ModManager\Exceptions\VersionSelectionException;
 use Kazaminosuke\ModManager\Facades\ModManager;
 use Kazaminosuke\ModManager\Filament\Actions\CatalogRowAction;
 use Kazaminosuke\ModManager\Filament\Components\ModpackCatalogTable;
-use Kazaminosuke\ModManager\Filament\Filters\CatalogSelectFilter;
 use Kazaminosuke\ModManager\Jobs\BackgroundJob;
 use Kazaminosuke\ModManager\Jobs\WarmCatalogSearch;
 use Kazaminosuke\ModManager\ModManagerPlugin;
@@ -3145,7 +3144,7 @@ class ModManagerPage extends Page implements HasTable
                 ],
             ))
             ->filters([
-                CatalogSelectFilter::make('catalog_version')
+                SelectFilter::make('catalog_version')
                     ->label(trans('pelican-mod-manager::strings.table.filters.minecraft_version'))
                     ->options(fn () => $this->getCatalogVersionFilterOptions())
                     ->placeholder(fn (): string => $this->catalogVersionFilterPlaceholder())
@@ -3159,18 +3158,12 @@ class ModManagerPage extends Page implements HasTable
                     ->searchable()
                     ->preload()
                     ->visible(fn () => $this->catalogFilterVisible() && $this->getCatalogVersionOptions() !== []),
-                CatalogSelectFilter::make('catalog_loader')
+                SelectFilter::make('catalog_loader')
                     ->label(trans('pelican-mod-manager::strings.table.filters.loader'))
                     ->options(fn () => $this->getCatalogLoaderFilterOptions())
                     ->placeholder(fn (): string => $this->catalogLoaderFilterPlaceholder())
                     ->multiple()
-                    ->default(fn (): array => $this->catalogDefaultLoaderValues())
-                    ->activeCountExcludedValues(fn (): array => $this->catalogDefaultLoaderValues())
-                    ->indicateUsing(fn (SelectFilter $filter, array $state): array => $this->catalogSelectionIndicators(
-                        $filter,
-                        $state,
-                        $this->catalogDefaultLoaderValues(),
-                    ))
+                    ->indicateUsing(fn (SelectFilter $filter, array $state): array => $this->catalogSelectionIndicators($filter, $state))
                     ->modifyFormFieldUsing(fn (Select $field): Select => $this->getCurrentSource() instanceof CurseForgeSource
                         ? $field->maxItems(5)
                         : $field)
@@ -3952,15 +3945,6 @@ class ModManagerPage extends Page implements HasTable
         return $this->catalogLoaderPlaceholderFromOptions($this->getCatalogPlatformFilterOptions());
     }
 
-    /** @return array<int, string> */
-    protected function catalogDefaultLoaderValues(): array
-    {
-        $options = $this->getCatalogLoaderFilterOptions();
-        $value = $this->catalogLoaderValueForOptions($options);
-
-        return $value === null ? [] : [$value];
-    }
-
     /** @param array<string, string> $options */
     protected function catalogLoaderPlaceholderFromOptions(array $options): string
     {
@@ -4180,8 +4164,7 @@ class ModManagerPage extends Page implements HasTable
     }
 
     /** @return array<int, Indicator> */
-    /** @param array<int, string> $excludedValues */
-    protected function catalogSelectionIndicators(SelectFilter $filter, array $state, array $excludedValues = []): array
+    protected function catalogSelectionIndicators(SelectFilter $filter, array $state): array
     {
         $options = collect($filter->getOptions())
             ->mapWithKeys(fn (string|array $label, string $value): array => is_array($label) ? $label : [$value => $label]);
@@ -4192,7 +4175,6 @@ class ModManagerPage extends Page implements HasTable
 
         return collect((array) $values)
             ->filter(fn (mixed $value): bool => is_scalar($value) && $options->has((string) $value))
-            ->reject(fn (mixed $value): bool => in_array((string) $value, $excludedValues, true))
             ->map(fn (mixed $value): Indicator => Indicator::make((string) $options->get((string) $value))
                 ->removeField('value__'.(string) $value))
             ->values()

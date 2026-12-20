@@ -296,16 +296,23 @@ final class CatalogViewUnificationTest extends TestCase
         $this->bindStubDaemonFileRepository();
         $this->configureServerPanelFor(ProjectType::Mod);
         $seen = [];
+        $loaderGroups = [];
         Http::fake([
             'api.modrinth.com/v2/tag/game_version' => Http::response([
                 ['version' => '1.21.4', 'version_type' => 'release'],
                 ['version' => '1.20.1', 'version_type' => 'release'],
             ]),
+            'api.modrinth.com/v2/tag/loader' => Http::response([
+                ['name' => 'fabric', 'supported_project_types' => ['mod']],
+                ['name' => 'quilt', 'supported_project_types' => ['mod']],
+                ['name' => 'forge', 'supported_project_types' => ['mod']],
+            ]),
             'api.modrinth.com/v2/tag/*' => Http::response([]),
-            'api.modrinth.com/v2/search*' => static function ($request) use (&$seen) {
+            'api.modrinth.com/v2/search*' => static function ($request) use (&$seen, &$loaderGroups) {
                 $facets = json_decode($request['facets'], true, 512, JSON_THROW_ON_ERROR);
                 $versions = array_values(array_filter(array_merge(...$facets), static fn (string $facet): bool => str_starts_with($facet, 'versions:')));
                 $seen[] = $versions;
+                $loaderGroups[] = array_values(array_filter($facets, static fn (array $group): bool => array_intersect($group, ['categories:fabric', 'categories:quilt', 'categories:forge']) !== []));
 
                 return Http::response(['hits' => [[
                     'project_id' => $versions === ['versions:1.20.1'] ? 'TestOld' : 'TestServer',
@@ -334,6 +341,16 @@ final class CatalogViewUnificationTest extends TestCase
         // Empty is Auto, not "all": the cached server-version results return.
         $page->set($path, [])->call('applyTableFilters')->call('loadTable')
             ->assertSee('Server version fixture')->assertDontSee('Other version fixture');
+
+        $loaders = 'tableDeferredFilters.catalog_loader.values';
+        $page->set($loaders, [...(array) $page->get($loaders), 'quilt'])
+            ->call('applyTableFilters')->call('loadTable');
+        self::assertSame([['categories:quilt']], end($loaderGroups));
+        self::assertSame(['versions:1.21.4'], end($seen));
+
+        $page->set($loaders, ['quilt', 'forge'])->call('applyTableFilters')->call('loadTable');
+        self::assertSame([['categories:quilt', 'categories:forge']], end($loaderGroups));
+        self::assertSame(['versions:1.21.4'], end($seen));
     }
 
     public function test_empty_version_dialog_explains_minecraft_mismatch_without_relaxing_mod_loader(): void
