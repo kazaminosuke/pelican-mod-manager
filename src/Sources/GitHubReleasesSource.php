@@ -941,12 +941,7 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
                         throw new Exception("GitHub releases lookup failed for repository $repositoryKey");
                     }
 
-                    $payload = $response->json();
-                    if (!is_array($payload)) {
-                        throw new Exception("Invalid GitHub releases response for repository $repositoryKey");
-                    }
-
-                    $version = $this->latestNormalizedRestVersion($payload);
+                    $version = $this->latestNormalizedRestVersion($this->releaseListPayload($response));
                 } catch (Throwable $exception) {
                     report($exception);
                     $this->recordFailure($failures, $requestsByRepository[$repositoryKey], $exception->getMessage());
@@ -1212,14 +1207,21 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
             ->timeout($timeoutSeconds)
             ->connectTimeout(min(1.0, $timeoutSeconds))
             ->throw()
-            ->get(self::BASE_URL.$path, $query)
-            ->json();
+            ->get(self::BASE_URL.$path, $query);
 
-        if (!is_array($response)) {
-            throw new Exception("Invalid GitHub response for [$path].");
+        return $this->releaseListPayload($response);
+    }
+
+    /** @return array<int, mixed> */
+    private function releaseListPayload(Response $response): array
+    {
+        $releases = $response->json();
+        // Associative decoding makes empty and numeric-keyed objects look like lists.
+        if (!is_array($releases) || !array_is_list($releases) || !str_starts_with(ltrim($response->body()), '[')) {
+            throw new Exception('Invalid GitHub response: expected a release list.');
         }
 
-        return $response;
+        return $releases;
     }
 
     protected function remainingTimeout(float $deadline): float
