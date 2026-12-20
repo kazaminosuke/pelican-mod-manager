@@ -302,6 +302,35 @@ final class ModpackSearchTest extends TestCase
         );
     }
 
+    public function test_curseforge_latest_pack_rejects_a_malformed_file_list(): void
+    {
+        Http::fake([
+            'api.curseforge.com/v1/mods/10/files*' => Http::response('{"data":{}}', 200, ['Content-Type' => 'application/json']),
+        ]);
+
+        $this->expectException(\Exception::class);
+        $this->expectExceptionMessage('Invalid CurseForge file list response.');
+
+        $server = $this->server();
+        CatalogCompatibilityOverride::set($server, null, 'fabric');
+
+        (new CurseForgeSource($this->cache(new CapturingExecutor())))
+            ->latestModpackDownload($server, '10');
+    }
+
+    public function test_curseforge_latest_pack_accepts_an_empty_file_list(): void
+    {
+        Http::fake([
+            'api.curseforge.com/v1/mods/10/files*' => Http::response(['data' => []]),
+        ]);
+
+        $server = $this->server();
+        CatalogCompatibilityOverride::set($server, null, 'fabric');
+
+        self::assertNull((new CurseForgeSource($this->cache(new CapturingExecutor())))
+            ->latestModpackDownload($server, '10'));
+    }
+
     public function test_curseforge_server_pack_is_downloaded_instead_of_the_client_zip(): void
     {
         Http::fake([
