@@ -56,9 +56,9 @@ final class ModpackUpdateWorkflow
 
     public function extendTtl(Server $server, string $token, int $ttl): void
     {
-        $review = $this->review($server);
-        if ($review !== null && hash_equals($review['token'], $token)) {
-            $this->cache->put($this->key($server), $review, max(self::TTL, $ttl));
+        $review = $this->requiredReview($server, $token);
+        if (!$this->cache->put($this->key($server), $review, max(self::TTL, $ttl))) {
+            throw new ModpackException('The modpack preview could not be kept for the manual dependency upload.');
         }
     }
 

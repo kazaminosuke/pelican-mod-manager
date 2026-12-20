@@ -273,6 +273,7 @@ final class ModpackCreationWizardTest extends TestCase
             'legacy cache unavailable after update' => [false, false, false, true],
             'update after manual upload' => [true],
             'manual dependency plan cache rejects write' => [true, false, false, false, true],
+            'approved review extension cache rejects write' => [true, false, false, false, false, true],
             'new server with loader' => [false, true],
             'new server with incomplete loader' => [false, true, true],
         ];
@@ -280,14 +281,23 @@ final class ModpackCreationWizardTest extends TestCase
 
     #[DataProvider('existingUpdateDependencies')]
     public function test_archive_job_verifies_runtime_and_updates_through_the_background_entry_point(
-        bool $manual, bool $initial = false, bool $missingRuntime = false, bool $legacyCacheFailure = false, bool $pauseCacheFailure = false,
+        bool $manual, bool $initial = false, bool $missingRuntime = false, bool $legacyCacheFailure = false, bool $pauseCacheFailure = false, bool $extendCacheFailure = false,
     ): void {
-        if ($pauseCacheFailure) {
-            Cache::extend('pause-failure', static fn ($app) => $app['cache']->repository(new class extends ArrayStore
+        if ($pauseCacheFailure || $extendCacheFailure) {
+            Cache::extend('pause-failure', static fn ($app) => $app['cache']->repository(new class($pauseCacheFailure) extends ArrayStore
             {
+                public function __construct(private readonly bool $rejectPlan)
+                {
+                    parent::__construct();
+                }
+
                 public function put($key, $value, $seconds)
                 {
-                    return str_ends_with($key, ':curseforge-plan') ? false : parent::put($key, $value, $seconds);
+                    $isRejected = $this->rejectPlan
+                        ? str_ends_with($key, ':curseforge-plan')
+                        : str_starts_with($key, 'mod-manager:modpack-review:') && $seconds === 7 * 86400;
+
+                    return $isRejected ? false : parent::put($key, $value, $seconds);
                 }
             }));
             config(['cache.default' => 'pause-failure', 'cache.stores.pause-failure.driver' => 'pause-failure']);
@@ -394,8 +404,23 @@ final class ModpackCreationWizardTest extends TestCase
                 }
             });
         }
+        if ($extendCacheFailure) {
+            unset($wings->files['.mod-manager-curseforge/238222-3043174.jar']);
+        }
         BackgroundJob::execute(BackgroundJob::MODPACK, $runner->spawned[$manual ? 2 : 1]['payload']);
         $state = $operations->state($server, ProjectType::Mod, InstalledOperationManager::OPERATION_MODPACK);
+        if ($extendCacheFailure) {
+            self::assertSame('failed', $state?->status);
+            self::assertNull($operations->waitingCurseForgeModpack($server));
+            self::assertSame($preview['token'], $workflow->review($server)['token']);
+            self::assertSame('old', $inventory->read($server)['inventory']['version_id']);
+            self::assertArrayNotHasKey('mods/manual.jar', $wings->files);
+            self::assertFalse(Backup::query()->where('uuid', 'backup-42')->firstOrFail()->is_locked);
+            $workflow->approve($server, $preview['token'], false, null);
+            self::assertCount(4, $runner->spawned);
+
+            return;
+        }
         self::assertSame('completed', $state?->status, (string) ($state?->result['message'] ?? ''));
         self::assertSame('backup-42', $state->result['backup']);
         self::assertFalse(Backup::query()->where('uuid', 'backup-42')->firstOrFail()->is_locked);
