@@ -239,6 +239,46 @@ final class ModpackDeploymentTest extends TestCase
         }
     }
 
+    #[TestWith([true])]
+    #[TestWith([false])]
+    public function test_rollback_delete_needs_confirmed_absence_after_lost_reply(bool $applied): void
+    {
+        $wings = new DeploymentWings();
+        $store = new DeploymentInventory();
+        $service = new ModpackDeployment($wings, $store);
+        $server = new Server();
+        $repo = $this->createStub(DaemonFileRepository::class);
+        $service->run($server, $repo, $this->release('1'), ['mods/a.bin' => $this->file('old')], null, false, null, static fn () => null);
+        $wings->failMove = 'z.bin';
+        $wings->loseDeleteReply = $applied;
+        $previousContainer = Container::getInstance();
+        $container = new Container();
+        $container->instance(ExceptionHandler::class, $this->createStub(ExceptionHandler::class));
+        Container::setInstance($container);
+        try {
+            $service->run($server, $repo, $this->release('2'), ['mods/a.bin' => $this->file('replacement'), 'mods/z.bin' => $this->file('new')], null, false, 'test backup', static fn () => null);
+            self::fail('The original Wings activation failure must reach the caller.');
+        } catch (ModpackException $error) {
+            if ($applied) {
+                self::assertSame('simulated move failure', $error->getMessage());
+            } else {
+                self::assertStringContainsString('Rollback could not be verified', $error->getMessage());
+            }
+        } finally {
+            Container::setInstance($previousContainer);
+        }
+
+        self::assertSame(1, $wings->deleteAttempts);
+        self::assertSame('1', $store->data['inventory']['version_id']);
+        if ($applied) {
+            self::assertSame(['mods/a.bin' => 'old'], $wings->files);
+            self::assertNull($store->data['recovery']);
+        } else {
+            self::assertSame('replacement', $wings->files['mods/a.bin']);
+            self::assertNotNull($store->data['recovery']);
+        }
+    }
+
     public function test_later_activation_failure_rolls_back_staged_removals(): void
     {
         $wings = new DeploymentWings();
@@ -829,6 +869,16 @@ final class DeploymentWings extends WingsRemoteFilesystem
 
     public int $restoreAttempts = 0;
 
+    public ?bool $loseDeleteReply = null;
+
+    public int $deleteAttempts = 0;
+
+    public function confirmsExactAbsence(DaemonFileRepository $repo, Server $server, string $directory, string $filename, ?string $requiredFile = null): bool
+    {
+        return !isset($this->files[$directory.'/'.$filename])
+            && ($requiredFile === null || isset($this->files[$directory.'/'.$requiredFile]));
+    }
+
     public ?string $vanishBeforeMove = null;
 
     public function listDirectory(DaemonFileRepository $fileRepository, Server $server, string $directory): array
@@ -915,7 +965,17 @@ final class DeploymentWings extends WingsRemoteFilesystem
 
     public function delete(DaemonFileRepository $fileRepository, Server $server, string $directory, string $filename): void
     {
+        $lose = $this->loseDeleteReply !== null && ($this->files[$directory.'/'.$filename] ?? null) === 'replacement' && $filename === 'a.bin';
+        if ($lose) {
+            $this->deleteAttempts++;
+            if (!$this->loseDeleteReply) {
+                throw new ConnectionException('simulated lost delete before applying');
+            }
+        }
         unset($this->files[$directory.'/'.$filename]);
+        if ($lose) {
+            throw new ConnectionException('simulated lost delete after applying');
+        }
     }
 
     public function deleteManyQuietly(DaemonFileRepository $fileRepository, Server $server, string $directory, array $filenames): void

@@ -82,6 +82,28 @@ final class WingsRemoteFilesystemTest extends TestCase
         self::assertFalse(is_resource($body));
     }
 
+    #[TestWith([200, '[]', null, true])]
+    #[TestWith([200, '{}', null, false])]
+    #[TestWith([404, '[]', null, false])]
+    #[TestWith([200, '[{"name":"EXAMPLE.jar"}]', null, false])]
+    #[TestWith([200, '[]', '.previous', false])]
+    #[TestWith([200, '[{"name":".previous","file":true,"symlink":false}]', '.previous', true])]
+    #[TestWith([200, '[{"name":".previous","file":true,"symlink":true}]', '.previous', false])]
+    public function test_absence_requires_a_valid_success_listing_and_expected_backup(int $status, string $body, ?string $backup, bool $absent): void
+    {
+        $server = new Server();
+        $server->forceFill(['uuid' => 'server-test']);
+        $http = (new Factory())->fake([
+            'wings.example/api/servers/server-test/files/list-directory?directory=mods' => Factory::response($body, $status),
+        ]);
+        $http->preventStrayRequests();
+        $repo = $this->createMock(DaemonFileRepository::class);
+        $repo->expects(self::once())->method('setServer')->with($server)->willReturnSelf();
+        $repo->expects(self::once())->method('getHttpClient')->willReturn($http->baseUrl('https://wings.example'));
+
+        self::assertSame($absent, (new WingsRemoteFilesystem())->confirmsExactAbsence($repo, $server, 'mods', 'example.jar', $backup));
+    }
+
     private function repository(Server $server, string $path, int $status, string $message): DaemonFileRepository
     {
         $response = new Response(new PsrResponse($status, ['Content-Type' => 'application/json'], json_encode(['error' => $message], JSON_THROW_ON_ERROR)));
