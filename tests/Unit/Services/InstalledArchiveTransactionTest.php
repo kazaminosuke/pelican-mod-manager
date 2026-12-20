@@ -199,7 +199,7 @@ class InstalledArchiveTransactionTest extends TestCase
         );
 
         self::assertSame(
-            ['list', 'list', 'foreground_pull', 'list', 'rename', 'list', 'metadata', 'delete'],
+            ['list', 'foreground_pull', 'list', 'rename', 'list', 'metadata', 'delete'],
             $wings->events,
         );
         self::assertSame(['sodium-old.jar'], $wings->deletedFilenames);
@@ -268,7 +268,7 @@ class InstalledArchiveTransactionTest extends TestCase
         }
         // The post-download check shares the staging listing; do not add a
         // separate list request for each successfully updated project.
-        self::assertSame(($previousName === 'sodium.jar' ? 1 : 2) + 1 + ($changed ? 0 : ($previousName === 'sodium.jar' ? 2 : 1)),
+        self::assertSame(2 + ($changed ? 0 : ($previousName === 'sodium.jar' ? 2 : 1)),
             count(array_filter($wings->events, static fn (string $event): bool => $event === 'list')) + $wings->directoryReads);
     }
 
@@ -1257,9 +1257,11 @@ class RecordingWingsRemoteFilesystem extends WingsRemoteFilesystem
     {
         $this->events[] = 'list';
 
+        // Activation fixtures also model bytes only available after rename.
+        $listedUploads = $this->activationFault === null ? $this->manualUploads : [];
         $items = array_map(static fn (string $path, string $contents): array => [
             'name' => basename($path), 'size' => strlen($contents), 'file' => true, 'symlink' => false,
-        ], array_keys($this->manualUploads), $this->manualUploads);
+        ], array_keys($listedUploads), $listedUploads);
         foreach ($this->existingFilenames as $filename) {
             if (!isset($this->listed[$filename])) {
                 $items[] = ['name' => $filename, ...$this->existingObservation];
