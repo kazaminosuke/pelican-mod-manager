@@ -95,6 +95,7 @@ use Kazaminosuke\ModManager\Support\CatalogTileColumns;
 use Kazaminosuke\ModManager\Support\CatalogVersionSelection;
 use Kazaminosuke\ModManager\Support\CurseForgeFile;
 use Kazaminosuke\ModManager\Support\EggProfileResolver;
+use Kazaminosuke\ModManager\Support\InstalledMetadataDocument;
 use Kazaminosuke\ModManager\Support\InstalledMetadataIndex;
 use Kazaminosuke\ModManager\Support\InstalledMetadataReadStatus;
 use Kazaminosuke\ModManager\Support\InstalledOperationLease;
@@ -1827,15 +1828,9 @@ class ModManagerPage extends Page implements HasTable
             return app(ResourcePackService::class)->getInstalled($server, $fileRepository);
         }
 
-        $metadataResult = ModManager::getInstalledMetadataReadResult($server, $fileRepository, $type);
+        $document = $this->getAuthoritativeInstalledDocument($server, $fileRepository, $type);
 
-        // Treat a failed direct read as an error, rather than accidentally
-        // treating an existing project as a fresh install.
-        if (!$metadataResult->isAuthoritative() && $metadataResult->status !== InstalledMetadataReadStatus::Missing) {
-            throw new Exception('Unable to verify installed project metadata');
-        }
-
-        foreach ($metadataResult->document->installedMods() as $installedMod) {
+        foreach ($document->installedMods() as $installedMod) {
             if (($installedMod['project_id'] ?? null) === $projectId
                 && ($installedMod['source'] ?? ProjectSourceKey::Modrinth->value) === $sourceKey->value) {
                 return $installedMod;
@@ -1843,6 +1838,20 @@ class ModManagerPage extends Page implements HasTable
         }
 
         return null;
+    }
+
+    private function getAuthoritativeInstalledDocument(
+        Server $server,
+        DaemonFileRepository $fileRepository,
+        ProjectType $type,
+    ): InstalledMetadataDocument {
+        $result = ModManager::getInstalledMetadataReadResult($server, $fileRepository, $type);
+
+        if (!$result->isAuthoritative() && $result->status !== InstalledMetadataReadStatus::Missing) {
+            throw new Exception('Unable to verify installed project metadata');
+        }
+
+        return $result->document;
     }
 
     protected function forgetInstalledModsMetadata(): void
@@ -2436,7 +2445,8 @@ class ModManagerPage extends Page implements HasTable
             return;
         }
 
-        $safeFilename = $this->getUninstallFilename($record);
+        $sourceKey = ProjectSourceKey::tryFrom($record['source'] ?? '') ?? ProjectSourceKey::Modrinth;
+        $safeFilename = $this->getUninstallFilename($server, $fileRepository, $type, $sourceKey, $record);
         $folder = ModManager::getProjectFolder($server, $fileRepository, $type);
 
         $fileRepository->setServer($server)
@@ -2449,8 +2459,6 @@ class ModManagerPage extends Page implements HasTable
         $this->unknownFiles = array_values(
             array_filter($this->unknownFiles, fn (string $filename) => strtolower($filename) !== strtolower($safeFilename))
         );
-
-        $sourceKey = ProjectSourceKey::tryFrom($record['source'] ?? '') ?? ProjectSourceKey::Modrinth;
 
         $metadataRemoved = true;
         if (!empty($record['project_id'])) {
@@ -2489,19 +2497,32 @@ class ModManagerPage extends Page implements HasTable
      *
      * @throws Exception
      */
-    private function getUninstallFilename(array $record): string
-    {
+    protected function getUninstallFilename(
+        Server $server,
+        DaemonFileRepository $fileRepository,
+        ProjectType $type,
+        ProjectSourceKey $sourceKey,
+        array $record,
+    ): string {
         if (($record['untracked'] ?? false) === true) {
-            return $this->validateFilename((string) ($record['title'] ?? ''));
+            $filename = $this->validateFilename((string) ($record['title'] ?? ''));
+            $document = $this->getAuthoritativeInstalledDocument($server, $fileRepository, $type);
+            if ($document->installedModOwningFilename($filename) !== null) {
+                throw new Exception('This file is now tracked. Refresh the page and try again.');
+            }
+
+            return $filename;
         }
 
         if (empty($record['project_id'])) {
             throw new Exception('Missing project ID for uninstall');
         }
 
-        $installedMod = $this->getInstalledMod($record['project_id'], $record['source'] ?? ProjectSourceKey::Modrinth->value);
+        // Resolve the actual filename under the operation lease, not via the
+        // catalog/installed-page snapshot. The action removes a project.
+        $installedMod = $this->getCurrentInstalledModForOperation($server, $fileRepository, $type, $record['project_id'], $sourceKey);
 
-        if (!$installedMod) {
+        if ($installedMod === null) {
             throw new Exception('Mod not found in metadata');
         }
 
