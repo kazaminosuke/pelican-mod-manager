@@ -258,16 +258,28 @@ class InstalledProjectService
      */
     public static function fileSignatureFromListing(array $item): ?array
     {
+        $observed = self::listingObservation($item);
+
+        return $observed['size'] !== null && $observed['modified_at'] !== null
+            ? ['size' => $observed['size'], 'modified_at' => $observed['modified_at']]
+            : null;
+    }
+
+    /**
+     * A partial observation is insufficient to reuse hashes, but sufficient
+     * to notice a change to the one field the listing actually supplied.
+     *
+     * @param  array<string, mixed>  $item
+     * @return array{size: int|null, modified_at: string|null}
+     */
+    private static function listingObservation(array $item): array
+    {
         $size = $item['size'] ?? null;
         $modified = $item['modified'] ?? $item['modified_at'] ?? null;
 
-        if (!is_numeric($size) || (int) $size < 0 || $modified === '' || (!is_string($modified) && !is_numeric($modified))) {
-            return null;
-        }
-
         return [
-            'size' => (int) $size,
-            'modified_at' => (string) $modified,
+            'size' => is_numeric($size) && (int) $size >= 0 ? (int) $size : null,
+            'modified_at' => (is_string($modified) || is_numeric($modified)) && $modified !== '' ? (string) $modified : null,
         ];
     }
 
@@ -412,7 +424,7 @@ class InstalledProjectService
 
     /**
      * @param  array<array-key, mixed>  $directoryContents
-     * @return array<string, array{filename: string, file_signature: array{size: int, modified_at: string}|null}>|null
+     * @return array<string, array{filename: string, file_signature: array{size: int, modified_at: string}|null, partial_observation?: array{size: int|null, modified_at: string|null}}>|null
      */
     private function archiveListing(array $directoryContents, ProjectType $type): ?array
     {
@@ -452,6 +464,7 @@ class InstalledProjectService
             $diskFiles[$key] = [
                 'filename' => $filename,
                 'file_signature' => $signature,
+                ...($signature === null ? ['partial_observation' => self::listingObservation($item)] : []),
             ];
         }
 
@@ -463,7 +476,7 @@ class InstalledProjectService
      * and listing order. Include the actual world folder, spelling and mtime
      * so same-count replacements and case-only renames are visible.
      *
-     * @param  array<string, array{filename: string, file_signature: array{size: int, modified_at: string}|null}>  $files
+     * @param  array<string, array{filename: string, file_signature: array{size: int, modified_at: string}|null, partial_observation?: array{size: int|null, modified_at: string|null}}>  $files
      */
     private function directoryFingerprint(string $folder, array $files): string
     {
