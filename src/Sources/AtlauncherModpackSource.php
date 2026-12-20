@@ -89,7 +89,7 @@ final class AtlauncherModpackSource
             ->throw();
         $payload = json_decode($response->body());
 
-        if (!is_array($payload->data ?? null)) {
+        if (($payload->error ?? false) === true || !is_array($payload->data ?? null)) {
             throw new ModpackException('ATLauncher returned an invalid catalog response.');
         }
 
@@ -191,12 +191,30 @@ final class AtlauncherModpackSource
             ->timeout(8)
             ->connectTimeout(3)
             ->get(self::PACK.$safeName.'/')
-            ->throw()
-            ->json();
+            ->throw();
+        $payload = json_decode($response->body());
+        $data = $payload->data ?? null;
 
-        $data = $response['data'] ?? null;
+        if (($payload->error ?? false) === true
+            || !($data instanceof \stdClass)
+            || ($data->safeName ?? null) !== $safeName
+            || !is_array($data->versions ?? null)) {
+            throw new ModpackException('ATLauncher returned invalid pack details.');
+        }
 
-        return is_array($data) ? $data : [];
+        foreach ($data->versions as $version) {
+            if (!($version instanceof \stdClass)
+                || !is_string($version->version ?? null)
+                || trim($version->version) === ''
+                || (isset($version->minecraft) && !is_string($version->minecraft))) {
+                throw new ModpackException('ATLauncher returned invalid pack versions.');
+            }
+        }
+
+        return [
+            'name' => is_string($data->name ?? null) ? $data->name : $safeName,
+            'versions' => array_map(static fn (\stdClass $version): array => (array) $version, $data->versions),
+        ];
     }
 
     private function unsupported(string $id, string $title, ?string $versionId, ?string $minecraft): ModpackDescriptor

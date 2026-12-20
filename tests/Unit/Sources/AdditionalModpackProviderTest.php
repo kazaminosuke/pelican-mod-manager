@@ -373,6 +373,31 @@ final class AdditionalModpackProviderTest extends TestCase
         Http::assertSentCount(2);
     }
 
+    public function test_atlauncher_rejects_unavailable_or_invalid_version_details_without_hiding_a_valid_empty_list(): void
+    {
+        $data = ['name' => 'SevTech: Ages', 'safeName' => 'SevTechAges'];
+        $sequence = Http::fakeSequence('api.atlauncher.com/v1/pack/SevTechAges/*')
+            ->push(['error' => true, 'data' => null])
+            ->push(['data' => $data])
+            ->push(['data' => $data + ['versions' => (object) []]])
+            ->push(['data' => array_replace($data, ['safeName' => 'OtherPack', 'versions' => []])])
+            ->push(['data' => $data + ['versions' => [false]]])
+            ->push(['error' => false, 'data' => $data + ['versions' => []]]);
+        $source = new AtlauncherModpackSource();
+
+        for ($attempt = 0; $attempt < 5; $attempt++) {
+            try {
+                $source->versions('SevTechAges');
+                self::fail('Malformed details must not be shown as an empty version list.');
+            } catch (ModpackException $exception) {
+                self::assertStringContainsString('ATLauncher', $exception->getMessage());
+            }
+        }
+
+        self::assertSame([], $source->versions('SevTechAges'));
+        self::assertTrue($sequence->isEmpty());
+    }
+
     public function test_atlauncher_versions_do_not_invent_a_loader_or_archive(): void
     {
         Http::fakeSequence('api.atlauncher.com/v1/pack/SevTechAges/*')
