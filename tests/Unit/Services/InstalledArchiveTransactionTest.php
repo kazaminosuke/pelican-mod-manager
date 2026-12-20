@@ -774,7 +774,7 @@ class InstalledArchiveTransactionTest extends TestCase
 
                 return $saved;
             });
-        $projects->shouldReceive('captureManagedArchiveUpdate')->andReturnNull();
+        $projects->shouldReceive('captureManagedArchiveChange')->andReturnNull();
         $projects->shouldReceive('applyFileChangeToScanResult')
             ->andReturnUsing(function (Server $server, ProjectType $type, ?string $added, ?string $removed, bool $existed) use ($wings): void {
                 $wings->scanResultChanges[] = ['added' => $added, 'removed' => $removed, 'existed' => $existed];

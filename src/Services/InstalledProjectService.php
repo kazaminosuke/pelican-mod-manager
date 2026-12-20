@@ -231,17 +231,19 @@ class InstalledProjectService
     }
 
     /**
-     * Capture the pre-update listing only when a fresh, already reconciled
+     * Capture the pre-mutation listing only when a fresh, already reconciled
      * disk baseline exists. The returned verifier may advance that baseline
      * only after the transaction commits the file and its metadata.
      *
-     * @return (Closure(InstalledScanResult, string, ?string, array{size: int, modified_at: string, changed_at?: string}): ?string)|null
+     * @param  array<array-key, mixed>|null  $listingBefore
+     * @return (Closure(InstalledScanResult, ?string, ?string, array{size: int, modified_at: string, changed_at?: string}|null): ?string)|null
      */
-    public function captureManagedArchiveUpdate(
+    public function captureManagedArchiveChange(
         Server $server,
         DaemonFileRepository $files,
         ProjectType $type,
         string $folder,
+        ?array $listingBefore = null,
     ): ?Closure {
         try {
             $cached = InstalledScanResult::fromCache(Cache::get($this->getHashScanCacheKey($server, $type)));
@@ -249,28 +251,33 @@ class InstalledProjectService
                 return null;
             }
 
-            $before = $this->archiveListing($files->setServer($server)->getDirectory($folder), $type);
+            $before = $this->archiveListing($listingBefore ?? $files->setServer($server)->getDirectory($folder), $type);
             if ($before === null || count($before) !== $cached->diskFileCount
                 || $cached->directoryFingerprint !== $this->directoryFingerprint($folder, $before)) {
                 return null;
             }
 
-            return function (InstalledScanResult $current, string $added, ?string $removed, array $signature) use ($server, $files, $type, $folder, $cached, $before): ?string {
+            return function (InstalledScanResult $current, ?string $added, ?string $removed, ?array $signature) use ($server, $files, $type, $folder, $cached, $before): ?string {
                 if (!$current->isFresh() || $current->directoryFingerprint !== $cached->directoryFingerprint
                     || $current->checkedAt !== $cached->checkedAt) {
                     return null;
                 }
 
                 $after = $this->archiveListing($files->setServer($server)->getDirectory($folder), $type);
-                $addedKey = strtolower($added);
+                $addedKey = $added === null ? null : strtolower($added);
                 $removedKey = $removed === null ? null : strtolower($removed);
-                if ($after === null || ($after[$addedKey]['filename'] ?? null) !== $added
-                    || ($after[$addedKey]['file_signature'] ?? null) !== $signature
-                    || ($removedKey !== null && (!isset($before[$removedKey]) || isset($after[$removedKey])))) {
+                if ($after === null || ($addedKey === null && $removedKey === null)
+                    || ($addedKey !== null && ($signature === null || ($after[$addedKey]['filename'] ?? null) !== $added
+                        || ($after[$addedKey]['file_signature'] ?? null) !== $signature))
+                    || ($removedKey !== null && (($before[$removedKey]['filename'] ?? null) !== $removed
+                        || $before[$removedKey]['file_signature'] === null || isset($after[$removedKey])))) {
                     return null;
                 }
 
-                $touched = [$addedKey => true];
+                $touched = [];
+                if ($addedKey !== null) {
+                    $touched[$addedKey] = true;
+                }
                 if ($removedKey !== null) {
                     $touched[$removedKey] = true;
                 }
@@ -302,7 +309,7 @@ class InstalledProjectService
      * a result concurrently. Without a cached result there is nothing to
      * patch; the next page load queues a scan as usual.
      *
-     * @param (Closure(InstalledScanResult, string, ?string, array{size: int, modified_at: string, changed_at?: string}): ?string)|null $verifyFingerprint
+     * @param (Closure(InstalledScanResult, ?string, ?string, array{size: int, modified_at: string, changed_at?: string}|null): ?string)|null $verifyFingerprint
      * @param array{size: int, modified_at: string, changed_at?: string}|null $committedSignature
      */
     public function applyFileChangeToScanResult(
@@ -322,7 +329,7 @@ class InstalledProjectService
             }
 
             $verifiedFingerprint = null;
-            if ($verifyFingerprint !== null && $addedFilename !== null && $committedSignature !== null) {
+            if ($verifyFingerprint !== null) {
                 try {
                     $verifiedFingerprint = $verifyFingerprint($cached, $addedFilename, $removedFilename, $committedSignature);
                 } catch (Throwable $exception) {
