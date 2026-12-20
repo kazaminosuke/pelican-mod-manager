@@ -3708,12 +3708,14 @@ class ModManagerPage extends Page implements HasTable
                         ]);
                     })
                     ->action(function (array $record, DaemonFileRepository $fileRepository) {
+                        $sourceKey = ProjectSourceKey::tryFrom($record['source'] ?? '') ?? ProjectSourceKey::Modrinth;
+                        $cacheIndex = $sourceKey->value.':'.$record['project_id'];
+
                         try {
                             /** @var Server $server */
                             $server = Filament::getTenant();
                             $type = static::detectProjectType($server);
 
-                            $sourceKey = ProjectSourceKey::tryFrom($record['source'] ?? '') ?? ProjectSourceKey::Modrinth;
                             if (!$type) {
                                 throw new Exception('Source unavailable');
                             }
@@ -3742,7 +3744,7 @@ class ModManagerPage extends Page implements HasTable
                             if ($this->updateReview !== $this->updateReviewKey($installedMod, $latestVersion)
                                 || !InstalledUpdateStatus::compare($installedMod, $latestVersion)->canUpdate()) {
                                 $this->forgetInstalledModsMetadata();
-                                $this->forgetVersionCaches();
+                                $this->forgetVersionCache($cacheIndex);
                                 $this->flushCachedTableRecords();
                                 Notification::make()
                                     ->title(trans('pelican-mod-manager::strings.notifications.update_changed'))
@@ -3767,7 +3769,7 @@ class ModManagerPage extends Page implements HasTable
                                 $dependency?->url === null ? $dependency : null);
 
                             $this->forgetInstalledModsMetadata();
-                            $this->forgetVersionCaches();
+                            $this->forgetVersionCache($cacheIndex);
 
                             Notification::make()
                                 ->title(trans('pelican-mod-manager::strings.notifications.update_success'))
@@ -3778,7 +3780,7 @@ class ModManagerPage extends Page implements HasTable
                                 ->send();
                         } catch (Exception $exception) {
                             $this->forgetInstalledModsMetadata();
-                            $this->forgetVersionCaches();
+                            $this->forgetVersionCache($cacheIndex);
 
                             $this->notifyProjectOperationFailure($exception, 'update_failed');
                         }
