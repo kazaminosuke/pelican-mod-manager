@@ -437,6 +437,30 @@ final class ModpackCatalogTableTest extends TestCase
             && str_contains($request['facets'], 'versions:1.21.4'));
     }
 
+    public function test_modpack_catalog_distinguishes_cold_provider_failure_from_zero_matches(): void
+    {
+        Http::fake([
+            'api.modrinth.com/v2/tag/game_version' => Http::response([]),
+            'api.modrinth.com/v2/search*' => static fn ($request) => ($request['query'] ?? null) === 'fails-now'
+                ? Http::response(['error' => 'upstream temporarily unavailable'], 503)
+                : Http::response(['hits' => [], 'total_hits' => 0]),
+        ]);
+
+        $options = ['provider' => ModpackProvider::Modrinth->value, 'targetStatePath' => 'data.mm_project'];
+        Livewire::test(ModpackCatalogTable::class, $options + ['query' => 'fails-now'])
+            ->assertSee(trans('pelican-mod-manager::strings.modpacks.catalog_unavailable'))
+            ->assertDontSee(trans('pelican-mod-manager::strings.modpacks.catalog_empty'));
+        // Reopening while the failure marker is live should not misreport a
+        // transient provider outage as a definitive zero or refetch it.
+        Livewire::test(ModpackCatalogTable::class, $options + ['query' => 'fails-now'])
+            ->assertSee(trans('pelican-mod-manager::strings.modpacks.catalog_unavailable'));
+        $requests = Http::recorded(static fn ($request): bool => ($request['query'] ?? null) === 'fails-now');
+        self::assertCount(1, $requests);
+        Livewire::test(ModpackCatalogTable::class, $options + ['query' => 'empty-but-healthy'])
+            ->assertSee(trans('pelican-mod-manager::strings.modpacks.catalog_empty'))
+            ->assertDontSee(trans('pelican-mod-manager::strings.modpacks.catalog_unavailable'));
+    }
+
     public function test_explicit_all_version_filter_omits_minecraft_version_constraint(): void
     {
         Http::fake([

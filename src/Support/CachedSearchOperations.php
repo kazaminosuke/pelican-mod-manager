@@ -29,6 +29,26 @@ final class CachedSearchOperations
         return is_array($result) ? $result : $this->emptyResult();
     }
 
+    /**
+     * A provider outage on a cold search is different from a successful
+     * search with no results. Preserve stale/partial rows and the normal
+     * render budget; consult the failure marker only for an empty result.
+     *
+     * @return array{hits: array<int, mixed>, total_hits: int, error: bool}
+     */
+    public function searchWithStatus(?SourceFetchSpec $spec): array
+    {
+        $result = $this->search($spec);
+        $hits = is_array($result['hits'] ?? null) ? $result['hits'] : [];
+        $total = max(0, (int) ($result['total_hits'] ?? 0));
+
+        return [
+            'hits' => $hits,
+            'total_hits' => $total,
+            'error' => $spec !== null && $hits === [] && $total === 0 && $this->cache->peek($spec)['retry_delayed'],
+        ];
+    }
+
     public function hasCached(?SourceFetchSpec $spec): bool
     {
         return $spec === null || $this->cache->peek($spec)['hit'];

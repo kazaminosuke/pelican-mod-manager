@@ -130,7 +130,7 @@ final class ModpackCatalog
             $hits[] = $hit;
         }
 
-        return ['hits' => $hits, 'total_hits' => min((int) $result['total_hits'], self::CATALOG_PAGE_LIMIT * self::PAGE_SIZE), 'error' => false];
+        return ['hits' => $hits, 'total_hits' => min((int) $result['total_hits'], self::CATALOG_PAGE_LIMIT * self::PAGE_SIZE), 'error' => ($result['error'] ?? false) === true];
     }
 
     public static function externalProjectUrl(

@@ -174,7 +174,7 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
      * Modpack catalog. This is separate from mod search: a missing loader does
      * not hide the catalog, and the class id is the modpack class.
      *
-     * @return array{hits: array<int, array<string, mixed>>, total_hits: int}
+     * @return array{hits: array<int, array<string, mixed>>, total_hits: int, error: bool}
      */
     public function searchModpacks(
         Server $server,
@@ -184,9 +184,11 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
         ?string $minecraft = null,
         ?string $loader = null,
     ): array {
-        $result = $this->cachedSearch->search($this->buildModpackSearchSpec($server, $page, $search, $constrainToServer, $minecraft, $loader));
+        $result = $this->cachedSearch->searchWithStatus(
+            $this->buildModpackSearchSpec($server, $page, $search, $constrainToServer, $minecraft, $loader),
+        );
 
-        return $this->normalizeSearchResult($result);
+        return $this->normalizeSearchResult($result) + ['error' => $result['error']];
     }
 
     /**

@@ -139,7 +139,7 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
      * Modpack catalog. A missing loader still returns packs for the server's
      * Minecraft version; it does not use the mod/plugin facet.
      *
-     * @return array{hits: array<int, array<string, mixed>>, total_hits: int}
+     * @return array{hits: array<int, array<string, mixed>>, total_hits: int, error: bool}
      */
     public function searchModpacks(
         Server $server,
@@ -149,11 +149,9 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
         ?string $minecraft = null,
         ?string $loader = null,
     ): array {
-        $result = $this->cachedSearch->search($this->buildModpackSearchSpec($server, $page, $search, $constrainToServer, $minecraft, $loader));
-
-        return is_array($result) && is_array($result['hits'] ?? null)
-            ? ['hits' => $result['hits'], 'total_hits' => (int) ($result['total_hits'] ?? 0)]
-            : ['hits' => [], 'total_hits' => 0];
+        return $this->cachedSearch->searchWithStatus(
+            $this->buildModpackSearchSpec($server, $page, $search, $constrainToServer, $minecraft, $loader),
+        );
     }
 
     /**
