@@ -152,7 +152,7 @@ class InstalledArchiveTransactionTest extends TestCase
     {
         $wings = new RecordingWingsRemoteFilesystem();
         $wings->existingFilenames = ['sodium-old.jar'];
-        $projects = $this->projects($wings, saved: true);
+        $projects = $this->projects($wings, saved: true, installedMods: [$this->installed('sodium-old.jar')]);
         $transaction = new InstalledArchiveTransaction($projects, $wings);
 
         $transaction->installOrUpdate(
@@ -368,11 +368,71 @@ class InstalledArchiveTransactionTest extends TestCase
         self::assertSame([], $wings->scanResultChanges);
     }
 
+    public function test_update_rejects_a_stale_review_after_another_update_wins_the_lease(): void
+    {
+        $wings = new RecordingWingsRemoteFilesystem();
+        $wings->existingFilenames = ['sodium-installed-by-other-request.jar'];
+        $recordAtReview = $this->installed('sodium-reviewed.jar');
+        $recordUnderLease = [
+            ...$this->installed('sodium-installed-by-other-request.jar'),
+            'version_id' => 'other-release',
+        ];
+        $transaction = new InstalledArchiveTransaction(
+            $this->projects($wings, saved: true, installedMods: [$recordUnderLease]),
+            $wings,
+        );
+
+        try {
+            $transaction->installOrUpdate(
+                $this->server(),
+                Mockery::mock(DaemonFileRepository::class),
+                ProjectType::Mod,
+                $this->record(),
+                $this->version(),
+                $this->primaryFile(),
+                $recordAtReview,
+            );
+            self::fail('A stale review must not replace an unrelated current release.');
+        } catch (Exception $exception) {
+            self::assertSame('Installed project changed. Refresh the page and try again.', $exception->getMessage());
+        }
+
+        self::assertSame([], $wings->events);
+        self::assertSame(['sodium-installed-by-other-request.jar'], $wings->existingFilenames);
+    }
+
+    public function test_fresh_install_rejects_a_project_that_was_installed_while_waiting_for_the_lease(): void
+    {
+        $wings = new RecordingWingsRemoteFilesystem();
+        $wings->existingFilenames = ['sodium-installed-by-other-request.jar'];
+        $transaction = new InstalledArchiveTransaction(
+            $this->projects($wings, saved: true, installedMods: [$this->installed('sodium-installed-by-other-request.jar')]),
+            $wings,
+        );
+
+        try {
+            $transaction->installOrUpdate(
+                $this->server(),
+                Mockery::mock(DaemonFileRepository::class),
+                ProjectType::Mod,
+                $this->record(),
+                $this->version(),
+                $this->primaryFile(),
+            );
+            self::fail('The operation was authorized as an install, not as an update.');
+        } catch (Exception $exception) {
+            self::assertSame('Installed project changed. Refresh the page and try again.', $exception->getMessage());
+        }
+
+        self::assertSame([], $wings->events);
+        self::assertSame(['sodium-installed-by-other-request.jar'], $wings->existingFilenames);
+    }
+
     public function test_background_pull_does_not_commit_metadata_or_delete_old_archive(): void
     {
         $wings = new RecordingWingsRemoteFilesystem();
         $wings->backgroundPull = true;
-        $projects = $this->projects($wings, saved: true);
+        $projects = $this->projects($wings, saved: true, installedMods: [$this->installed('sodium-old.jar')]);
         $transaction = new InstalledArchiveTransaction($projects, $wings);
 
         try {
@@ -477,7 +537,7 @@ class InstalledArchiveTransactionTest extends TestCase
         $wings = new RecordingWingsRemoteFilesystem();
         $wings->existingFilenames = ['sodium-old.jar'];
         $wings->failDeletes = ['sodium-old.jar'];
-        $projects = $this->projects($wings, saved: true);
+        $projects = $this->projects($wings, saved: true, installedMods: [$this->installed('sodium-old.jar')]);
         $transaction = new InstalledArchiveTransaction($projects, $wings);
 
         try {
@@ -504,7 +564,7 @@ class InstalledArchiveTransactionTest extends TestCase
     {
         $wings = new RecordingWingsRemoteFilesystem();
         $wings->failDeletes = ['sodium-old.jar'];
-        $projects = $this->projects($wings, saved: true);
+        $projects = $this->projects($wings, saved: true, installedMods: [$this->installed('sodium-old.jar')]);
         $transaction = new InstalledArchiveTransaction($projects, $wings);
 
         $transaction->installOrUpdate(
