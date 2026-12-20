@@ -7,6 +7,7 @@ use Illuminate\Cache\ArrayStore;
 use Illuminate\Cache\Repository;
 use Illuminate\Config\Repository as Config;
 use Illuminate\Container\Container;
+use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\Facade;
@@ -21,6 +22,7 @@ use Kazaminosuke\ModManager\Support\SourceCache;
 use Kazaminosuke\ModManager\Support\SourceFetchSpec;
 use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
@@ -128,6 +130,58 @@ class GitHubReleasesVersionSelectionTest extends TestCase
         self::assertSame(2048, $result->version($request->key())['files'][0]['size']);
         Http::assertSentCount(1);
         Http::assertSent(fn ($request): bool => str_contains($request['query'], 'size'));
+    }
+
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function test_repository_lookup_failure_is_preserved_for_every_spelling_of_its_name(bool $graphql): void
+    {
+        app()->instance(ExceptionHandler::class, $this->createStub(ExceptionHandler::class));
+        if ($graphql) {
+            config()->set('pelican-mod-manager.github_token', 'fixture-token');
+            Http::fake(['https://api.github.com/graphql' => Http::response([
+                'data' => [
+                    'repository_0' => null,
+                    'repository_1' => ['releases' => ['nodes' => [[
+                        'tagName' => 'v2',
+                        'releaseAssets' => ['nodes' => [[
+                            'name' => 'plugin.jar', 'downloadUrl' => 'https://github.com/example/healthy/releases/download/v2/plugin.jar',
+                            'size' => 2048,
+                        ]]],
+                    ]]]],
+                    'repository_2' => ['releases' => ['nodes' => []]],
+                ],
+                'errors' => [['path' => ['repository_0', 'releases'], 'message' => 'Provider temporarily unavailable']],
+            ])]);
+        } else {
+            Http::fake([
+                'https://api.github.com/repos/example/failing/releases*' => Http::response(null, 503),
+                'https://api.github.com/repos/example/healthy/releases*' => Http::response([
+                    ['tag_name' => 'v2', 'assets' => [$this->asset('plugin.jar')]],
+                ]),
+                'https://api.github.com/repos/example/no-release/releases*' => Http::response([]),
+            ]);
+        }
+
+        $requests = array_map(
+            static fn (string $repository) => new LatestVersionLookupRequest(ProjectSourceKey::GitHubReleases->value, $repository),
+            ['Example/Failing', 'example/failing', 'Example/Healthy', 'Example/No-Release'],
+        );
+        $server = new Server();
+        $latest = $this->source->lookupLatestVersions($requests, $server, ProjectType::Plugin);
+
+        self::assertSame([$requests[0]->key(), $requests[1]->key()], array_keys($latest->failures()));
+        self::assertSame($latest->failures()[$requests[0]->key()], $latest->failures()[$requests[1]->key()]);
+        self::assertSame('v2', $latest->version($requests[2]->key())['id'] ?? null);
+        self::assertSame([$requests[3]->key()], $latest->unresolvedKeys());
+
+        // The installed badge reads the partial cached preview using the
+        // same canonical repository, without retrying the failure inline.
+        $preview = $this->source->peekLatestVersions($requests, $server, ProjectType::Plugin);
+        self::assertSame($latest->failures(), $preview->failures());
+        self::assertSame($latest->versions(), $preview->versions());
+        self::assertSame($latest->unresolvedKeys(), $preview->unresolvedKeys());
+        Http::assertSentCount($graphql ? 1 : 3);
     }
 
     public function test_no_published_versions_and_invalid_repository_are_empty_without_extra_requests(): void
