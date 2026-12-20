@@ -562,7 +562,8 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
                 : 'downloads',
         ];
 
-        if ($search) {
+        $search = trim((string) $search);
+        if ($search !== '') {
             $data['query'] = $search;
         }
 

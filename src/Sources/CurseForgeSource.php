@@ -750,7 +750,8 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
                 $params['categoryIds'] = json_encode(array_slice(array_values(array_unique($categoryIds)), 0, 10), JSON_THROW_ON_ERROR);
             }
         }
-        if ($search) {
+        $search = trim((string) $search);
+        if ($search !== '') {
             $params['searchFilter'] = $search;
         }
 

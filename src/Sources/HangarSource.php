@@ -204,7 +204,8 @@ class HangarSource implements BatchLatestVersionSourceInterface, PluginVersionHi
             'sort' => $this->hangarSort($filters['sort'] ?? null),
         ];
 
-        if ($search) {
+        $search = trim((string) $search);
+        if ($search !== '') {
             $params['query'] = $search;
         }
         if (array_key_exists((string) ($filters['category'] ?? ''), $this->catalogCategoryOptions())) {
