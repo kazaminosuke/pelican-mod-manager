@@ -40,6 +40,8 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
 
     private const OPERATION_LATEST = 'latest';
 
+    private const CACHE_LATEST_HASH = 'latest_hash';
+
     private const OPERATION_PROJECT = 'project';
 
     private const OPERATION_PROJECTS = 'projects';
@@ -934,25 +936,54 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
             return new LatestVersionLookupResult(unresolvedKeys: $unresolvedRequests);
         }
 
-        $spec = $this->spec(self::OPERATION_LATEST, [
-            'hashes_by_key' => $hashesByKey,
+        $compatibility = [
             'game_version' => $minecraftVersion,
             ...$this->loaderArguments($type, $minecraftLoader),
-        ]);
+        ];
+        $entries = [];
+        foreach ($hashesByKey as $key => $hash) {
+            $entries[$key] = $this->latestHashCacheEntry($compatibility, $key, $hash);
+        }
+
+        // The batch is just the transport unit. A change to one installed
+        // hash must not make the other projects on the page cold again.
+        $versions = [];
+        foreach ($this->sourceCache->peekMany($entries) as $key => $entry) {
+            if (!$entry['fresh']) {
+                continue;
+            }
+            unset($hashesByKey[$key]);
+            if (is_array($entry['data'])) {
+                $versions[$key] = $entry['data'];
+            } else {
+                $unresolvedRequests[] = $key;
+            }
+        }
+        $known = new LatestVersionLookupResult(versionsByKey: $versions, unresolvedKeys: $unresolvedRequests);
+        if ($hashesByKey === []) {
+            return $known;
+        }
+
+        $spec = $this->spec(self::OPERATION_LATEST, ['hashes_by_key' => $hashesByKey] + $compatibility);
         $peeked = $this->sourceCache->peekLatest($spec);
         if ($peeked['failed']) {
-            return LatestVersionLookupResult::failed($validRequests, 'Latest-version check unavailable.');
+            return $known->merge(new LatestVersionLookupResult(failuresByKey: array_fill_keys(
+                array_keys($hashesByKey), 'Latest-version check unavailable.',
+            )));
         }
 
         $result = $peeked['pending']
             ? new LatestVersionLookupResult(pendingKeys: array_keys($hashesByKey))
             : ($peeked['data'] instanceof LatestVersionLookupResult ? $peeked['data'] : $this->emptyLatestVersionResult($spec));
 
-        if ($unresolvedRequests !== []) {
-            $result = $result->merge(new LatestVersionLookupResult(unresolvedKeys: $unresolvedRequests));
-        }
+        return $known->merge($result);
+    }
 
-        return $result;
+    /** @param array<string, mixed> $compatibility */
+    private function latestHashCacheEntry(array $compatibility, string $key, string $hash): SourceFetchSpec
+    {
+        // Read/write only: the worker still refreshes a batch cache operation.
+        return $this->spec(self::CACHE_LATEST_HASH, $compatibility + ['project' => $key, 'hash' => $hash]);
     }
 
     /**
@@ -1498,6 +1529,18 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
 
                 array_push($unresolvedKeys, ...$keys);
             }
+
+            // Write successful batch answers separately for future renders,
+            // including authoritative absence, but never transient failures.
+            $compatibility = array_diff_key($spec->arguments, ['hashes_by_key' => true]);
+            $entries = [];
+            foreach ($hashesByKey as $key => $hash) {
+                $entries[] = [
+                    'spec' => $this->latestHashCacheEntry($compatibility, $key, $hash),
+                    'data' => $versionsByKey[$key] ?? null,
+                ];
+            }
+            $this->sourceCache->primeMany($entries, CacheProfile::InstalledLatest);
 
             return new LatestVersionLookupResult(
                 versionsByKey: $versionsByKey,
