@@ -282,8 +282,8 @@ final class AdditionalModpackProviderTest extends TestCase
 
     public function test_atlauncher_versions_do_not_invent_a_loader_or_archive(): void
     {
-        Http::fake([
-            'api.atlauncher.com/v1/pack/SevTechAges/*' => Http::response([
+        Http::fakeSequence('api.atlauncher.com/v1/pack/SevTechAges/*')
+            ->push([
                 'data' => [
                     'name' => 'SevTech: Ages',
                     'safeName' => 'SevTechAges',
@@ -291,11 +291,13 @@ final class AdditionalModpackProviderTest extends TestCase
                         ['version' => '3.2.3', 'minecraft' => '1.12.2'],
                     ],
                 ],
-            ]),
-        ]);
+            ])
+            ->push([], 503);
 
         $pack = (new AtlauncherModpackSource())->describe('SevTechAges', '3.2.3');
 
+        Http::assertSentCount(1);
+        self::assertSame('3.2.3', $pack?->versionId);
         self::assertSame('1.12.2', $pack?->minecraftVersion);
         self::assertNull($pack?->loader);
         self::assertNull($pack?->provisioningProfileId);
