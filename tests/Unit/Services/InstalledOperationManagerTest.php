@@ -2,6 +2,7 @@
 
 namespace Kazaminosuke\ModManager\Tests\Unit\Services;
 
+use DateTimeImmutable;
 use Illuminate\Cache\ArrayStore;
 use Illuminate\Cache\Repository;
 use Illuminate\Config\Repository as LaravelConfigRepository;
@@ -283,6 +284,49 @@ class InstalledOperationManagerTest extends TestCase
         $claim = $manager->claimQueuedScan(42, ProjectType::Mod, $runner->spawned[0]['payload']['dispatch_token']);
         self::assertSame('claimed', $claim['status']);
         self::assertTrue($claim['state']->result['force']);
+    }
+
+    public function test_acknowledging_old_completion_cannot_erase_new_promoted_scan(): void
+    {
+        $cache = new Repository(new ArrayStore());
+        $runner = PluginBackgroundRunner::fake();
+        $oldTab = new InstalledOperationManager($cache, Mockery::mock(ConfigRepository::class), new InstalledOperationLease($cache), $runner);
+        $newTab = new InstalledOperationManager($cache, Mockery::mock(ConfigRepository::class), new InstalledOperationLease($cache), $runner);
+        $finished = $oldTab->complete(42, ProjectType::Mod, InstalledOperationManager::OPERATION_SCAN);
+
+        self::assertTrue($newTab->dispatchScan(42, ProjectType::Mod, actorUserId: 7, background: true)['dispatched']);
+        self::assertTrue($newTab->dispatchScan(42, ProjectType::Mod, force: true, actorUserId: 7)['dispatched']);
+        self::assertCount(1, $runner->spawned);
+        self::assertFalse($runner->spawned[0]['payload']['force']);
+
+        self::assertTrue($oldTab->acknowledgeTerminal($finished));
+        self::assertFalse($newTab->acknowledgeTerminal($finished));
+        self::assertSame([null], $newTab->withoutAcknowledgedTerminals([$finished]));
+
+        $claim = $newTab->claimQueuedScan(42, ProjectType::Mod, $runner->spawned[0]['payload']['dispatch_token']);
+        self::assertSame('claimed', $claim['status']);
+        self::assertTrue($claim['state']?->result['force']);
+        self::assertFalse($claim['state']?->isBackground());
+    }
+
+    public function test_completions_in_same_second_have_independent_receipts(): void
+    {
+        $cache = new Repository(new ArrayStore());
+        $manager = new InstalledOperationManager($cache, Mockery::mock(ConfigRepository::class), new InstalledOperationLease($cache), PluginBackgroundRunner::fake());
+        $now = new DateTimeImmutable('2026-12-20T02:00:00+00:00');
+        $queued = InstalledOperationState::queued(InstalledOperationManager::OPERATION_SCAN, 42, ProjectType::Mod, now: $now);
+        $first = $queued->completed(now: $now);
+        $second = $queued->completed(now: $now);
+        $restored = InstalledOperationState::fromCachePayload($first->toCachePayload());
+
+        self::assertSame($first->finishedAt, $second->finishedAt);
+        self::assertNotSame($first->terminalReceipt(), $second->terminalReceipt());
+        self::assertNotNull($restored);
+        self::assertTrue($manager->acknowledgeTerminal($first));
+        self::assertFalse($manager->acknowledgeTerminal($restored));
+        self::assertSame([null, $second, $queued], $manager->withoutAcknowledgedTerminals([$restored, $second, $queued]));
+        self::assertTrue($manager->acknowledgeTerminal($second));
+        self::assertFalse($manager->acknowledgeTerminal($queued));
     }
 
     public function test_fresh_scan_result_queues_nothing(): void

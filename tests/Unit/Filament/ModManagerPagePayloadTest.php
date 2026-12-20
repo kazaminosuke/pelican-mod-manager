@@ -849,7 +849,7 @@ class ModManagerPagePayloadTest extends TestCase
 
         $page->markOperationHandledForTest($failed);
 
-        self::assertSame($failed->operation.':'.$failed->finishedAt, $page->handledInstalledOperation);
+        self::assertSame($failed->operation.':'.$failed->terminalReceipt(), $page->handledInstalledOperation);
         self::assertFalse($page->pollInstalledOperations);
         self::assertFalse($page->shouldPollForTest($failed));
     }

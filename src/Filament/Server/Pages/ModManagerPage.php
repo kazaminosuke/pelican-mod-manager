@@ -5355,7 +5355,7 @@ class ModManagerPage extends Page implements HasTable
 
     protected function getInstalledOperationFingerprint(InstalledOperationState $state): string
     {
-        return $state->operation.':'.($state->finishedAt ?? '');
+        return $state->operation.':'.$state->terminalReceipt();
     }
 
     protected function markInstalledOperationHandled(InstalledOperationState $state): void
@@ -5364,25 +5364,18 @@ class ModManagerPage extends Page implements HasTable
         $this->pollInstalledOperations = false;
     }
 
-    protected function forgetTerminalInstalledOperation(InstalledOperationState $state): void
+    protected function acknowledgeTerminalInstalledOperation(InstalledOperationState $state): bool
     {
-        if (!$state->isFinished()) {
-            return;
-        }
-
         /** @var Server $server */
         $server = Filament::getTenant();
         $operations = app(InstalledOperationManager::class);
         if ($state->operation === InstalledOperationManager::OPERATION_MODPACK
             && $state->status === InstalledOperationState::STATUS_FAILED
             && $operations->waitingCurseForgeModpack($server) !== null) {
-            return;
+            return true;
         }
-        $operations->forget(
-            $server,
-            $state->projectType,
-            $state->operation,
-        );
+
+        return $operations->acknowledgeTerminal($state);
     }
 
     protected function getInstalledScanFingerprint(InstalledOperationState $state): string
@@ -5501,8 +5494,7 @@ class ModManagerPage extends Page implements HasTable
         $state = $this->refreshInstalledOperationState();
 
         if ($state === null) {
-            // Another browser may have handled the terminal state first and
-            // removed it from the shared operation cache. The durable scan
+            // Another browser may have acknowledged the terminal state first. The durable scan
             // result is still the source of truth for this tab's count badge.
             $this->refreshInstalledScanDataReady();
 
@@ -5555,9 +5547,9 @@ class ModManagerPage extends Page implements HasTable
         // the records cache so the table sees the new scan data while keeping
         // the active page, search term, and catalog filters intact.
         $this->flushCachedTableRecords();
-        $this->notifyInstalledOperationFinished($state);
-
-        $this->forgetTerminalInstalledOperation($state);
+        if ($this->acknowledgeTerminalInstalledOperation($state)) {
+            $this->notifyInstalledOperationFinished($state);
+        }
 
         if ($state->operation === InstalledOperationManager::OPERATION_BULK_UPDATE
             && $state->status === InstalledOperationState::STATUS_COMPLETED) {
@@ -5664,6 +5656,8 @@ class ModManagerPage extends Page implements HasTable
             $bulkState = $fetched[InstalledOperationManager::OPERATION_BULK_UPDATE];
             $modpackState = $fetched[InstalledOperationManager::OPERATION_MODPACK];
         }
+
+        [$scanState, $bulkState, $modpackState] = $operations->withoutAcknowledgedTerminals([$scanState, $bulkState, $modpackState]);
 
         // A catalog-triggered scan must not hide a user-requested modpack
         // result or the transition back to waiting after file validation.
@@ -5854,7 +5848,7 @@ class ModManagerPage extends Page implements HasTable
             return false;
         }
 
-        return $this->handledInstalledOperation !== $state->operation.':'.($state->finishedAt ?? '');
+        return $this->handledInstalledOperation !== $this->getInstalledOperationFingerprint($state);
     }
 
     protected function installedOperationLabel(string $operation): string
@@ -6160,7 +6154,7 @@ class ModManagerPage extends Page implements HasTable
         // poll show a second, generic operation-failed notification.
         if ($reason === 'dispatch_failed' && $state !== null) {
             $this->markInstalledOperationHandled($state);
-            $this->forgetTerminalInstalledOperation($state);
+            $this->acknowledgeTerminalInstalledOperation($state);
         }
 
         $title = match ($reason) {
