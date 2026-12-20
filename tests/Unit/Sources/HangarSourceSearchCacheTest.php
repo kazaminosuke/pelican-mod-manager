@@ -10,12 +10,14 @@ use Illuminate\Container\Container;
 use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Http\Client\Factory;
+use Illuminate\Http\Client\Request;
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\Facade;
 use Illuminate\Support\Facades\Http;
 use Kazaminosuke\ModManager\Contracts\SourceFetchExecutorInterface;
 use Kazaminosuke\ModManager\Enums\ProjectType;
 use Kazaminosuke\ModManager\Exceptions\PartialSourceFetchException;
+use Kazaminosuke\ModManager\Exceptions\VersionSelectionException;
 use Kazaminosuke\ModManager\Services\InstalledOperationManager;
 use Kazaminosuke\ModManager\Sources\HangarSource;
 use Kazaminosuke\ModManager\Support\CacheProfile;
@@ -447,6 +449,87 @@ class HangarSourceSearchCacheTest extends TestCase
             self::assertSame('26.4', MinecraftVersionResolver::resolve($server));
         } else {
             self::assertSame($expected, $observed['version']);
+        }
+    }
+
+    #[TestWith([null, null, null])]
+    #[TestWith(['latest', null, null])]
+    #[TestWith(['1.20', null, '1.20'])]
+    #[TestWith(['latest', '1.21', '1.21'])]
+    public function test_waterfall_install_and_update_require_a_known_proxy_version(?string $configured, ?string $override, ?string $expected): void
+    {
+        config([
+            'pelican-mod-manager.egg_autodetect_enabled' => false,
+            'pelican-mod-manager.latest_minecraft_version' => '26.4',
+        ]);
+        $variables = Mockery::mock(HasMany::class);
+        $variables->shouldReceive('whereIn')->with('env_variable', ['MINECRAFT_VERSION', 'MC_VERSION'])->andReturnSelf();
+        $variables->shouldReceive('pluck')->with('server_value', 'env_variable')->andReturn(collect(['MINECRAFT_VERSION' => $configured]));
+        $server = Mockery::mock(Server::class)->makePartial();
+        CatalogCompatibilityOverride::set($server, $override, 'waterfall');
+        $server->shouldReceive('variables')->andReturn($variables);
+
+        Http::swap($factory = new Factory());
+        $factory->preventStrayRequests();
+        $factory->fake([
+            'hangar.papermc.io/api/v1/projects/Example/versions*' => static function (Request $request) use ($expected) {
+                parse_str((string) parse_url($request->url(), PHP_URL_QUERY), $query);
+                $platformVersion = $query['platformVersion'] ?? null;
+
+                // The provider cannot find a Waterfall build for the global
+                // vanilla version, but an unconstrained request would select
+                // a build without proving compatibility.
+                $matches = ($query['platform'] ?? null) === 'WATERFALL'
+                    && ($platformVersion === null || $platformVersion === $expected);
+
+                return Http::response(['result' => $matches ? [[
+                    'id' => 2,
+                    'name' => '2.0',
+                    'downloads' => ['WATERFALL' => ['downloadUrl' => 'https://example.test/plugin.jar']],
+                ]] : []]);
+            },
+        ]);
+        $cache = new LaravelCacheRepository(new ArrayStore());
+        $runner = PluginBackgroundRunner::fake($cache);
+        $executor = Mockery::mock(SourceFetchExecutorInterface::class);
+        $source = new HangarSource(new SourceCache($cache, new InstalledOperationManager($cache, app('config'), runner: $runner), $executor));
+        $executor->shouldReceive('fetch')->andReturnUsing($source->fetchSourceData(...));
+        $request = new LatestVersionLookupRequest('hangar', 'Example', '1');
+
+        $error = null;
+        try {
+            $versions = CatalogVersionSelection::compatible($source, 'Example', $server, ProjectType::Plugin);
+        } catch (VersionSelectionException $exception) {
+            $error = $exception;
+            $versions = [];
+        }
+        $latest = $source->lookupLatestVersions([$request], $server, ProjectType::Plugin);
+        $peek = $source->peekLatestVersions([$request], $server, ProjectType::Plugin);
+
+        self::assertSame([], $runner->spawned);
+        if ($expected === null) {
+            Http::assertNothingSent();
+            self::assertSame(VersionSelectionException::UNAVAILABLE, $error?->reason);
+            self::assertSame([], $versions);
+            foreach ([$latest, $peek] as $result) {
+                self::assertSame([], $result->versions());
+                self::assertSame([], $result->unresolvedKeys());
+                self::assertSame([], $result->pendingKeys());
+                self::assertSame([$request->key()], array_keys($result->failures()));
+            }
+            self::assertSame('26.4', MinecraftVersionResolver::resolve($server));
+
+            return;
+        }
+
+        self::assertNull($error);
+        self::assertSame(['2'], array_column($versions, 'id'));
+        self::assertSame('2', $latest->version($request->key())['id']);
+        self::assertSame($latest->versions(), $peek->versions());
+        Http::assertSentCount(2);
+        foreach (Http::recorded() as [$sent]) {
+            parse_str((string) parse_url($sent->url(), PHP_URL_QUERY), $query);
+            self::assertSame($expected, $query['platformVersion'] ?? null);
         }
     }
 

@@ -56,6 +56,8 @@ class HangarSource implements BatchLatestVersionSourceInterface, PluginVersionHi
     /** Hangar has no bulk endpoint, so bound the concurrent fallbacks. */
     protected const LATEST_VERSION_POOL_SIZE = 4;
 
+    private const UNKNOWN_WATERFALL_VERSION = 'Cannot verify Hangar compatibility without a known Waterfall version.';
+
     private const CACHE_LATEST_PROJECT = 'latest_project';
 
     private const OPERATION_HASH_MATCH = 'hash_match';
@@ -229,11 +231,7 @@ class HangarSource implements BatchLatestVersionSourceInterface, PluginVersionHi
             return null;
         }
 
-        // An unpinned Waterfall egg installs its own latest proxy release.
-        // The global latest Minecraft version would empty its catalog.
-        return $platform === 'WATERFALL'
-            ? MinecraftVersionResolver::resolve($server, useGlobalDefault: false)
-            : $this->automaticPlatformVersion($server, $platform);
+        return $this->automaticPlatformVersion($server, $platform);
     }
 
     /** @return array<string, string> */
@@ -420,6 +418,11 @@ class HangarSource implements BatchLatestVersionSourceInterface, PluginVersionHi
             'limit' => self::PAGE_SIZE,
         ];
         $platformVersion = $this->automaticPlatformVersion($server, $platform);
+        if ($platform === 'WATERFALL' && $platformVersion === null) {
+            // Unlike browsing, selecting a compatible file to install
+            // cannot safely substitute another release when the proxy is unknown.
+            throw new Exception(self::UNKNOWN_WATERFALL_VERSION);
+        }
         if ($manualPluginSelection && $platformVersion === null) {
             return null;
         }
@@ -451,6 +454,9 @@ class HangarSource implements BatchLatestVersionSourceInterface, PluginVersionHi
         if ($compatibility === null) {
             return $this->distributeLatestPayload($requestsByProject, null);
         }
+        if ($compatibility['platform'] === 'WATERFALL' && !isset($compatibility['params']['platformVersion'])) {
+            return LatestVersionLookupResult::failed($requests, self::UNKNOWN_WATERFALL_VERSION);
+        }
 
         $spec = $this->latestBatchSpec($requestsByProject, $compatibility);
 
@@ -476,6 +482,9 @@ class HangarSource implements BatchLatestVersionSourceInterface, PluginVersionHi
         $compatibility = $this->latestCompatibility($server, $type);
         if ($compatibility === null) {
             return $this->distributeLatestPayload($requestsByProject, null);
+        }
+        if ($compatibility['platform'] === 'WATERFALL' && !isset($compatibility['params']['platformVersion'])) {
+            return LatestVersionLookupResult::failed($requests, self::UNKNOWN_WATERFALL_VERSION);
         }
 
         // Hangar resolves each project independently. Changing the visible
@@ -1348,6 +1357,13 @@ class HangarSource implements BatchLatestVersionSourceInterface, PluginVersionHi
      */
     private function automaticPlatformVersion(Server $server, string $platform): ?string
     {
+        if ($platform === 'WATERFALL') {
+            // The unpinned egg picks its own proxy release, not the Panel's
+            // global vanilla default. Its currently installed release is unknown.
+            $version = MinecraftVersionResolver::resolve($server, useGlobalDefault: false);
+
+            return strcasecmp($version ?? '', 'latest') === 0 ? null : $version;
+        }
         if ($platform !== 'VELOCITY') {
             return MinecraftVersionResolver::resolve($server);
         }
