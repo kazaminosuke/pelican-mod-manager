@@ -72,6 +72,49 @@ final class CatalogVersionAllFilterTest extends TestCase
         });
     }
 
+    public function test_reordered_modrinth_catalog_filters_reuse_the_same_public_search_page(): void
+    {
+        Http::fake([
+            'api.modrinth.com/v2/search*' => Http::response([
+                'total_hits' => 21,
+                'hits' => [['project_id' => 'Abc123', 'title' => 'Known result', 'slug' => 'known-result']],
+            ]),
+        ]);
+
+        $source = app(ModrinthSource::class);
+        $server = $this->fakeServer('fabric', '1.21.1');
+        $filters = [
+            'versions' => ['1.21.4', '1.20.6'],
+            'loaders' => ['quilt', 'fabric'],
+            'categories' => ['technology', 'library'],
+            'exclude_disclosures' => ['telemetry', 'advertisements'],
+        ];
+        $oppositeOrder = array_map('array_reverse', $filters);
+
+        $result = $source->search($server, ProjectType::Mod, 2, 'known', $filters);
+        self::assertSame('Abc123', $result['hits'][0]['project_id'] ?? null);
+        self::assertSame(21, $result['total_hits']);
+        self::assertTrue($source->hasFreshCachedSearch($server, ProjectType::Mod, 2, 'known', $oppositeOrder));
+        self::assertSame($result, $source->search($server, ProjectType::Mod, 2, 'known', $oppositeOrder));
+        Http::assertSentCount(1);
+
+        Http::assertSent(function ($request): bool {
+            self::assertSame(20, (int) $request['offset']);
+            $facets = json_decode($request['facets'], true, 512, JSON_THROW_ON_ERROR);
+            foreach ($facets as &$group) {
+                sort($group);
+            }
+            unset($group);
+            self::assertContains(['versions:1.20.6', 'versions:1.21.4'], $facets);
+            self::assertContains(['categories:fabric', 'categories:quilt'], $facets);
+            self::assertContains(['categories:library', 'categories:technology'], $facets);
+            self::assertContains(['disclosure_types!=advertisements'], $facets);
+            self::assertContains(['disclosure_types!=telemetry'], $facets);
+
+            return true;
+        });
+    }
+
     public function test_explicit_all_disables_version_filtering_on_curseforge(): void
     {
         $server = $this->fakeServer('fabric', '1.21.1');
