@@ -3,6 +3,8 @@
 namespace Kazaminosuke\ModManager\Sources;
 
 use App\Models\Server;
+use DateTimeImmutable;
+use DateTimeZone;
 use Exception;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Cache;
@@ -536,13 +538,18 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
         foreach (['downloads', 'follows'] as $numericFacet) {
             $minimum = filter_var($filters['min_'.$numericFacet] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
             if ($minimum !== false && $minimum !== null) {
-                $facetGroups[] = ["$numericFacet:>=$minimum"];
+                $facetGroups[] = ["$numericFacet>=$minimum"];
             }
         }
         foreach (['created_timestamp' => 'created_after', 'modified_timestamp' => 'updated_after'] as $facet => $filterKey) {
             $date = trim((string) ($filters[$filterKey] ?? ''));
-            if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $date) === 1) {
-                $facetGroups[] = ["$facet:>={$date}T00:00:00Z"];
+            if (preg_match('/^\d{4}-\d{2}-\d{2}$/D', $date) !== 1) {
+                continue;
+            }
+            $start = DateTimeImmutable::createFromFormat('!Y-m-d', $date, new DateTimeZone('UTC'));
+            if ($start !== false && $start->format('Y-m-d') === $date) {
+                // Modrinth compares these facets as Unix seconds, not ISO dates.
+                $facetGroups[] = [$facet.'>='.$start->getTimestamp()];
             }
         }
 
