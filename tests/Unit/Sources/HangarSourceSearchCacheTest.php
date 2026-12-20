@@ -286,6 +286,33 @@ class HangarSourceSearchCacheTest extends TestCase
         self::assertSame($operation === 'search' ? ['hits' => [], 'total_hits' => 0] : [], $actual);
     }
 
+    #[TestWith([[]])]
+    #[TestWith([['count' => '42']])]
+    #[TestWith([['count' => -1]])]
+    public function test_search_does_not_cache_a_page_without_an_authoritative_total(array $pagination): void
+    {
+        app()->instance(ExceptionHandler::class, $this->createStub(ExceptionHandler::class));
+        Http::swap(new Factory());
+        Http::fake([
+            'hangar.papermc.io/api/v1/projects*' => Http::sequence()
+                ->push(['result' => [['id' => 1, 'name' => 'Recovered Project']], 'pagination' => $pagination])
+                ->push(['result' => [['id' => 1, 'name' => 'Recovered Project']], 'pagination' => ['count' => 42]]),
+        ]);
+        $cache = new LaravelCacheRepository(new ArrayStore());
+        $executor = Mockery::mock(SourceFetchExecutorInterface::class);
+        $source = new HangarSource(new SourceCache($cache, new InstalledOperationManager($cache, app('config')), $executor));
+        $executor->shouldReceive('fetch')->andReturnUsing($source->fetchSourceData(...));
+        $server = new Server();
+        CatalogCompatibilityOverride::set($server, '1.21.4', 'paper');
+
+        self::assertFalse($source->warmSearch($server, ProjectType::Plugin, 2));
+        self::assertFalse($source->hasFreshCachedSearch($server, ProjectType::Plugin, 2));
+        self::assertTrue($source->warmSearch($server, ProjectType::Plugin, 2));
+        self::assertSame(42, $source->search($server, ProjectType::Plugin, 2)['total_hits']);
+        Http::assertSentCount(2);
+        Facade::clearResolvedInstance(Factory::class);
+    }
+
     public function test_search_passes_supported_platform_version_category_tag_and_sort_filters(): void
     {
         $server = Mockery::mock(Server::class);
