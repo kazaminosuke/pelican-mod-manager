@@ -160,16 +160,23 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
 
     /**
      * @param array<string, mixed> $filters
-     * @return array{hits: array<int, array<string, mixed>>, total_hits: int, error?: bool}
+     * @return array{hits: array<int, array<string, mixed>>, total_hits: int, error?: bool, empty_filtered_page?: bool}
      */
     public function search(Server $server, ProjectType $type, int $page = 1, ?string $search = null, array $filters = []): array
     {
         $spec = $this->buildSearchSpec($server, $type, $page, $search, $filters);
         // Version-filtered pages take two upstream round trips: the compact
         // listing, then one parallel batch for the visible resources.
-        $compact = $spec !== null && $spec->arguments['query'] === '' && $this->searchVersions($spec) !== [];
-        $result = $this->cachedSearch->search($spec, $compact ? 3.0 : null);
+        $filtered = $spec !== null && $this->searchVersions($spec) !== [];
+        $hasQuery = $spec !== null && $spec->arguments['query'] !== '';
+        $result = $this->cachedSearch->search($spec, $filtered && !$hasQuery ? 3.0 : null);
         $result['hits'] = $this->withCachedOfficialProjectOverlay($result['hits']);
+
+        // Search totals count name matches before version filtering. Flag an
+        // empty page without changing its navigator or the cached payload.
+        if ($filtered && $hasQuery && $result['hits'] === [] && $result['total_hits'] > self::CATALOG_PAGE_SIZE) {
+            $result['empty_filtered_page'] = true;
+        }
 
         return $result;
     }

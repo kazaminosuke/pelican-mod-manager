@@ -175,6 +175,8 @@ return [
         'view_installed' => 'Installed',
         'mod_unavailable' => 'This item is no longer available from its source',
         'catalog_unavailable' => 'The project catalog could not be loaded.',
+        'catalog_filtered_page_empty' => 'No plugins match the Minecraft version on this page.',
+        'catalog_filtered_page_empty_description' => 'Other pages may contain compatible plugins. The pagination total counts name matches before version filtering.',
         'source_not_configured_heading' => 'Not configured',
         'source_not_configured' => 'This source needs to be configured in the plugin settings before it can be used.',
         'github_repo_label' => 'GitHub Repository',
