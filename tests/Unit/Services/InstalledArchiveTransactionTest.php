@@ -9,9 +9,12 @@ use GuzzleHttp\Psr7\Utils;
 use Illuminate\Cache\ArrayStore;
 use Illuminate\Cache\Repository;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\RequestException;
+use Illuminate\Http\Client\Response;
 use Kazaminosuke\ModManager\Enums\ProjectSourceKey;
 use Kazaminosuke\ModManager\Enums\ProjectType;
 use Kazaminosuke\ModManager\Exceptions\CurseForgeManualFileException;
+use Kazaminosuke\ModManager\Exceptions\ProjectDownloadFailedException;
 use Kazaminosuke\ModManager\Services\CurseForgeManualFiles;
 use Kazaminosuke\ModManager\Services\InstalledArchiveTransaction;
 use Kazaminosuke\ModManager\Services\InstalledProjectMutationService;
@@ -496,6 +499,47 @@ class InstalledArchiveTransactionTest extends TestCase
         self::assertSame(['sodium-installed-by-other-request.jar'], $wings->existingFilenames);
     }
 
+    public function test_transient_download_failure_retries_the_exact_url_at_a_new_staging_path(): void
+    {
+        $wings = new RecordingWingsRemoteFilesystem();
+        $wings->pullFailures = [new ConnectionException('lost pull response')];
+        $transaction = new InstalledArchiveTransaction($this->projects($wings, saved: true), $wings);
+        $file = $this->primaryFile();
+
+        $transaction->installOrUpdate($this->server(), Mockery::mock(DaemonFileRepository::class),
+            ProjectType::Mod, $this->record(), $this->version(), $file);
+
+        self::assertSame([$file['url'], $file['url']], array_values($wings->pullUrls));
+        [$abandoned, $finished] = array_keys($wings->pullUrls);
+        self::assertNotSame($abandoned, $finished);
+        self::assertSame([$abandoned], $wings->deletedFilenames);
+        self::assertSame($finished, $wings->renames[0]['from']);
+        self::assertSame(['sodium.jar'], $wings->committedFilenames);
+    }
+
+    public function test_download_failure_exposes_only_the_selected_url_without_activating_files(): void
+    {
+        foreach ([403 => 1, 404 => 1, 429 => 1, 503 => 2] as $status => $attempts) {
+            $wings = new RecordingWingsRemoteFilesystem();
+            $failure = new RequestException(new Response(new \GuzzleHttp\Psr7\Response($status)));
+            $wings->pullFailures = [$failure, $failure];
+            $transaction = new InstalledArchiveTransaction($this->projects($wings, saved: true), $wings);
+            $file = $this->primaryFile();
+            try {
+                $transaction->installOrUpdate($this->server(), Mockery::mock(DaemonFileRepository::class),
+                    ProjectType::Mod, $this->record(), $this->version(), $file);
+                self::fail('The failed download must not proceed.');
+            } catch (ProjectDownloadFailedException $error) {
+                self::assertSame($file['url'], $error->downloadUrl);
+                self::assertSame($failure, $error->getPrevious());
+            }
+            self::assertCount($attempts, $wings->pullUrls);
+            self::assertSame(array_keys($wings->pullUrls), $wings->deletedFilenames);
+            self::assertSame([], $wings->renames);
+            self::assertSame([], $wings->committedFilenames);
+        }
+    }
+
     public function test_background_pull_does_not_commit_metadata_or_delete_old_archive(): void
     {
         $wings = new RecordingWingsRemoteFilesystem();
@@ -914,6 +958,12 @@ class RecordingWingsRemoteFilesystem extends WingsRemoteFilesystem
     /** @var array<string, array{name: string, size: int}> */
     private array $listed = [];
 
+    /** @var list<Exception> */
+    public array $pullFailures = [];
+
+    /** @var array<string, string> */
+    public array $pullUrls = [];
+
     public function pullForeground(
         DaemonFileRepository $fileRepository,
         Server $server,
@@ -923,6 +973,11 @@ class RecordingWingsRemoteFilesystem extends WingsRemoteFilesystem
     ): array {
         $this->events[] = 'foreground_pull';
         $this->pulledInForeground = true;
+        $this->pullUrls[$filename] = $url;
+        if (($failure = array_shift($this->pullFailures)) !== null) {
+            $this->listed[$filename] = ['name' => $filename, 'size' => 4];
+            throw $failure;
+        }
 
         if ($this->backgroundPull) {
             throw new Exception('Wings accepted a background pull; foreground completion is required.');

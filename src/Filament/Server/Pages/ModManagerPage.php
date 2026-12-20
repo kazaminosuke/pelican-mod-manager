@@ -63,6 +63,7 @@ use Kazaminosuke\ModManager\Exceptions\CurseForgeManualFileException;
 use Kazaminosuke\ModManager\Exceptions\DownloadUnavailableException;
 use Kazaminosuke\ModManager\Exceptions\InstalledOperationBusyException;
 use Kazaminosuke\ModManager\Exceptions\ModpackException;
+use Kazaminosuke\ModManager\Exceptions\ProjectDownloadFailedException;
 use Kazaminosuke\ModManager\Exceptions\VersionSelectionException;
 use Kazaminosuke\ModManager\Facades\ModManager;
 use Kazaminosuke\ModManager\Filament\Actions\CatalogRowAction;
@@ -3916,7 +3917,7 @@ class ModManagerPage extends Page implements HasTable
                             $this->forgetInstalledModsMetadata();
                             $this->forgetVersionCache($cacheIndex);
 
-                            $this->notifyProjectOperationFailure($exception, 'update_failed');
+                            $this->notifyProjectOperationFailure($exception, 'update_failed', $record);
                         }
                     }),
                 CatalogRowAction::compact('installed', 'success')
@@ -6200,11 +6201,14 @@ class ModManagerPage extends Page implements HasTable
     protected function notifyProjectOperationFailure(Exception $exception, string $notificationKey, array $record = []): void
     {
         if ($exception instanceof VersionSelectionException) {
-            Notification::make()
+            $notification = Notification::make()
                 ->title(trans("pelican-mod-manager::strings.notifications.{$notificationKey}"))
                 ->body($this->versionSelectionMessage($record, $exception))
-                ->warning()
-                ->send();
+                ->warning();
+            if ($exception->reason === VersionSelectionException::NO_FILE) {
+                $this->addManualDownloadActions($notification, $record);
+            }
+            $notification->send();
 
             return;
         }
@@ -6224,21 +6228,24 @@ class ModManagerPage extends Page implements HasTable
             return;
         }
 
+        if ($exception instanceof ProjectDownloadFailedException) {
+            report($exception);
+            $notification = Notification::make()
+                ->title(trans("pelican-mod-manager::strings.notifications.{$notificationKey}"))
+                ->body($this->downloadUnavailableMessage(DownloadUnavailableException::FETCH_FAILED))
+                ->warning();
+            $this->addManualDownloadActions($notification, $record, $exception->downloadUrl);
+            $notification->send();
+
+            return;
+        }
+
         if ($exception instanceof DownloadUnavailableException) {
             $notification = Notification::make()
                 ->title(trans('pelican-mod-manager::strings.notifications.download_unavailable'))
                 ->body($this->downloadUnavailableMessage($exception->reason()))
                 ->warning();
-            if ($exception->manualDownloadUrl !== null) {
-                $notification
-                    ->persistent()
-                    ->actions([
-                        Action::make('spigot_version_download')
-                            ->label(trans('pelican-mod-manager::strings.notifications.download_spigot_manually'))
-                            ->url($exception->manualDownloadUrl)
-                            ->openUrlInNewTab(),
-                    ]);
-            }
+            $this->addManualDownloadActions($notification, $record, $exception->manualDownloadUrl);
             $notification->send();
 
             return;
@@ -6251,6 +6258,33 @@ class ModManagerPage extends Page implements HasTable
             ->body(trans("pelican-mod-manager::strings.notifications.{$notificationKey}_body"))
             ->danger()
             ->send();
+    }
+
+    /** @param array<string, mixed> $record */
+    private function addManualDownloadActions(Notification $notification, array $record, ?string $directUrl = null): void
+    {
+        $actions = [];
+        if ($directUrl !== null) {
+            $actions[] = Action::make('download_selected_file')
+                ->label(trans('pelican-mod-manager::strings.notifications.download_selected_file'))
+                ->url($directUrl)->openUrlInNewTab();
+        }
+        $projectUrl = $this->getExternalProjectUrl($record);
+        if ($projectUrl !== null) {
+            $actions[] = Action::make('open_download_source')
+                ->label(trans('pelican-mod-manager::strings.notifications.open_download_source'))
+                ->url($projectUrl)->openUrlInNewTab();
+        }
+        if ($actions === []) {
+            return;
+        }
+        $tenant = Filament::getTenant();
+        if ($tenant instanceof Server && static::detectProjectType($tenant)?->usesArchiveMetadata() === true) {
+            $actions[] = Action::make('open_files')
+                ->label(trans('pelican-mod-manager::strings.curseforge_manual.open_files'))
+                ->url(ListFiles::getUrl());
+        }
+        $notification->persistent()->actions($actions);
     }
 
     private function notifyCurseForgeManualFile(CurseForgeManualFileException $exception): void
