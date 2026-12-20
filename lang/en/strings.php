@@ -15,6 +15,7 @@ return [
         'open_backups' => 'Open Pelican Backups',
         'confirm_restored' => 'Verify restored files',
         'choose' => 'Choose a modpack release',
+        'preparing_preview' => 'Preparing preview',
         'preview' => 'Preview modpack changes',
         'current' => 'Current modpack',
         'legacy' => 'Legacy install without file ownership',

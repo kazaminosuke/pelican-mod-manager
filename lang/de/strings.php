@@ -15,6 +15,7 @@ return [
         'open_backups' => 'Pelican Backups öffnen',
         'confirm_restored' => 'Wiederhergestellte Dateien prüfen',
         'choose' => 'Modpack-Version auswählen',
+        'preparing_preview' => 'Vorschau wird vorbereitet',
         'preview' => 'Vorschau der Modpack-Änderungen',
         'current' => 'Aktuelles Modpack',
         'legacy' => 'Bisherige Installation ohne Dateizuordnung',
