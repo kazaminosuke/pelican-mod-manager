@@ -288,6 +288,42 @@ class InstalledOperationManagerTest extends TestCase
         self::assertTrue($claim['state']->result['force']);
     }
 
+    public function test_rejected_scan_promotion_does_not_claim_a_manual_scan_was_queued(): void
+    {
+        $cache = new Repository(new class extends ArrayStore
+        {
+            public function put($key, $value, $seconds)
+            {
+                if ($key === 'mod_manager_operation:v1:42:mod:scan'
+                    && ($value['result']['force'] ?? false) === true) {
+                    return false;
+                }
+
+                return parent::put($key, $value, $seconds);
+            }
+        });
+        $runner = PluginBackgroundRunner::fake();
+        $manager = new InstalledOperationManager(
+            $cache,
+            Mockery::mock(ConfigRepository::class),
+            new InstalledOperationLease($cache),
+            $runner,
+        );
+
+        self::assertTrue($manager->dispatchScan(42, ProjectType::Mod, actorUserId: 7, background: true)['dispatched']);
+        $explicit = $manager->dispatchScan(42, ProjectType::Mod, force: true, actorUserId: 7);
+        self::assertFalse($explicit['dispatched']);
+        self::assertSame('promotion_failed', $explicit['reason']);
+        self::assertTrue($explicit['state']?->isBackground());
+        self::assertFalse($explicit['state']?->result['force']);
+        self::assertCount(1, $runner->spawned);
+
+        $claim = $manager->claimQueuedScan(42, ProjectType::Mod, $runner->spawned[0]['payload']['dispatch_token']);
+        self::assertSame('claimed', $claim['status']);
+        self::assertTrue($claim['state']?->isBackground());
+        self::assertFalse($claim['state']?->result['force']);
+    }
+
     public function test_acknowledging_old_completion_cannot_erase_new_promoted_scan(): void
     {
         $cache = new Repository(new ArrayStore());

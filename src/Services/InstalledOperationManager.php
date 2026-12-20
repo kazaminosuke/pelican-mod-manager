@@ -174,15 +174,18 @@ final class InstalledOperationManager
                         return ['dispatched' => false, 'reason' => 'already_active', 'state' => $queued];
                     }
 
-                    return [
-                        'dispatched' => true,
-                        'reason' => null,
-                        'state' => $this->put($queued->withResult([
-                            ...$queued->result,
-                            'background' => false,
-                            'force' => $force || ($queued->result['force'] ?? false) === true,
-                        ])),
-                    ];
+                    $promoted = $queued->withResult([
+                        ...$queued->result,
+                        'background' => false,
+                        'force' => $force || ($queued->result['force'] ?? false) === true,
+                    ]);
+                    if (!$this->persistState($promoted)) {
+                        // The original queued job is still valid. Report
+                        // the failed promotion without replacing its state.
+                        return ['dispatched' => false, 'reason' => 'promotion_failed', 'state' => $queued];
+                    }
+
+                    return ['dispatched' => true, 'reason' => null, 'state' => $promoted];
                 });
             }
 
@@ -826,16 +829,22 @@ final class InstalledOperationManager
 
     private function put(InstalledOperationState $state): InstalledOperationState
     {
+        $this->persistState($state);
+
+        return $state;
+    }
+
+    private function persistState(InstalledOperationState $state): bool
+    {
         $key = $this->cacheKey($state->serverId, $state->projectType, $state->operation);
         unset($this->progressBuffer[$key]);
-        $this->cache->put(
+
+        return $this->cache->put(
             $key,
             $state->toCachePayload(),
             $state->status === InstalledOperationState::STATUS_WAITING_FILES
                 ? self::MODPACK_WAIT_SECONDS : self::CACHE_TTL_MINUTES * 60,
-        );
-
-        return $state;
+        ) === true;
     }
 
     private function cacheKey(
