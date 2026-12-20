@@ -19,6 +19,7 @@ use Kazaminosuke\ModManager\Services\ModpackUpdateWorkflow;
 use Kazaminosuke\ModManager\Support\InstalledOperationLease;
 use Kazaminosuke\ModManager\Support\PluginBackgroundRunner;
 use Mockery;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 final class ModpackUpdateWorkflowTest extends TestCase
@@ -198,6 +199,57 @@ final class ModpackUpdateWorkflowTest extends TestCase
         $workflow->createBackup($server, $token, $panel);
 
         self::assertSame(9, $workflow->review($server)['backup_id']);
+    }
+
+    #[TestWith([1])]
+    #[TestWith([2])]
+    public function test_backup_link_retries_the_cache_write_without_creating_another_backup(int $failures): void
+    {
+        $store = new class extends ArrayStore
+        {
+            public int $remainingFailures = 0;
+
+            public function put($key, $value, $seconds)
+            {
+                if ($key === 'mod-manager:modpack-review:server-43' && isset($value['backup_id']) && $this->remainingFailures > 0) {
+                    $this->remainingFailures--;
+
+                    return false;
+                }
+
+                return parent::put($key, $value, $seconds);
+            }
+        };
+        [$workflow, , $leases, $runner] = $this->setupWorkflow(ContainerStatus::Offline, 1, new Repository($store));
+        $server = $this->server();
+        $lease = $leases->tryAcquire(43, ProjectType::Mod, InstalledOperationLease::OPERATION_MODPACK);
+        $workflow->publish($server, $lease, [], [], ['mod_conflicts' => []]);
+        $token = $workflow->review($server)['token'];
+        $backup = new Backup();
+        $backup->forceFill(['id' => 9, 'ignored_files' => self::FULL_BACKUP]);
+        $server->backups = [9 => $backup];
+        $panel = Mockery::mock(InitiateBackupService::class);
+        $panel->shouldReceive('setIgnoredFiles')->with(self::FULL_BACKUP)->once()->andReturnSelf();
+        $panel->shouldReceive('setIsLocked')->with(false)->once()->andReturnSelf();
+        $panel->shouldReceive('handle')->with($server, 'Modpack update')->once()->andReturn($backup);
+        $store->remainingFailures = $failures;
+
+        $error = null;
+        try {
+            $workflow->createBackup($server, $token, $panel);
+        } catch (\RuntimeException $exception) {
+            $error = $exception;
+        }
+        if ($failures === 1) {
+            self::assertNull($error);
+            self::assertSame(9, $workflow->review($server)['backup_id']);
+        } else {
+            self::assertInstanceOf(\RuntimeException::class, $error);
+            self::assertNull($workflow->review($server)['backup_id']);
+        }
+        self::assertSame($backup, $server->backups[9]);
+        self::assertNull($leases->currentOperation(43, ProjectType::Mod));
+        self::assertSame([], $runner->spawned);
     }
 
     private function setupWorkflow(ContainerStatus $status, ?int $calls = null, ?Repository $cache = null): array

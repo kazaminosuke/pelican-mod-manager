@@ -80,7 +80,11 @@ final class ModpackUpdateWorkflow
                 throw new ModpackException(trans('pelican-mod-manager::strings.modpack_updates.backup_capacity'), 0, $exception);
             }
             $review['backup_id'] = (int) $backup->getKey();
-            $this->cache->put($this->key($server), $review, self::TTL);
+            $key = $this->key($server);
+            // Retry only the review metadata write, never the backup creation.
+            if (!$this->cache->put($key, $review, self::TTL) && !$this->cache->put($key, $review, self::TTL)) {
+                throw new \RuntimeException('The Pelican backup was created but could not be linked to the modpack preview.');
+            }
         });
     }
 
