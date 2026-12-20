@@ -105,7 +105,8 @@ class InstalledArchiveTransaction
         // A deletion of a missing exact filename succeeds on Wings. If the
         // old JAR was renamed outside the manager, don't report a successful
         // update while both old and new JARs remain loadable.
-        $previous = $previousWasBackedUp ? $destination : null;
+        $previous = $oldFilename !== null && $backupOriginalFilename !== null
+            && strcasecmp($oldFilename, $backupOriginalFilename) === 0 ? $destination : null;
         if ($oldFilename !== null && strcasecmp($oldFilename, $newFilename) !== 0) {
             $previous = $this->wings->findListedFile($fileRepository, $server, $folder, $oldFilename);
             if ($previous !== null && ($previous['name'] ?? null) !== $oldFilename) {
@@ -113,9 +114,8 @@ class InstalledArchiveTransaction
             }
         }
 
-        if ($previous !== null && InstalledProjectService::listingConflictsWithRecordedSignature(
-            $previous, $originalInstalledMod['file_signature'] ?? null,
-        )) {
+        $recordedSignature = $originalInstalledMod['file_signature'] ?? null;
+        if ($previous !== null && InstalledProjectService::listingConflictsWithRecordedSignature($previous, $recordedSignature)) {
             throw new Exception('The installed archive changed on disk. Rescan installed files before updating.');
         }
 
@@ -163,7 +163,10 @@ class InstalledArchiveTransaction
             }
             for ($attempt = 0; ; $attempt++) {
                 try {
-                    $listed = $this->assertCompletedPull($fileRepository, $server, $folder, $tempFilename, $stat, $expectedSize);
+                    $listed = $this->assertCompletedPull(
+                        $fileRepository, $server, $folder, $tempFilename, $stat, $expectedSize,
+                        $oldFilename, $recordedSignature, is_string($previous['name'] ?? null) ? $previous['name'] : null,
+                    );
                     break;
                 } catch (ConnectionException|RequestException $error) {
                     if ($url === null) {
@@ -324,8 +327,24 @@ class InstalledArchiveTransaction
         string $tempFilename,
         array $stat,
         ?int $expectedSize,
+        ?string $oldFilename,
+        mixed $recordedSignature,
+        ?string $previousName,
     ): array {
-        $listed = $this->wings->findListedFile($fileRepository, $server, $folder, $tempFilename);
+        if ($oldFilename !== null && is_array($recordedSignature)) {
+            // A File Manager change can land during a long download.
+            // Recheck the old file with the same directory listing required
+            // to verify the staged replacement, without a second request.
+            $items = $this->wings->listDirectory($fileRepository, $server, $folder);
+            $previous = WingsRemoteFilesystem::findFileInListing($items, $oldFilename);
+            if (($previous['name'] ?? null) !== $previousName
+                || ($previous !== null && InstalledProjectService::listingConflictsWithRecordedSignature($previous, $recordedSignature))) {
+                throw new Exception('The installed archive changed on disk. Rescan installed files before updating.');
+            }
+            $listed = WingsRemoteFilesystem::findFileInListing($items, $tempFilename);
+        } else {
+            $listed = $this->wings->findListedFile($fileRepository, $server, $folder, $tempFilename);
+        }
 
         if ($listed === null) {
             throw new Exception('Pulled archive was not present after foreground completion.');

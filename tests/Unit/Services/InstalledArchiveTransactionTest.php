@@ -207,6 +207,44 @@ class InstalledArchiveTransactionTest extends TestCase
         self::assertSame([], $wings->committedFilenames);
     }
 
+    #[TestWith(['sodium.jar', false])]
+    #[TestWith(['sodium.jar', true])]
+    #[TestWith(['sodium-old.jar', false])]
+    #[TestWith(['sodium-old.jar', true])]
+    public function test_update_checks_the_previous_archive_again_after_the_download(string $previousName, bool $changed): void
+    {
+        $wings = new RecordingWingsRemoteFilesystem();
+        $wings->existingFilenames = [$previousName];
+        $wings->existingObservation = ['size' => 2048, 'modified' => '2026-09-01T00:00:00Z', 'created' => '2026-09-01T00:00:00Z'];
+        if ($changed) {
+            $wings->existingObservationAfterPull = ['created' => '2026-09-02T00:00:00Z'] + $wings->existingObservation;
+        }
+        $installed = $this->installed($previousName) + ['file_signature' => [
+            'size' => 2048, 'modified_at' => '2026-09-01T00:00:00Z', 'changed_at' => '2026-09-01T00:00:00Z',
+        ]];
+        $transaction = new InstalledArchiveTransaction($this->projects($wings, saved: true, installedMods: [$installed]), $wings);
+
+        try {
+            $transaction->installOrUpdate($this->server(), Mockery::mock(DaemonFileRepository::class),
+                ProjectType::Mod, $this->record(), $this->version(), $this->primaryFile(), $installed);
+            self::assertFalse($changed, 'A replacement during the download must not be overwritten or removed.');
+        } catch (Exception $exception) {
+            self::assertTrue($changed, $exception->getMessage());
+            self::assertStringContainsString('Rescan installed files', $exception->getMessage());
+        }
+        self::assertCount(1, $wings->pullUrls);
+        self::assertSame($changed ? [] : ['sodium.jar'], $wings->committedFilenames);
+        if ($changed) {
+            self::assertSame([], $wings->renames);
+            self::assertSame([], $wings->deletedFilenames);
+            self::assertSame(array_keys($wings->pullUrls), $wings->quietlyDeletedFilenames);
+        }
+        // The post-download check shares the staging listing; do not add a
+        // separate list request for each successfully updated project.
+        self::assertSame(($previousName === 'sodium.jar' ? 1 : 2) + 1 + ($changed ? 0 : ($previousName === 'sodium.jar' ? 2 : 1)),
+            count(array_filter($wings->events, static fn (string $event): bool => $event === 'list')) + $wings->directoryReads);
+    }
+
     public function test_same_name_update_swaps_via_backup_before_metadata_commit(): void
     {
         $wings = new RecordingWingsRemoteFilesystem();
@@ -1019,6 +1057,11 @@ class RecordingWingsRemoteFilesystem extends WingsRemoteFilesystem
     /** @var array<string, mixed> */
     public array $existingObservation = ['size' => 1024];
 
+    /** @var array<string, mixed>|null */
+    public ?array $existingObservationAfterPull = null;
+
+    public int $directoryReads = 0;
+
     /** @var array<int, array{from: string, to: string}> */
     public array $renames = [];
 
@@ -1081,6 +1124,9 @@ class RecordingWingsRemoteFilesystem extends WingsRemoteFilesystem
     ): array {
         $this->events[] = 'foreground_pull';
         $this->pulledInForeground = true;
+        if ($this->existingObservationAfterPull !== null) {
+            $this->existingObservation = $this->existingObservationAfterPull;
+        }
         $this->pullUrls[$filename] = $url;
         if (($failure = array_shift($this->pullFailures)) !== null) {
             $this->listed[$filename] = ['name' => $filename, 'size' => 4];
@@ -1180,9 +1226,16 @@ class RecordingWingsRemoteFilesystem extends WingsRemoteFilesystem
     {
         $this->events[] = 'list';
 
-        return array_values(array_map(static fn (string $path, string $contents): array => [
+        $items = array_map(static fn (string $path, string $contents): array => [
             'name' => basename($path), 'size' => strlen($contents), 'file' => true, 'symlink' => false,
-        ], array_keys($this->manualUploads), $this->manualUploads));
+        ], array_keys($this->manualUploads), $this->manualUploads);
+        foreach ($this->existingFilenames as $filename) {
+            if (!isset($this->listed[$filename])) {
+                $items[] = ['name' => $filename, ...$this->existingObservation];
+            }
+        }
+
+        return array_values([...$items, ...$this->listed]);
     }
 
     public function findListedFile(
