@@ -60,6 +60,35 @@ class CatalogVersionRequestTest extends TestCase
         parent::tearDown();
     }
 
+    #[DataProvider('catalogKeywordSources')]
+    public function test_literal_zero_is_a_search_term_not_the_unfiltered_cache(string $sourceClass, string $field): void
+    {
+        $server = new Server();
+        CatalogCompatibilityOverride::set($server, '1.21.4', 'paper');
+        $cache = new Repository(new ArrayStore());
+        $executor = Mockery::mock(SourceFetchExecutorInterface::class);
+        $executor->expects('fetch')->twice()->andReturnUsing(static function (SourceFetchSpec $spec) use ($field): array {
+            $params = $spec->arguments['params'] ?? $spec->arguments['query'];
+
+            return ['hits' => [], 'total_hits' => ($params[$field] ?? null) === '0' ? 1 : 20];
+        });
+        $source = new $sourceClass(new SourceCache($cache, new InstalledOperationManager($cache, app('config')), $executor));
+
+        self::assertSame(20, $source->search($server, ProjectType::Plugin)['total_hits']);
+        self::assertFalse($source->hasCachedSearch($server, ProjectType::Plugin, 1, '0', []));
+        self::assertSame(1, $source->search($server, ProjectType::Plugin, search: '0')['total_hits']);
+        self::assertTrue($source->hasCachedSearch($server, ProjectType::Plugin, 1, ' 0 ', []));
+    }
+
+    public static function catalogKeywordSources(): array
+    {
+        return [
+            'Modrinth' => [ModrinthSource::class, 'query'],
+            'CurseForge' => [CurseForgeSource::class, 'searchFilter'],
+            'Hangar' => [HangarSource::class, 'query'],
+        ];
+    }
+
     #[DataProvider('providerVersions')]
     public function test_version_action_preserves_active_server_version_and_loader(
         string $sourceClass,
