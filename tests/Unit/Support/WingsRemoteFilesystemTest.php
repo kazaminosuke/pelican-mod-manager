@@ -5,10 +5,12 @@ namespace Kazaminosuke\ModManager\Tests\Unit\Support;
 use App\Models\Server;
 use App\Repositories\Daemon\DaemonFileRepository;
 use GuzzleHttp\Psr7\Response as PsrResponse;
+use Illuminate\Http\Client\Factory;
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Http\Client\Response;
 use Kazaminosuke\ModManager\Support\WingsRemoteFilesystem;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 final class WingsRemoteFilesystemTest extends TestCase
@@ -39,6 +41,45 @@ final class WingsRemoteFilesystemTest extends TestCase
 
         $this->expectException(RequestException::class);
         (new WingsRemoteFilesystem())->findListedFile($repository, $server, $directory, 'first-mod.jar');
+    }
+
+    #[TestWith([200])]
+    #[TestWith([206])]
+    #[TestWith([503])]
+    public function test_archive_prefix_requires_a_full_file_response_and_closes_body(int $status): void
+    {
+        $server = new Server();
+        $server->forceFill(['uuid' => 'server-test']);
+        $body = fopen('php://temp', 'r+');
+        self::assertIsResource($body);
+        fwrite($body, "PK\x03\x04ordinary archive");
+        rewind($body);
+        $http = (new Factory())->fake([
+            'wings.example/api/servers/server-test/files/contents*' => Factory::response($body, $status),
+        ]);
+        $repository = $this->createMock(DaemonFileRepository::class);
+        $repository->expects(self::once())->method('setServer')->with($server)->willReturnSelf();
+        $repository->expects(self::once())->method('getHttpClient')->willReturn($http->baseUrl('https://wings.example'));
+
+        $prefix = null;
+        $failure = null;
+        try {
+            $prefix = (new WingsRemoteFilesystem())->readPrefix($repository, $server, 'mods', 'example.jar');
+        } catch (RequestException|\RuntimeException $error) {
+            $failure = $error;
+        }
+
+        if ($status === 200) {
+            self::assertNull($failure);
+            self::assertSame("PK\x03\x04", $prefix);
+        } elseif ($status === 503) {
+            self::assertInstanceOf(RequestException::class, $failure);
+            self::assertSame($status, $failure->response->status());
+        } else {
+            self::assertInstanceOf(\RuntimeException::class, $failure);
+            self::assertStringContainsString('HTTP 206', $failure->getMessage());
+        }
+        self::assertFalse(is_resource($body));
     }
 
     private function repository(Server $server, string $path, int $status, string $message): DaemonFileRepository
