@@ -345,7 +345,7 @@ final class ModpackCatalogTable extends Component implements HasActions, HasSche
                     ->action(function (array $record): void {
                         $selection = (string) ($record['key'] ?? '');
                         try {
-                            $versions = app(ModpackCatalog::class)->versionList($selection);
+                            $versions = app(ModpackCatalog::class)->versionList($selection, refresh: true);
                         } catch (VersionSelectionException) {
                             Notification::make()
                                 ->title(trans('pelican-mod-manager::strings.version.source_error'))

@@ -70,7 +70,10 @@ final class ModpackCatalogTableTest extends TestCase
                 ->push(['error' => 'disguised failure'])
                 ->push([])
                 ->push([['id' => 'MRv1', 'version_number' => 'one']])
-                ->push([['id' => 'MRv2', 'version_number' => 'two']]),
+                ->push([['id' => 'MRv2', 'version_number' => 'two']])
+                ->push(['error' => 'new outage'], 503)
+                ->push([])
+                ->push([['id' => 'MRv3', 'version_number' => 'three']]),
             $curseForge.'?*' => Http::sequence()
                 ->push(['data' => (object) []])
                 ->push(['data' => [['id' => 7, 'fileName' => 'forge.zip']]]),
@@ -107,6 +110,19 @@ final class ModpackCatalogTableTest extends TestCase
         $this->travel(61)->seconds();
         self::assertSame(['MRv2'], array_column($catalog->versionList('modrinth:OnePack'), 'id'));
         Http::assertSentCount(8);
+
+        try {
+            $catalog->versionList('modrinth:OnePack', refresh: true);
+            self::fail('Installing latest must not fall back to a cached preview.');
+        } catch (VersionSelectionException $exception) {
+            self::assertSame(VersionSelectionException::UNAVAILABLE, $exception->reason);
+        }
+        self::assertSame(['MRv2'], array_column($catalog->versionList('modrinth:OnePack'), 'id'));
+        Http::assertSentCount(9);
+
+        self::assertSame([], $catalog->versionList('modrinth:OnePack', refresh: true));
+        self::assertSame(['MRv3'], array_column($catalog->versionList('modrinth:OnePack'), 'id'));
+        Http::assertSentCount(11);
     }
 
     public function test_modpack_versions_modal_distinguishes_outage_from_no_releases(): void
@@ -324,6 +340,7 @@ final class ModpackCatalogTableTest extends TestCase
             ['egg_id' => 7, 'name' => 'NeoForge Version', 'env_variable' => 'NEOFORGE_VERSION', 'default_value' => 'latest'],
         ]);
 
+        $latestPublished = false;
         Http::fake([
             'api.modrinth.com/v2/tag/game_version' => Http::response([
                 ['version' => '1.21.1', 'version_type' => 'release'],
@@ -347,18 +364,22 @@ final class ModpackCatalogTableTest extends TestCase
                     'summary' => 'Kitchen sink pack.',
                 ],
             ]),
-            'api.curseforge.com/v1/mods/925200/files?*' => Http::response([
-                'data' => [[
-                    'id' => 9620701,
-                    'fileName' => 'ATM10-8.6.zip',
-                    'displayName' => 'ATM10-8.6.zip',
-                    'releaseType' => 1,
-                    'downloadCount' => 12345,
-                    'fileDate' => '2026-10-01T12:00:00Z',
-                    'gameVersions' => ['1.21.1', 'NeoForge'],
-                    'downloadUrl' => 'https://edge.forgecdn.net/files/9620/701/ATM10-8.6.zip',
-                ]],
-            ]),
+            'api.curseforge.com/v1/mods/925200/files?*' => static function () use (&$latestPublished) {
+                $filename = $latestPublished ? 'ATM10-8.6.zip' : 'ATM10-8.5.zip';
+
+                return Http::response([
+                    'data' => [[
+                        'id' => $latestPublished ? 9620701 : 9620600,
+                        'fileName' => $filename,
+                        'displayName' => $filename,
+                        'releaseType' => 1,
+                        'downloadCount' => 12345,
+                        'fileDate' => '2026-10-01T12:00:00Z',
+                        'gameVersions' => ['1.21.1', 'NeoForge'],
+                        'downloadUrl' => 'https://edge.forgecdn.net/'.$filename,
+                    ]],
+                ]);
+            },
             'api.curseforge.com/v1/mods/925200/files/9620701' => Http::response([
                 'data' => [
                     'id' => 9620701,
@@ -387,12 +408,18 @@ final class ModpackCatalogTableTest extends TestCase
         // Versions modal lists releases like the Mod catalog.
         $create->mountTableAction('versions', 'curseforge:925200');
         $modalHtml = $create->getMountedActionModalHtml();
-        self::assertStringContainsString('ATM10-8.6.zip', $modalHtml);
+        self::assertStringContainsString('ATM10-8.5.zip', $modalHtml);
         self::assertStringContainsString('install_version_0', $modalHtml);
         $create->unmountAction();
 
-        // Clicking install_latest mounts Filament's reviewModpackPlan modal with plan details & compatibility warning.
+        // A new release appears while the previous modal list is still warm.
+        $latestPublished = true;
+        self::assertSame('9620600', app(ModpackCatalog::class)->versionList('curseforge:925200')[0]['id']);
+
+        // Installing latest must refresh rather than choose the previewed row.
         $create->callTableAction('install_latest', 'curseforge:925200');
+        Http::assertSent(static fn ($request): bool => $request->url() === 'https://api.curseforge.com/v1/mods/925200/files/9620701');
+        Http::assertNotSent(static fn ($request): bool => $request->url() === 'https://api.curseforge.com/v1/mods/925200/files/9620600');
         self::assertSame('reviewModpackPlan', $create->instance()->getMountedAction()?->getName());
         $planHtml = $create->getMountedActionModalHtml();
         self::assertStringContainsString('All the Mods 10', $planHtml);

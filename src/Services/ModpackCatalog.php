@@ -314,7 +314,7 @@ final class ModpackCatalog
     /**
      * @return list<array{id: string, label: string, version_number: string, version_type: ?string, downloads: ?int, date_published: ?string, minecraft: ?string, loader: ?string, featured: bool}>
      */
-    public function versionList(string $selection): array
+    public function versionList(string $selection, bool $refresh = false): array
     {
         [$source, $projectId] = $this->splitSelection($selection);
         if ($source === null || ($source === ProjectSourceKey::CurseForge->value && !$this->curseForge->isConfigured())) {
@@ -327,7 +327,7 @@ final class ModpackCatalog
         $cacheKey = in_array($source, [ProjectSourceKey::Modrinth->value, ProjectSourceKey::CurseForge->value], true)
             ? 'mod-manager:modpack-versions:v1:'.hash('sha256', $source.':'.$projectId)
             : null;
-        if ($cacheKey !== null) {
+        if ($cacheKey !== null && !$refresh) {
             try {
                 $cached = Cache::get($cacheKey);
                 if (is_array($cached) && $cached !== []) {
@@ -386,11 +386,15 @@ final class ModpackCatalog
             ];
         }
 
-        // A provider failure or empty response must not evict or stand in
-        // for a useful recent list, and an empty list can be retried at once.
-        if ($cacheKey !== null && $normalized !== []) {
+        // A confirmed empty refresh invalidates the old preview, without
+        // caching an empty list. Failed refreshes never reach this point.
+        if ($cacheKey !== null) {
             try {
-                Cache::put($cacheKey, $normalized, self::VERSION_LIST_TTL_SECONDS);
+                if ($normalized !== []) {
+                    Cache::put($cacheKey, $normalized, self::VERSION_LIST_TTL_SECONDS);
+                } elseif ($refresh) {
+                    Cache::forget($cacheKey);
+                }
             } catch (Throwable $exception) {
                 report($exception);
             }
