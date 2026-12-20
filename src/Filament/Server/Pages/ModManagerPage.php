@@ -5742,7 +5742,15 @@ class ModManagerPage extends Page implements HasTable
         if ($modpackState !== null && !$modpackState->isActive() && !$modpackState->isFinished()) {
             $modpackState = null;
         }
-        // Scan and bulk update are mutually exclusive.
+        // An automatic scan may wait in the queue while an explicit bulk
+        // update holds the lease. Keep its progress and result in front.
+        if ($bulkState?->isActive() || ($scanState?->isBackground()
+            && $bulkState?->isFinished() && $this->shouldPollInstalledOperation($bulkState))) {
+            $this->setInstalledOperationState($bulkState);
+
+            return $bulkState;
+        }
+
         if ($scanState?->isActive()) {
             $this->setInstalledOperationState($scanState);
 

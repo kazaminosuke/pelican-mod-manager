@@ -518,6 +518,27 @@ class InstalledOperationManagerTest extends TestCase
         self::assertTrue($result['state']->isActive());
     }
 
+    public function test_queued_automatic_scan_does_not_block_explicit_bulk_update(): void
+    {
+        $cache = new Repository(new ArrayStore());
+        $leases = new InstalledOperationLease($cache);
+        $runner = PluginBackgroundRunner::fake();
+        $manager = new InstalledOperationManager($cache, Mockery::mock(ConfigRepository::class), $leases, $runner);
+        $type = ProjectType::Mod;
+
+        self::assertTrue($manager->dispatchScan(42, $type, actorUserId: 7, background: true)['dispatched']);
+        self::assertFalse($leases->isHeld(42, $type));
+        $token = $runner->spawned[0]['payload']['dispatch_token'];
+        self::assertTrue($manager->dispatchBulkUpdate(42, $type)['dispatched']);
+        self::assertSame('busy', $manager->claimQueuedScan(42, $type, $token)['status']);
+        self::assertFalse($manager->dispatchBulkUpdate(42, $type)['dispatched']);
+
+        $manager->complete(42, $type, InstalledOperationManager::OPERATION_BULK_UPDATE, leaseToken: $runner->spawned[1]['payload']['lease_token']);
+        self::assertSame('claimed', $manager->claimQueuedScan(42, $type, $token)['status']);
+        self::assertFalse($manager->dispatchBulkUpdate(42, $type)['dispatched']);
+        self::assertCount(2, $runner->spawned);
+    }
+
     public function test_active_scan_prevents_a_bulk_update_from_being_dispatched(): void
     {
         $cache = new Repository(new ArrayStore());
