@@ -387,6 +387,16 @@ final class InstalledScanRevalidationTest extends TestCase
             self::assertSame(['outside.jar'], $updated?->unknownFiles, $case);
             $afterFingerprint = $service->probeDirectory($server, $files, ProjectType::Mod);
             self::assertSame($case === 'only-operation' ? $afterFingerprint : null, $updated?->directoryFingerprint, $case);
+
+            // The same poll now distinguishes a verified update from a
+            // changed or unknown directory; check dispatches, not just the digest.
+            $runner = PluginBackgroundRunner::fake();
+            $operations = new InstalledOperationManager(new CacheRepository(new ArrayStore()), app('config'), runner: $runner);
+            $operation = $operations->watchInstalledDirectory(
+                $server, ProjectType::Mod, $updated, 7, static fn (): ?string => $afterFingerprint,
+            );
+            self::assertSame($case !== 'only-operation', $operation?->isActive() ?? false, $case);
+            self::assertCount($case === 'only-operation' ? 0 : 1, $runner->spawned, $case);
         }
     }
 
