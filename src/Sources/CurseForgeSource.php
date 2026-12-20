@@ -83,6 +83,8 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
      */
     protected const BULK_FILES_CHUNK_SIZE = 100;
 
+    private const CACHE_LATEST_PROJECT = 'latest_project';
+
     private const PROVIDER_STOP_REASONS = ['api_rate_limited', 'api_authentication'];
 
     /**
@@ -1418,9 +1420,7 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
             $requests,
             fn ($request) => $request instanceof LatestVersionLookupRequest,
         ));
-        $serializedRequests = $this->serializeLatestRequests($validRequests);
-
-        if ($serializedRequests === []) {
+        if ($validRequests === []) {
             return LatestVersionLookupResult::empty();
         }
 
@@ -1432,30 +1432,69 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
             );
         }
 
+        // Project compatibility is independent of the other visible rows.
+        // Reuse settled answers before asking the background worker for more.
+        $entries = [];
+        $pending = [];
+        foreach ($validRequests as $request) {
+            $entries[$request->key()] = $this->latestProjectSpec($request->projectId, $params, $type);
+            $pending[$request->key()] = $request;
+        }
+
+        $versions = [];
+        $unresolved = [];
+        $failures = [];
+        foreach ($this->cache()->peekMany($entries) as $key => $entry) {
+            if ($entry['fresh']) {
+                unset($pending[$key]);
+                if (is_array($entry['data'])) {
+                    $versions[$key] = $entry['data'];
+                } else {
+                    $unresolved[] = $key;
+                }
+            } elseif ($entry['retry_delayed']) {
+                unset($pending[$key]);
+                $failures[$key] = 'Latest-version check unavailable.';
+            }
+        }
+
+        $known = new LatestVersionLookupResult($versions, $unresolved, $failures);
+        if ($pending === []) {
+            return $known;
+        }
+
         $spec = new SourceFetchSpec(
             sourceKey: $this->getKey()->value,
             operation: 'latest',
             arguments: [
                 'params' => $params,
-                'requests' => $serializedRequests,
+                'requests' => $this->serializeLatestRequests(array_values($pending)),
                 'project_type' => $type->value,
             ],
         );
         $peeked = $this->cache()->peekLatest($spec);
         if ($peeked['failed']) {
-            return LatestVersionLookupResult::failed($validRequests, 'Latest-version check unavailable.');
+            return $known->merge(LatestVersionLookupResult::failed(array_values($pending), 'Latest-version check unavailable.'));
         }
 
         if ($peeked['pending']) {
-            return new LatestVersionLookupResult(pendingKeys: array_map(
-                fn (LatestVersionLookupRequest $request): string => $request->key(),
-                $validRequests,
-            ));
+            return $known->merge(new LatestVersionLookupResult(pendingKeys: array_keys($pending)));
         }
 
         return $peeked['data'] instanceof LatestVersionLookupResult
-            ? $peeked['data']
-            : LatestVersionLookupResult::empty();
+            ? $known->merge($peeked['data'])
+            : $known;
+    }
+
+    /** @param array<string, int|string> $params */
+    private function latestProjectSpec(string $projectId, array $params, ProjectType $type): SourceFetchSpec
+    {
+        // Only read/primed: requests still use the bulk transport.
+        return new SourceFetchSpec($this->getKey()->value, self::CACHE_LATEST_PROJECT, [
+            'project_id' => $projectId,
+            'params' => $params,
+            'project_type' => $type->value,
+        ]);
     }
 
     /**
@@ -1488,18 +1527,27 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
         $versionsByKey = [];
         $unresolvedKeys = [];
         $failuresByKey = [];
+        $entries = [];
+        $failedEntries = [];
 
         foreach ($validRequests as $request) {
             $version = $versionsByProjectId[$request->projectId][0] ?? null;
+            $entry = $this->latestProjectSpec($request->projectId, $params, $type);
 
             if (is_array($version)) {
                 $versionsByKey[$request->key()] = $version;
+                $entries[] = ['spec' => $entry, 'data' => $version];
             } elseif (isset($this->lastWarmVersionFailures[$request->projectId])) {
                 $failuresByKey[$request->key()] = $this->lastWarmVersionFailures[$request->projectId];
+                $failedEntries[] = $entry;
             } else {
                 $unresolvedKeys[] = $request->key();
+                $entries[] = ['spec' => $entry, 'data' => null];
             }
         }
+
+        $this->cache()->primeMany($entries, CacheProfile::InstalledLatest);
+        $this->cache()->markRetryDelayedMany($failedEntries, CacheProfile::InstalledLatest);
 
         if ($debugTiming) {
             logger()->info('Mod manager timing', [

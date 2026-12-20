@@ -18,6 +18,7 @@ use Kazaminosuke\ModManager\Services\InstalledOperationManager;
 use Kazaminosuke\ModManager\Sources\CurseForgeSource;
 use Kazaminosuke\ModManager\Support\CatalogCompatibilityOverride;
 use Kazaminosuke\ModManager\Support\LatestVersionLookupRequest;
+use Kazaminosuke\ModManager\Support\PluginBackgroundRunner;
 use Kazaminosuke\ModManager\Support\SourceCache;
 use Kazaminosuke\ModManager\Support\SourceFetchSpec;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -91,6 +92,84 @@ class CurseForgeSourceResourcePackDistributionTest extends TestCase
         Http::assertSentCount(2);
         Http::assertSent(static fn ($request): bool => $request->method() === 'GET'
             && $request['gameVersion'] === '1.21.1' && (int) $request['modLoaderType'] === 4);
+    }
+
+    public function test_installed_badges_reuse_settled_curseforge_results_when_the_page_membership_changes(): void
+    {
+        app()->instance(ExceptionHandler::class, $this->createStub(ExceptionHandler::class));
+        Http::preventStrayRequests();
+        $file = static fn (int $project, int $id): array => [
+            'id' => $id, 'modId' => $project, 'fileName' => "mod-$id.jar",
+            'downloadUrl' => "https://edge.forgecdn.net/mod-$id.jar", 'gameVersions' => ['1.21.1', 'Fabric'],
+        ];
+        $knownReads = 0;
+        Http::fake([
+            'https://api.curseforge.com/v1/mods' => static function ($request) use ($file) {
+                return Http::response(['data' => in_array(45, $request['modIds'], true) ? [[
+                    'id' => 45, 'latestFiles' => [$file(45, 450)],
+                    'latestFilesIndexes' => [['fileId' => 450, 'gameVersion' => '1.21.1', 'modLoader' => 4]],
+                ]] : []]);
+            },
+            'https://api.curseforge.com/v1/mods/42/files*' => static function () use (&$knownReads, $file) {
+                return Http::response(['data' => [$file(42, $knownReads++ === 0 ? 420 : 421)]]);
+            },
+            'https://api.curseforge.com/v1/mods/43/files*' => Http::response(['data' => []]),
+            'https://api.curseforge.com/v1/mods/44/files*' => Http::response(null, 503),
+        ]);
+        $cache = new LaravelCacheRepository(new ArrayStore());
+        $runner = PluginBackgroundRunner::fake($cache);
+        $source = $this->source($cache, $runner);
+        $laterSource = $this->source($cache, $runner);
+        $server = new Server();
+        CatalogCompatibilityOverride::set($server, '1.21.1', 'fabric');
+        $known = new LatestVersionLookupRequest('curseforge', '42', '419');
+        $absent = new LatestVersionLookupRequest('curseforge', '43', '1');
+        $unavailable = new LatestVersionLookupRequest('curseforge', '44', '1');
+        $new = new LatestVersionLookupRequest('curseforge', '45', '449');
+
+        try {
+            $initial = $source->lookupLatestVersions([$known, $absent, $unavailable], $server, ProjectType::Mod);
+            self::assertSame('420', $initial->version($known->key())['id'] ?? null);
+            self::assertSame([$absent->key()], $initial->unresolvedKeys());
+            self::assertSame([$unavailable->key()], array_keys($initial->failures()));
+            Http::assertSentCount(4);
+            $scheduled = count($runner->spawned);
+
+            $subset = $laterSource->peekLatestVersions([$known, $new], $server, ProjectType::Mod);
+            self::assertSame('420', $subset->version($known->key())['id'] ?? null);
+            self::assertSame([$new->key()], $subset->pendingKeys());
+            self::assertCount($scheduled + 1, $runner->spawned);
+            self::assertSame([['source' => 'curseforge', 'project_id' => '45']], $runner->spawned[$scheduled]['payload']['arguments']['requests']);
+
+            // The newly queued batch has the same spec as this targeted
+            // lookup. Only its indexed project needs an upstream request.
+            self::assertSame('450', $source->lookupLatestVersions([$new], $server, ProjectType::Mod)->version($new->key())['id']);
+            $reopened = $laterSource->peekLatestVersions([$new, $known, $absent, $unavailable], $server, ProjectType::Mod);
+            self::assertSame('450', $reopened->version($new->key())['id'] ?? null);
+            self::assertSame('420', $reopened->version($known->key())['id'] ?? null);
+            self::assertSame([$absent->key()], $reopened->unresolvedKeys());
+            self::assertSame([$unavailable->key()], array_keys($reopened->failures()));
+            self::assertSame([], $reopened->pendingKeys());
+            self::assertCount($scheduled + 1, $runner->spawned);
+            Http::assertSentCount(5);
+
+            // Rendering is the only consumer of the row cache. A new
+            // authoritative batch can replace a previously rendered answer.
+            self::assertSame('421', $source->lookupLatestVersions([$known, $new], $server, ProjectType::Mod)->version($known->key())['id']);
+            Http::assertSentCount(7);
+
+            CatalogCompatibilityOverride::set($server, '1.20.6', 'fabric');
+            $otherVersion = $laterSource->peekLatestVersions([$known], $server, ProjectType::Mod);
+            self::assertNull($otherVersion->version($known->key()));
+            self::assertSame([$known->key()], $otherVersion->pendingKeys());
+
+            CatalogCompatibilityOverride::set($server, '1.21.1', 'neoforge');
+            $otherLoader = $laterSource->peekLatestVersions([$known], $server, ProjectType::Mod);
+            self::assertNull($otherLoader->version($known->key()));
+            self::assertSame([$known->key()], $otherLoader->pendingKeys());
+        } finally {
+            CatalogCompatibilityOverride::clear();
+        }
     }
 
     #[DataProvider('continuedHistoryResponses')]
@@ -553,10 +632,10 @@ class CurseForgeSourceResourcePackDistributionTest extends TestCase
         Http::assertSentCount(2);
     }
 
-    private function source(): CurseForgeSource
+    private function source(?LaravelCacheRepository $cache = null, ?PluginBackgroundRunner $runner = null): CurseForgeSource
     {
-        $cache = new LaravelCacheRepository(new ArrayStore());
-        $operations = new InstalledOperationManager($cache, app('config'));
+        $cache ??= new LaravelCacheRepository(new ArrayStore());
+        $operations = new InstalledOperationManager($cache, app('config'), runner: $runner);
         $executor = new class implements SourceFetchExecutorInterface
         {
             public CurseForgeSource $source;
