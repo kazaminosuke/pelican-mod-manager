@@ -94,6 +94,53 @@ class GitHubReleasesVersionSelectionTest extends TestCase
         Http::assertSent(fn ($request): bool => !$request->hasHeader('Authorization'));
     }
 
+    public function test_project_metadata_pool_fetches_each_repository_once_and_preserves_requested_keys(): void
+    {
+        Http::fake([
+            'https://api.github.com/repos/example/project' => Http::response([
+                'id' => 42, 'full_name' => 'Example/Project', 'name' => 'Project',
+            ]),
+            'https://api.github.com/repos/example/other' => Http::response([
+                'id' => 43, 'full_name' => 'Example/Other', 'name' => 'Other',
+            ]),
+        ]);
+
+        $requested = ['Example/PROJECT', 'example/project', 'example/other'];
+        $projects = $this->source->getProjectsByIdsAuthoritatively($requested);
+
+        self::assertSame($requested, array_keys($projects));
+        self::assertSame($projects['Example/PROJECT'], $projects['example/project']);
+        self::assertSame('Other', $projects['example/other']['title']);
+        Http::assertSentCount(2);
+
+        self::assertSame($projects, $this->source->getProjectsByIds($requested));
+        Http::assertSentCount(2);
+    }
+
+    public function test_a_failed_shared_metadata_lookup_does_not_hide_the_other_repository_or_prevent_retry(): void
+    {
+        app()->instance(ExceptionHandler::class, $this->createStub(ExceptionHandler::class));
+        Http::fake([
+            'https://api.github.com/repos/example/project' => Http::sequence()
+                ->push([], 503)
+                ->push(['id' => 42, 'full_name' => 'Example/Project', 'name' => 'Project']),
+            'https://api.github.com/repos/example/other' => Http::response([
+                'id' => 43, 'full_name' => 'Example/Other', 'name' => 'Other',
+            ]),
+        ]);
+
+        $requested = ['Example/PROJECT', 'example/project', 'example/other'];
+        $available = $this->source->getProjectsByIds($requested);
+        self::assertSame(['example/other'], array_keys($available));
+        Http::assertSentCount(2);
+
+        $recovered = $this->source->getProjectsByIds($requested);
+        self::assertCount(3, $recovered);
+        self::assertSame('Project', $recovered['Example/PROJECT']['title']);
+        self::assertSame($recovered['Example/PROJECT'], $recovered['example/project']);
+        Http::assertSentCount(3);
+    }
+
     public function test_incomplete_jar_upload_does_not_hide_the_downloadable_release(): void
     {
         Http::fake(['https://api.github.com/repos/example/project/releases*' => Http::response([
