@@ -98,6 +98,16 @@ final class ModManagerBrowserAssetsTest extends TestCase
         }
     }
 
+    public function test_version_buttons_show_loading_on_the_clicked_row_without_expanding_markup(): void
+    {
+        $css = $this->asset('mod-manager.css');
+
+        // Livewire 4 marks only the request's origin element while it is pending.
+        self::assertStringContainsString('[data-mmr-swr-row-action="versions"][data-loading] .mmr-row-action-icon', $css);
+        self::assertStringContainsString('animation:mmr-version-loading', $css);
+        self::assertStringContainsString('@media (prefers-reduced-motion:reduce)', $css);
+    }
+
     public function test_catalog_toolbar_uses_column_manager_and_single_view_toggle(): void
     {
         $root = dirname(__DIR__, 3);
