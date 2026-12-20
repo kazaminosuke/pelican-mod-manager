@@ -116,13 +116,6 @@ class InstalledArchiveTransaction
                 $stat = $this->wings->pullForeground($fileRepository, $server, $url, $folder, $tempFilename);
             }
             $listed = $this->assertCompletedPull($fileRepository, $server, $folder, $tempFilename, $stat, $expectedSize);
-            // A rename keeps the size and mtime, so this is what the next scan
-            // lists for the activated file.
-            $fileDetails = $this->fileDetails($listed, $primaryFile);
-            if (is_string($versionData['date_published'] ?? null)) {
-                $fileDetails['date_published'] = $versionData['date_published'];
-            }
-
             if ($backupOriginalFilename !== null) {
                 // Remember the intended backup before making the request:
                 // Wings might complete the rename but lose its response.
@@ -137,7 +130,7 @@ class InstalledArchiveTransaction
 
             try {
                 $this->wings->move($fileRepository, $server, $folder, $tempFilename, $newFilename);
-                $listedAfterMove = $this->isListedExactly($fileRepository, $server, $folder, $newFilename);
+                $listedAfterMove = $this->wings->findListedFile($fileRepository, $server, $folder, $newFilename);
             } catch (Throwable $activationError) {
                 $listedAfterMove = $this->verifyInterruptedActivation(
                     $fileRepository, $server, $folder, $tempFilename, $newFilename, $listed, (array) ($primaryFile['hashes'] ?? []),
@@ -155,10 +148,16 @@ class InstalledArchiveTransaction
             }
             // Wings can return success for a rename with a missing source.
             // Never index the new version or delete the old JAR on that basis.
-            if (!$listedAfterMove) {
+            if (($listedAfterMove['name'] ?? null) !== $newFilename) {
                 throw new Exception('Wings did not activate the requested archive.');
             }
             $activated = true;
+            // Rename can change the inode ctime; record the activated listing,
+            // not the staging listing, to avoid rehashing our own update.
+            $fileDetails = $this->fileDetails($listedAfterMove, $primaryFile);
+            if (is_string($versionData['date_published'] ?? null)) {
+                $fileDetails['date_published'] = $versionData['date_published'];
+            }
 
             $saved = $this->commitMetadataEntry(
                 $server,
@@ -304,7 +303,7 @@ class InstalledArchiveTransaction
      *
      * @param array<string, mixed> $staged
      * @param array<string, mixed> $publishedHashes
-     * @return bool|null True if verified, false if still staged, null if uncertain.
+     * @return array<string, mixed>|false|null Verified destination, false if still staged, null if uncertain.
      */
     private function verifyInterruptedActivation(
         DaemonFileRepository $fileRepository,
@@ -314,7 +313,7 @@ class InstalledArchiveTransaction
         string $newFilename,
         array $staged,
         array $publishedHashes,
-    ): ?bool {
+    ): array|false|null {
         try {
             $destination = $this->wings->findListedFile($fileRepository, $server, $folder, $newFilename);
             $remainingStage = $this->wings->findListedFile($fileRepository, $server, $folder, $tempFilename);
@@ -323,10 +322,12 @@ class InstalledArchiveTransaction
             }
 
             $signature = InstalledProjectService::fileSignatureFromListing($staged);
+            $destinationSignature = $destination === null ? null : InstalledProjectService::fileSignatureFromListing($destination);
             if ($remainingStage !== null || ($destination['name'] ?? null) !== $newFilename || $signature === null
                 || ($destination['symlink'] ?? false) === true || ($destination['is_symlink'] ?? false) === true
                 || ($destination['file'] ?? $destination['is_file'] ?? true) !== true
-                || $signature !== InstalledProjectService::fileSignatureFromListing($destination)) {
+                || $signature['size'] !== ($destinationSignature['size'] ?? null)
+                || $signature['modified_at'] !== ($destinationSignature['modified_at'] ?? null)) {
                 return null;
             }
 
@@ -349,7 +350,7 @@ class InstalledArchiveTransaction
                         hash_update($digest, $chunk);
                     }
 
-                    return $size === $signature['size'] && hash_equals(strtolower($expected), hash_final($digest)) ? true : null;
+                    return $size === $signature['size'] && hash_equals(strtolower($expected), hash_final($digest)) ? $destination : null;
                 } finally {
                     $stream->close();
                 }

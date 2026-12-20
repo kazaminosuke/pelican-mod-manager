@@ -235,7 +235,7 @@ class InstalledProjectService
      * disk baseline exists. The returned verifier may advance that baseline
      * only after the transaction commits the file and its metadata.
      *
-     * @return (Closure(InstalledScanResult, string, ?string, array{size: int, modified_at: string}): ?string)|null
+     * @return (Closure(InstalledScanResult, string, ?string, array{size: int, modified_at: string, changed_at?: string}): ?string)|null
      */
     public function captureManagedArchiveUpdate(
         Server $server,
@@ -302,8 +302,8 @@ class InstalledProjectService
      * a result concurrently. Without a cached result there is nothing to
      * patch; the next page load queues a scan as usual.
      *
-     * @param (Closure(InstalledScanResult, string, ?string, array{size: int, modified_at: string}): ?string)|null $verifyFingerprint
-     * @param array{size: int, modified_at: string}|null $committedSignature
+     * @param (Closure(InstalledScanResult, string, ?string, array{size: int, modified_at: string, changed_at?: string}): ?string)|null $verifyFingerprint
+     * @param array{size: int, modified_at: string, changed_at?: string}|null $committedSignature
      */
     public function applyFileChangeToScanResult(
         Server $server,
@@ -355,14 +355,14 @@ class InstalledProjectService
      * directory-listing item.
      *
      * @param  array<string, mixed>  $item
-     * @return array{size: int, modified_at: string}|null
+     * @return array{size: int, modified_at: string, changed_at?: string}|null
      */
     public static function fileSignatureFromListing(array $item): ?array
     {
         $observed = self::listingObservation($item);
 
         return $observed['size'] !== null && $observed['modified_at'] !== null
-            ? ['size' => $observed['size'], 'modified_at' => $observed['modified_at']]
+            ? $observed
             : null;
     }
 
@@ -371,16 +371,19 @@ class InstalledProjectService
      * to notice a change to the one field the listing actually supplied.
      *
      * @param  array<string, mixed>  $item
-     * @return array{size: int|null, modified_at: string|null}
+     * @return array{size: int|null, modified_at: string|null, changed_at?: string}
      */
     private static function listingObservation(array $item): array
     {
         $size = $item['size'] ?? null;
         $modified = $item['modified'] ?? $item['modified_at'] ?? null;
+        // Wings/Linux calls inode change time "created" in its listing JSON.
+        $changed = $item['created'] ?? $item['created_at'] ?? null;
 
         return [
             'size' => is_numeric($size) && (int) $size >= 0 ? (int) $size : null,
             'modified_at' => (is_string($modified) || is_numeric($modified)) && $modified !== '' ? (string) $modified : null,
+            ...((is_string($changed) || is_numeric($changed)) && $changed !== '' ? ['changed_at' => (string) $changed] : []),
         ];
     }
 
@@ -524,7 +527,7 @@ class InstalledProjectService
 
     /**
      * @param  array<array-key, mixed>  $directoryContents
-     * @return array<string, array{filename: string, file_signature: array{size: int, modified_at: string}|null, partial_observation?: array{size: int|null, modified_at: string|null}}>|null
+     * @return array<string, array{filename: string, file_signature: array{size: int, modified_at: string, changed_at?: string}|null, partial_observation?: array{size: int|null, modified_at: string|null, changed_at?: string}}>|null
      */
     private function archiveListing(array $directoryContents, ProjectType $type): ?array
     {
@@ -576,7 +579,7 @@ class InstalledProjectService
      * and listing order. Include the actual world folder, spelling and mtime
      * so same-count replacements and case-only renames are visible.
      *
-     * @param  array<string, array{filename: string, file_signature: array{size: int, modified_at: string}|null, partial_observation?: array{size: int|null, modified_at: string|null}}>  $files
+     * @param  array<string, array{filename: string, file_signature: array{size: int, modified_at: string, changed_at?: string}|null, partial_observation?: array{size: int|null, modified_at: string|null, changed_at?: string}}>  $files
      */
     private function directoryFingerprint(string $folder, array $files): string
     {
@@ -719,8 +722,9 @@ class InstalledProjectService
             // hash set is not required to trust the entry.
             if ($existingInstalled !== null
                 && $diskFile['file_signature'] !== null
-                && ($existingInstalled['file_signature'] ?? null) === $diskFile['file_signature']) {
+                && self::sameScanSignature($existingInstalled['file_signature'] ?? null, $diskFile['file_signature'])) {
                 $existingInstalled['filename'] = $diskFile['filename'];
+                $existingInstalled['file_signature'] = $diskFile['file_signature'] + $existingInstalled['file_signature'];
                 $scannedInstalled[] = $existingInstalled;
 
                 continue;
@@ -734,6 +738,7 @@ class InstalledProjectService
                 && $reusableHashes !== null
                 && $this->wasCheckedRecently($indexed)) {
                 $indexed['filename'] = $diskFile['filename'];
+                $indexed['file_signature'] = $diskFile['file_signature'] + $indexed['file_signature'];
                 $keptUnresolved[] = $indexed;
                 $keptUnknownFilenames[] = $diskFile['filename'];
 
@@ -1132,16 +1137,30 @@ class InstalledProjectService
 
     /**
      * @param array<string, mixed> $item
-     * @return array{size: int, modified_at: string}|null
+     * @return array{size: int, modified_at: string, changed_at?: string}|null
      */
     protected function normalizeFileSignature(array $item): ?array
     {
         return self::fileSignatureFromListing($item);
     }
 
+    private static function sameScanSignature(mixed $previous, ?array $current): bool
+    {
+        if (!is_array($previous) || $current === null
+            || ($previous['size'] ?? null) !== $current['size']
+            || ($previous['modified_at'] ?? null) !== $current['modified_at']) {
+            return false;
+        }
+
+        // Seed the new field without redownloading every existing archive.
+        // A temporarily absent field on an older Wings must not erase it.
+        return !isset($previous['changed_at'], $current['changed_at'])
+            || $previous['changed_at'] === $current['changed_at'];
+    }
+
     /**
      * @param  array<string, mixed>  $entry
-     * @param  array{size: int, modified_at: string}|null  $signature
+     * @param  array{size: int, modified_at: string, changed_at?: string}|null  $signature
      * @param  array<int, string>  $requiredAlgorithms
      * @return array{murmur2?: string, sha512?: string, sha256?: string}|null
      */
@@ -1150,7 +1169,7 @@ class InstalledProjectService
         ?array $signature,
         array $requiredAlgorithms = ['murmur2', 'sha512', 'sha256'],
     ): ?array {
-        if ($signature === null || ($entry['file_signature'] ?? null) !== $signature || !is_array($entry['hashes'] ?? null)) {
+        if ($signature === null || !self::sameScanSignature($entry['file_signature'] ?? null, $signature) || !is_array($entry['hashes'] ?? null)) {
             return null;
         }
 
@@ -1790,7 +1809,7 @@ class InstalledProjectService
             // replaced outside the manager, so its saved version is stale.
             $replaced = is_array($existing)
                 && ($existing['file_signature'] ?? null) !== null
-                && $existing['file_signature'] !== ($filesToResolve[$filename]['file_signature'] ?? null);
+                && !self::sameScanSignature($existing['file_signature'], $filesToResolve[$filename]['file_signature'] ?? null);
 
             if (!$replaced && $this->isReusableSpigotIdentity($existing)) {
                 $entry = $existing;

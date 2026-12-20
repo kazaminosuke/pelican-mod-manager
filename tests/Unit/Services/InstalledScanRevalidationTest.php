@@ -373,6 +373,31 @@ final class InstalledScanRevalidationTest extends TestCase
         self::assertSame(['sha512' => 'a512'], $scan['written']()->installedMods()[0]['hashes']);
     }
 
+    public function test_change_time_migrates_legacy_signatures_without_rehashing_and_detects_later_replacement(): void
+    {
+        foreach ([false, true] as $changed) {
+            $scan = $this->scanFixture(
+                lookupCalls: $changed ? 1 : 0,
+                installedOverrides: $changed ? ['file_signature' => [
+                    'size' => 10, 'modified_at' => '2026-07-01T00:00:00Z', 'changed_at' => '2026-07-02T00:00:00Z',
+                ]] : [],
+                listingChanges: [
+                    'sodium.jar' => ['created' => '2026-07-03T00:00:00Z'],
+                    'mystery.jar' => ['created' => '2026-07-03T00:00:00Z'],
+                ],
+            );
+            $this->cache->forget($scan['service']->getHashScanCacheKey($scan['server'], ProjectType::Mod));
+            $scan['service']->scanAndImportModsResult($scan['server'], $scan['files'], ProjectType::Mod, force: false);
+            self::assertSame($changed ? 1 : 0, $scan['service']->hashedFiles);
+            $written = $scan['written']();
+            $rows = [...$written->installedMods(), ...$written->unresolvedFiles()];
+            self::assertCount(2, $rows);
+            foreach ($rows as $row) {
+                self::assertSame('2026-07-03T00:00:00Z', $row['file_signature']['changed_at']);
+            }
+        }
+    }
+
     public function test_changed_tracked_file_is_hashed_again(): void
     {
         $scan = $this->scanFixture(lookupCalls: 1, installedOverrides: [
@@ -608,7 +633,7 @@ final class InstalledScanRevalidationTest extends TestCase
      * @param  array<string, mixed>  $installedOverrides
      * @return array{service: RevalidationTestService, server: Server, files: DaemonFileRepository, document: InstalledMetadataDocument, written: Closure(): InstalledMetadataDocument}
      */
-    private function scanFixture(int $lookupCalls, array $extraListing = [], array $installedOverrides = []): array
+    private function scanFixture(int $lookupCalls, array $extraListing = [], array $installedOverrides = [], array $listingChanges = []): array
     {
         $signatureA = ['size' => 10, 'modified_at' => '2026-07-01T00:00:00Z'];
         $signatureB = ['size' => 20, 'modified_at' => '2026-07-02T00:00:00Z'];
@@ -636,8 +661,8 @@ final class InstalledScanRevalidationTest extends TestCase
         $files = Mockery::mock(DaemonFileRepository::class);
         $files->shouldReceive('setServer')->andReturnSelf();
         $files->shouldReceive('getDirectory')->with('mods')->andReturn([
-            ['name' => 'sodium.jar', 'size' => 10, 'modified' => '2026-07-01T00:00:00Z', 'file' => true],
-            ['name' => 'mystery.jar', 'size' => 20, 'modified' => '2026-07-02T00:00:00Z', 'file' => true],
+            ['name' => 'sodium.jar', 'size' => 10, 'modified' => '2026-07-01T00:00:00Z', 'file' => true, ...($listingChanges['sodium.jar'] ?? [])],
+            ['name' => 'mystery.jar', 'size' => 20, 'modified' => '2026-07-02T00:00:00Z', 'file' => true, ...($listingChanges['mystery.jar'] ?? [])],
             ...$extraListing,
         ]);
         $written = null;
