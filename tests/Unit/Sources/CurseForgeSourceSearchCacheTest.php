@@ -163,11 +163,11 @@ class CurseForgeSourceSearchCacheTest extends TestCase
     {
         $this->bindApiKey('test-key');
         $server = $this->server();
-        CatalogCompatibilityOverride::set($server, '1.21.4', 'fabric');
+        CatalogCompatibilityOverride::set($server, '26.3', 'fabric');
         $executor = Mockery::mock(SourceFetchExecutorInterface::class);
         $executor->shouldReceive('fetch')->once()->withArgs(function (SourceFetchSpec $spec): bool {
             $params = $spec->arguments['params'];
-            self::assertSame('["1.21.1","1.21.4"]', $params['gameVersions']);
+            self::assertSame('["26.2","26.4"]', $params['gameVersions']);
             self::assertSame('[4]', $params['modLoaderTypes']);
             self::assertArrayNotHasKey('gameVersion', $params);
             self::assertArrayNotHasKey('modLoaderType', $params);
@@ -176,8 +176,8 @@ class CurseForgeSourceSearchCacheTest extends TestCase
         })->andReturn(['hits' => [], 'total_hits' => 0]);
         $source = new CurseForgeSource($this->sourceCache($this->cache(), $executor));
 
-        $source->search($server, ProjectType::Mod, filters: ['versions' => ['1.21.4', '1.21.1']]);
-        self::assertTrue($source->hasFreshCachedSearch($server, ProjectType::Mod, 1, filters: ['versions' => ['1.21.1', '1.21.4']]));
+        $source->search($server, ProjectType::Mod, filters: ['versions' => ['26.4', '26.2']]);
+        self::assertTrue($source->hasFreshCachedSearch($server, ProjectType::Mod, 1, filters: ['versions' => ['26.2', '26.4']]));
     }
 
     public function test_search_maps_multiple_game_versions_to_the_official_or_parameter(): void
