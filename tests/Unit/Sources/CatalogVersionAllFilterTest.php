@@ -18,6 +18,7 @@ use Kazaminosuke\ModManager\Sources\SpigotSource;
 use Kazaminosuke\ModManager\Support\CatalogFields;
 use Kazaminosuke\ModManager\Support\MinecraftVersionResolver;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
+use PHPUnit\Framework\Attributes\TestWith;
 
 #[RunTestsInSeparateProcesses]
 final class CatalogVersionAllFilterTest extends TestCase
@@ -49,6 +50,32 @@ final class CatalogVersionAllFilterTest extends TestCase
             $table->unsignedInteger('variable_id');
             $table->string('variable_value')->default('');
         });
+    }
+
+    #[TestWith([503])]
+    #[TestWith([200])]
+    public function test_modrinth_catalog_metadata_retries_after_a_short_endpoint_specific_backoff(int $status): void
+    {
+        $this->freezeTime();
+        Http::fake([
+            'api.modrinth.com/v2/tag/loader' => Http::sequence()->push('{}', $status, ['Content-Type' => 'application/json'])->push([
+                ['name' => 'paper', 'supported_project_types' => ['mod']],
+                ['name' => 'velocity', 'supported_project_types' => ['mod']],
+            ]),
+            'api.modrinth.com/v2/tag/game_version' => Http::response([
+                ['version' => '26.4', 'version_type' => 'release'],
+            ]),
+        ]);
+        $source = app(ModrinthSource::class);
+        self::assertSame([], $source->catalogLoaderOptions(ProjectType::Plugin));
+        self::assertSame([], $source->catalogLoaderOptions(ProjectType::Plugin, platforms: true));
+        self::assertSame([], $source->catalogLoaderOptions(ProjectType::Plugin));
+        self::assertSame(['26.4' => '26.4'], $source->catalogVersionOptions());
+        Http::assertSentCount(2);
+        $this->travel(11)->seconds();
+        self::assertSame(['paper' => 'Paper'], $source->catalogLoaderOptions(ProjectType::Plugin));
+        self::assertSame(['velocity' => 'Velocity'], $source->catalogLoaderOptions(ProjectType::Plugin, platforms: true));
+        Http::assertSentCount(3);
     }
 
     public function test_explicit_all_disables_version_filtering_on_modrinth(): void

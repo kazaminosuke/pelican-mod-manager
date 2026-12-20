@@ -293,15 +293,7 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
     /** @return array<string, string> */
     public function catalogVersionOptions(): array
     {
-        try {
-            $versions = Cache::remember(
-                'pelican-mod-manager:modrinth-catalog-game-versions',
-                now()->addDay(),
-                fn (): array => $this->metadata('/tag/game_version'),
-            );
-        } catch (Throwable) {
-            return [];
-        }
+        $versions = $this->catalogMetadata('game-versions', '/tag/game_version');
 
         $options = [];
         foreach ($versions as $version) {
@@ -325,15 +317,7 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
             return [];
         }
 
-        try {
-            $loaders = Cache::remember(
-                'pelican-mod-manager:modrinth-catalog-loaders',
-                now()->addDay(),
-                fn (): array => $this->metadata('/tag/loader'),
-            );
-        } catch (Throwable) {
-            return [];
-        }
+        $loaders = $this->catalogMetadata('loaders', '/tag/loader');
 
         $pluginPlatforms = ['bungeecord', 'geyser', 'velocity', 'waterfall'];
         $pluginLoaders = ['bukkit', 'folia', 'paper', 'purpur', 'spigot', 'sponge'];
@@ -370,15 +354,7 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
         $metadataProjectType = in_array($type, [ProjectType::Plugin, ProjectType::Datapack], true)
             ? ProjectType::Mod->value
             : $type->value;
-        try {
-            $categories = Cache::remember(
-                'pelican-mod-manager:modrinth-catalog-categories',
-                now()->addDay(),
-                fn (): array => $this->metadata('/tag/category'),
-            );
-        } catch (Throwable) {
-            return [];
-        }
+        $categories = $this->catalogMetadata('categories', '/tag/category');
 
         $groups = [];
         foreach ($categories as $category) {
@@ -399,15 +375,7 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
     /** @return array<string, string> */
     public function catalogLicenseOptions(): array
     {
-        try {
-            $licenses = Cache::remember(
-                'pelican-mod-manager:modrinth-catalog-licenses',
-                now()->addDay(),
-                fn (): array => $this->metadata('/tag/license'),
-            );
-        } catch (Throwable) {
-            return [];
-        }
+        $licenses = $this->catalogMetadata('licenses', '/tag/license');
 
         $options = [];
         foreach ($licenses as $license) {
@@ -645,11 +613,40 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
     }
 
     /** @return array<int, mixed> */
-    private function metadata(string $path): array
+    private function catalogMetadata(string $key, string $path): array
     {
-        $payload = $this->http(10.0)->throw()->get(self::BASE_URL.$path)->json();
+        $key = 'pelican-mod-manager:modrinth-catalog-'.$key;
+        $retryKey = $key.':retry-delayed';
 
-        return is_array($payload) ? $payload : [];
+        try {
+            $cached = Cache::get($key);
+            if (is_array($cached)) {
+                return $cached;
+            }
+            if (Cache::has($retryKey)) {
+                return [];
+            }
+
+            try {
+                $response = $this->http(10.0)->get(self::BASE_URL.$path)->throw();
+                $payload = $response->json();
+                if (!is_array($payload) || !str_starts_with(ltrim($response->body()), '[')) {
+                    throw new \UnexpectedValueException('Expected a catalog metadata list.');
+                }
+            } catch (Throwable) {
+                // One unavailable endpoint must not stall each filter
+                // field (including another request rendering the same form).
+                Cache::put($retryKey, true, 10);
+
+                return [];
+            }
+
+            Cache::put($key, $payload, now()->addDay());
+
+            return $payload;
+        } catch (Throwable) {
+            return [];
+        }
     }
 
     private function metadataLabel(string $slug): string
