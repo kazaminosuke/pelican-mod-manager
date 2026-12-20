@@ -33,6 +33,7 @@ use Kazaminosuke\ModManager\Support\ServerModManagerSettings;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\Url;
 use Mockery;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
 use ReflectionProperty;
@@ -371,7 +372,13 @@ class ModManagerPagePayloadTest extends TestCase
         }
     }
 
-    public function test_uninstall_does_not_delete_metadata_for_an_externally_case_renamed_archive(): void
+    #[TestWith([[['name' => 'Example.jar', 'file' => true]], false])]
+    #[TestWith([[['name' => 'example.jar', 'file' => false, 'directory' => true]], false])]
+    #[TestWith([[['name' => 'example.jar', 'file' => true, 'symlink' => true]], false])]
+    #[TestWith([[['name' => 'example.jar', 'file' => false]], false])]
+    #[TestWith([[['name' => 'example.jar', 'file' => true, 'mode' => 'prw-------']], false])]
+    #[TestWith([[], true])]
+    public function test_uninstall_never_sends_delete_for_a_changed_or_missing_archive(array $listing, bool $absent): void
     {
         $previousContainer = Container::getInstance();
         $previousFacade = Facade::getFacadeApplication();
@@ -380,11 +387,16 @@ class ModManagerPagePayloadTest extends TestCase
         $server = new Server();
         $files = Mockery::mock(DaemonFileRepository::class);
         $files->shouldReceive('setServer')->with($server)->andReturnSelf();
-        $files->shouldReceive('getDirectory')->with('plugins')->andReturn([
-            ['name' => 'Example.jar', 'file' => true],
-        ]);
+        $files->shouldReceive('getDirectory')->with('plugins')->andReturn($listing);
         $files->shouldNotReceive('deleteFiles');
-        $service->shouldNotReceive('removeModMetadata');
+        if ($absent) {
+            $service->shouldReceive('removeModMetadata')->once()->andReturn(true);
+            $service->shouldReceive('applyFileChangeToScanResult')->once()->with($server, ProjectType::Plugin, null, 'example.jar', false, null);
+        } else {
+            $service->shouldNotReceive('removeModMetadata');
+            $service->shouldNotReceive('applyFileChangeToScanResult');
+        }
+        $service->shouldNotReceive('captureManagedArchiveChange');
         $service->shouldReceive('getProjectFolder')->andReturn('plugins');
         $original = ['source' => 'modrinth', 'project_id' => 'example', 'project_slug' => 'example',
             'project_title' => 'Example', 'filename' => 'example.jar', 'version_id' => 'v1',
@@ -398,10 +410,17 @@ class ModManagerPagePayloadTest extends TestCase
         Facade::setFacadeApplication($container);
 
         try {
-            $this->expectExceptionMessage('Rescan installed files before uninstalling.');
+            if (!$absent) {
+                $this->expectExceptionMessage('Rescan installed files before uninstalling.');
+            }
+            $page = new TestableModManagerPage();
+            $page->returnNullInstalledOperationForTest = true;
+            $unknownFiles = new ReflectionProperty(ModManagerPage::class, 'unknownFiles');
+            $unknownFiles->setValue($page, ['example.jar', 'other.jar']);
             (new \ReflectionMethod(ModManagerPage::class, 'performUninstall'))->invoke(
-                new TestableModManagerPage(), $server, $files, ['project_id' => 'example', 'source' => 'modrinth'], ProjectType::Plugin,
+                $page, $server, $files, ['project_id' => 'example', 'source' => 'modrinth'], ProjectType::Plugin,
             );
+            self::assertSame(['other.jar'], $unknownFiles->getValue($page));
         } finally {
             Facade::clearResolvedInstance(InstalledProjectService::class);
             Container::setInstance($previousContainer);
