@@ -333,12 +333,18 @@ final class ModpackArchive
                 throw new ModpackException('The modpack manifest contains a file without a project or file id.');
             }
 
-            $remoteFiles[] = new ModpackRemoteFile(
+            $key = "$projectId/$fileId";
+            $required = ($file['required'] ?? true) !== false;
+            if (isset($remoteFiles[$key]) && (!$required || $remoteFiles[$key]->required)) {
+                continue;
+            }
+            // An optional duplicate must not downgrade a required dependency.
+            $remoteFiles[$key] = new ModpackRemoteFile(
                 path: null,
                 url: null,
                 projectId: $projectId,
                 fileId: $fileId,
-                required: ($file['required'] ?? true) !== false,
+                required: $required,
                 size: null,
             );
         }
@@ -358,7 +364,7 @@ final class ModpackArchive
             minecraftVersion: self::nullableString($minecraft['version'] ?? null),
             loader: $loader,
             loaderVersion: $loaderVersion,
-            remoteFiles: $remoteFiles,
+            remoteFiles: array_values($remoteFiles),
             overrides: $overrides,
             skipped: $skipped,
         );

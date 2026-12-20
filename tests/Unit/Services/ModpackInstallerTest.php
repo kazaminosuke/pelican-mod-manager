@@ -368,6 +368,31 @@ final class ModpackInstallerTest extends TestCase
         self::assertArrayNotHasKey('mods/optional.jar', $wings->files);
     }
 
+    public function test_duplicate_curseforge_dependency_is_required_even_if_listed_as_optional_first(): void
+    {
+        $wings = new MemoryModpackWings();
+        $dependency = new CurseForgeFile(264231, 2693547, 'required.jar', 'https://edge.forgecdn.net/error.jar');
+        $forge = Mockery::mock(CurseForgeSource::class);
+        $forge->shouldReceive('dependencyFiles')->once()
+            ->with([['project_id' => 264231, 'file_id' => 2693547]])
+            ->andReturn(['264231/2693547' => $dependency]);
+        $wings->failUrls = [$dependency->url];
+        $wings->files = ['world/level.dat' => 'keep'];
+        $before = $wings->files;
+        $pack = $this->curseForgePack([
+            ['projectID' => 264231, 'fileID' => 2693547, 'required' => false],
+            ['projectID' => 264231, 'fileID' => 2693547, 'required' => true],
+        ]);
+
+        $this->expectException(ModpackException::class);
+        try {
+            $this->deploy(new ModpackInstaller($wings, $forge), $wings, $this->server(), Mockery::mock(DaemonFileRepository::class), $pack);
+        } finally {
+            self::assertSame([$dependency->url], $wings->attemptedUrls);
+            self::assertSame($before, $wings->files);
+        }
+    }
+
     public function test_failure_after_manual_upload_restores_the_original_and_keeps_the_staged_upload(): void
     {
         $wings = new MemoryModpackWings();
