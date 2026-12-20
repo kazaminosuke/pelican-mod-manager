@@ -632,6 +632,44 @@ class CurseForgeSourceResourcePackDistributionTest extends TestCase
         Http::assertSentCount(2);
     }
 
+    #[DataProvider('invalidProjectResponses')]
+    public function test_invalid_single_project_response_does_not_become_cached_metadata(array $payload): void
+    {
+        Http::preventStrayRequests();
+        Http::fake(['https://api.curseforge.com/v1/mods/123' => Http::response($payload)]);
+        $cache = new LaravelCacheRepository(new ArrayStore());
+        $source = $this->source($cache);
+
+        self::assertNull($source->getProject('123'));
+        self::assertSame(
+            ['data' => null, 'pending' => false, 'retry_delayed' => true],
+            $source->peekProject('123', dispatchOnMiss: false),
+        );
+        $spec = new SourceFetchSpec('curseforge', 'project', ['project_id' => '123']);
+        self::assertNull($cache->get($spec->cacheKey()));
+        Http::assertSentCount(1);
+    }
+
+    public static function invalidProjectResponses(): iterable
+    {
+        yield 'error envelope' => [['error' => 'temporarily unavailable']];
+        yield 'missing ID' => [['data' => ['name' => 'Incomplete']]];
+        yield 'wrong project' => [['data' => ['id' => 456, 'name' => 'Other project']]];
+    }
+
+    public function test_single_project_lookup_accepts_equivalent_numeric_id(): void
+    {
+        Http::preventStrayRequests();
+        Http::fake(['https://api.curseforge.com/v1/mods/00123' => Http::response([
+            'data' => ['id' => 123, 'name' => 'Requested project'],
+        ])]);
+        $source = $this->source();
+
+        self::assertSame('123', $source->getProject('00123')['project_id'] ?? null);
+        self::assertSame('Requested project', $source->peekProject('00123', dispatchOnMiss: false)['data']['title'] ?? null);
+        Http::assertSentCount(1);
+    }
+
     private function source(?LaravelCacheRepository $cache = null, ?PluginBackgroundRunner $runner = null): CurseForgeSource
     {
         $cache ??= new LaravelCacheRepository(new ArrayStore());
