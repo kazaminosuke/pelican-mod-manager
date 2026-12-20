@@ -18,10 +18,12 @@ use Kazaminosuke\ModManager\Enums\ProjectType;
 use Kazaminosuke\ModManager\Exceptions\PartialSourceFetchException;
 use Kazaminosuke\ModManager\Services\InstalledOperationManager;
 use Kazaminosuke\ModManager\Sources\HangarSource;
+use Kazaminosuke\ModManager\Support\CacheProfile;
 use Kazaminosuke\ModManager\Support\CacheVersion;
 use Kazaminosuke\ModManager\Support\CatalogCompatibilityOverride;
 use Kazaminosuke\ModManager\Support\CatalogVersionSelection;
 use Kazaminosuke\ModManager\Support\LatestVersionLookupRequest;
+use Kazaminosuke\ModManager\Support\PluginBackgroundRunner;
 use Kazaminosuke\ModManager\Support\SourceCache;
 use Kazaminosuke\ModManager\Support\SourceFetchSpec;
 use Mockery;
@@ -84,6 +86,78 @@ class HangarSourceSearchCacheTest extends TestCase
         self::assertSame('202', $lookup->version('hangar:123')['id'] ?? null);
         self::assertSame($lookup->versions(), $source->peekLatestVersions($requests, $server, ProjectType::Plugin)->versions());
         Http::assertSentCount(1);
+    }
+
+    public function test_hangar_installed_reuses_settled_rows_across_visible_subsets_with_the_same_compatibility(): void
+    {
+        app()->instance(ExceptionHandler::class, $this->createStub(ExceptionHandler::class));
+        Http::preventStrayRequests();
+        Http::fake([
+            'hangar.papermc.io/api/v1/projects/Working/versions*' => Http::response([
+                'result' => [[
+                    'id' => 12, 'name' => '2.0',
+                    'downloads' => ['PAPER' => ['downloadUrl' => 'https://example.test/plugin.jar']],
+                ]],
+            ]),
+            'hangar.papermc.io/api/v1/projects/Empty/versions*' => Http::response(['result' => []]),
+            'hangar.papermc.io/api/v1/projects/Unavailable/versions*' => Http::response(null, 503),
+            'hangar.papermc.io/api/v1/projects/New/versions*' => Http::response([
+                'result' => [[
+                    'id' => 22, 'name' => '2.0',
+                    'downloads' => ['PAPER' => ['downloadUrl' => 'https://example.test/new.jar']],
+                ]],
+            ]),
+        ]);
+        $cache = new LaravelCacheRepository(new ArrayStore());
+        $runner = PluginBackgroundRunner::fake($cache);
+        $executor = Mockery::mock(SourceFetchExecutorInterface::class);
+        $sourceCache = new SourceCache($cache, new InstalledOperationManager($cache, app('config'), runner: $runner), $executor);
+        $source = new HangarSource($sourceCache);
+        $executor->shouldReceive('fetch')->andReturnUsing($source->fetchSourceData(...));
+        $server = new Server();
+        CatalogCompatibilityOverride::set($server, '1.21.4', 'paper');
+        $working = new LatestVersionLookupRequest('hangar', 'Working', '11');
+        $empty = new LatestVersionLookupRequest('hangar', 'Empty', '1');
+        $unavailable = new LatestVersionLookupRequest('hangar', 'Unavailable', '1');
+        $new = new LatestVersionLookupRequest('hangar', 'New', '1');
+
+        $initial = $source->lookupLatestVersions([$working, $empty, $unavailable], $server, ProjectType::Plugin);
+        self::assertSame('12', $initial->version($working->key())['id'] ?? null);
+        self::assertSame([$empty->key()], $initial->unresolvedKeys());
+        self::assertSame([$unavailable->key()], array_keys($initial->failures()));
+        Http::assertSentCount(3);
+
+        // A reflow/filter can hide rows and reveal a new one while the first
+        // batch is still fresh. Resolve the new background job as the worker would.
+        $laterSource = new HangarSource(new SourceCache($cache, new InstalledOperationManager($cache, app('config'), runner: $runner), $executor));
+        $subset = $laterSource->peekLatestVersions([$working, $new], $server, ProjectType::Plugin);
+        self::assertSame('12', $subset->version($working->key())['id'] ?? null);
+        self::assertSame([$new->key()], $subset->pendingKeys());
+        self::assertCount(2, $runner->spawned); // One retry for the failed action's batch, then the new page.
+        $queued = $runner->spawned[1]['payload'];
+        self::assertSame(['New'], $queued['arguments']['project_ids']);
+        self::assertTrue($sourceCache->revalidate(new SourceFetchSpec('hangar', 'latest', $queued['arguments']), CacheProfile::InstalledLatest));
+
+        $reopened = $laterSource->peekLatestVersions([$new, $working, $empty, $unavailable], $server, ProjectType::Plugin);
+        self::assertSame('22', $reopened->version($new->key())['id'] ?? null);
+        self::assertSame('12', $reopened->version($working->key())['id'] ?? null);
+        self::assertSame([$empty->key()], $reopened->unresolvedKeys());
+        self::assertSame([$unavailable->key()], array_keys($reopened->failures()));
+        self::assertSame([], $reopened->pendingKeys());
+        self::assertCount(2, $runner->spawned);
+        Http::assertSentCount(4);
+
+        CatalogCompatibilityOverride::set($server, '1.20.6', 'paper');
+        $differentVersion = $laterSource->peekLatestVersions([$working], $server, ProjectType::Plugin);
+        self::assertNull($differentVersion->version($working->key()));
+        self::assertSame([$working->key()], $differentVersion->pendingKeys());
+        self::assertSame('1.20.6', $runner->spawned[2]['payload']['arguments']['params']['platformVersion']);
+
+        CatalogCompatibilityOverride::set($server, '1.21.4', 'waterfall');
+        $differentPlatform = $laterSource->peekLatestVersions([$working], $server, ProjectType::Plugin);
+        self::assertNull($differentPlatform->version($working->key()));
+        self::assertSame([$working->key()], $differentPlatform->pendingKeys());
+        self::assertSame('WATERFALL', $runner->spawned[3]['payload']['arguments']['params']['platform']);
     }
 
     public function test_installed_latest_keeps_good_hangar_updates_when_a_response_has_no_version_list(): void

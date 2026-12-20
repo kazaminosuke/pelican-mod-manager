@@ -56,6 +56,8 @@ class HangarSource implements BatchLatestVersionSourceInterface, PluginVersionHi
     /** Hangar has no bulk endpoint, so bound the concurrent fallbacks. */
     protected const LATEST_VERSION_POOL_SIZE = 4;
 
+    private const CACHE_LATEST_PROJECT = 'latest_project';
+
     private const OPERATION_HASH_MATCH = 'hash_match';
 
     private const OPERATION_LATEST = 'latest';
@@ -434,48 +436,19 @@ class HangarSource implements BatchLatestVersionSourceInterface, PluginVersionHi
         Server $server,
         ProjectType $type,
     ): LatestVersionLookupResult {
-        $requests = array_values(array_filter(
-            $requests,
-            fn ($request): bool => $request instanceof LatestVersionLookupRequest,
-        ));
-
-        if ($requests === []) {
+        $requestsByProject = $this->latestRequestsByProject($requests);
+        if ($requestsByProject === []) {
             return LatestVersionLookupResult::empty();
         }
 
-        $platform = $this->platformFor($server);
-
-        if ($type !== ProjectType::Plugin || $platform === null) {
-            return new LatestVersionLookupResult(unresolvedKeys: array_map(
-                fn (LatestVersionLookupRequest $request): string => $request->key(),
-                $requests,
-            ));
+        $compatibility = $this->latestCompatibility($server, $type);
+        if ($compatibility === null) {
+            return $this->distributeLatestPayload($requestsByProject, null);
         }
 
-        $params = [
-            'platform' => $platform,
-            'limit' => self::PAGE_SIZE,
-        ];
-        $platformVersion = $this->automaticPlatformVersion($server, $platform);
-        if ($platformVersion !== null) {
-            $params['platformVersion'] = $platformVersion;
-        }
-        $requestsByProject = [];
+        $spec = $this->latestBatchSpec($requestsByProject, $compatibility);
 
-        foreach ($requests as $request) {
-            $requestsByProject[$request->projectId][] = $request;
-        }
-
-        $projectIds = array_map('strval', array_keys($requestsByProject));
-        sort($projectIds, SORT_STRING);
-        $spec = $this->spec(self::OPERATION_LATEST, [
-            'project_ids' => $projectIds,
-            'platform' => $platform,
-            'params' => $params,
-        ]);
-        $payload = $this->sourceCache->latestForAction($spec);
-
-        return $this->distributeLatestPayload($requestsByProject, $payload);
+        return $this->distributeLatestPayload($requestsByProject, $this->sourceCache->latestForAction($spec));
     }
 
     /**
@@ -489,22 +462,82 @@ class HangarSource implements BatchLatestVersionSourceInterface, PluginVersionHi
         Server $server,
         ProjectType $type,
     ): LatestVersionLookupResult {
-        $requests = array_values(array_filter(
-            $requests,
-            fn ($request): bool => $request instanceof LatestVersionLookupRequest,
-        ));
-
-        if ($requests === []) {
+        $requestsByProject = $this->latestRequestsByProject($requests);
+        if ($requestsByProject === []) {
             return LatestVersionLookupResult::empty();
         }
 
-        $platform = $this->platformFor($server);
+        $compatibility = $this->latestCompatibility($server, $type);
+        if ($compatibility === null) {
+            return $this->distributeLatestPayload($requestsByProject, null);
+        }
 
-        if ($type !== ProjectType::Plugin || $platform === null) {
-            return new LatestVersionLookupResult(unresolvedKeys: array_map(
+        // Hangar resolves each project independently. Changing the visible
+        // subset should not discard fresh answers for projects still on the page.
+        $entries = [];
+        foreach (array_keys($requestsByProject) as $projectId) {
+            $entries[$projectId] = $this->latestProjectSpec((string) $projectId, $compatibility);
+        }
+
+        $resolved = [];
+        $failures = [];
+        $missing = [];
+        foreach ($this->sourceCache->peekMany($entries) as $projectId => $entry) {
+            if ($entry['fresh']) {
+                if (is_array($entry['data'])) {
+                    $resolved[$projectId] = $entry['data'];
+                }
+            } elseif ($entry['retry_delayed']) {
+                $failures[$projectId] = 'Latest-version check unavailable.';
+            } else {
+                $missing[$projectId] = $requestsByProject[$projectId];
+            }
+        }
+
+        $known = $this->distributeLatestPayload(array_diff_key($requestsByProject, $missing), [
+            'versions' => $resolved,
+            'failures' => $failures,
+        ]);
+        if ($missing === []) {
+            return $known;
+        }
+
+        $peeked = $this->sourceCache->peekLatest($this->latestBatchSpec($missing, $compatibility));
+        $pending = array_merge(...array_values($missing));
+        if ($peeked['failed']) {
+            return $known->merge(LatestVersionLookupResult::failed($pending, 'Latest-version check unavailable.'));
+        }
+
+        return $known->merge($peeked['pending']
+            ? new LatestVersionLookupResult(pendingKeys: array_map(
                 fn (LatestVersionLookupRequest $request): string => $request->key(),
-                $requests,
-            ));
+                $pending,
+            ))
+            : $this->distributeLatestPayload($missing, $peeked['data']));
+    }
+
+    /**
+     * @param array<int, LatestVersionLookupRequest> $requests
+     * @return array<string|int, array<int, LatestVersionLookupRequest>>
+     */
+    private function latestRequestsByProject(array $requests): array
+    {
+        $requestsByProject = [];
+        foreach ($requests as $request) {
+            if ($request instanceof LatestVersionLookupRequest) {
+                $requestsByProject[$request->projectId][] = $request;
+            }
+        }
+
+        return $requestsByProject;
+    }
+
+    /** @return array{platform: string, params: array<string, int|string>}|null */
+    private function latestCompatibility(Server $server, ProjectType $type): ?array
+    {
+        $platform = $this->platformFor($server);
+        if ($type !== ProjectType::Plugin || $platform === null) {
+            return null;
         }
 
         $params = [
@@ -515,36 +548,31 @@ class HangarSource implements BatchLatestVersionSourceInterface, PluginVersionHi
         if ($platformVersion !== null) {
             $params['platformVersion'] = $platformVersion;
         }
-        $requestsByProject = [];
 
-        foreach ($requests as $request) {
-            $requestsByProject[$request->projectId][] = $request;
-        }
-
-        $projectIds = array_map('strval', array_keys($requestsByProject));
-        sort($projectIds, SORT_STRING);
-        $spec = $this->spec(self::OPERATION_LATEST, [
-            'project_ids' => $projectIds,
-            'platform' => $platform,
-            'params' => $params,
-        ]);
-        $peeked = $this->sourceCache->peekLatest($spec);
-        if ($peeked['failed']) {
-            return LatestVersionLookupResult::failed($requests, 'Latest-version check unavailable.');
-        }
-
-        if ($peeked['pending']) {
-            return new LatestVersionLookupResult(pendingKeys: array_map(
-                fn (LatestVersionLookupRequest $request): string => $request->key(),
-                $requests,
-            ));
-        }
-
-        return $this->distributeLatestPayload($requestsByProject, $peeked['data']);
+        return ['platform' => $platform, 'params' => $params];
     }
 
     /**
-     * @param array<string, array<int, LatestVersionLookupRequest>> $requestsByProject
+     * @param array<string|int, array<int, LatestVersionLookupRequest>> $requestsByProject
+     * @param array{platform: string, params: array<string, int|string>} $compatibility
+     */
+    private function latestBatchSpec(array $requestsByProject, array $compatibility): SourceFetchSpec
+    {
+        $projectIds = array_map('strval', array_keys($requestsByProject));
+        sort($projectIds, SORT_STRING);
+
+        return $this->spec(self::OPERATION_LATEST, ['project_ids' => $projectIds] + $compatibility);
+    }
+
+    /** @param array{platform: string, params: array<string, int|string>} $compatibility */
+    private function latestProjectSpec(string $projectId, array $compatibility): SourceFetchSpec
+    {
+        // Read/write only; upstream transport remains a single pooled batch.
+        return $this->spec(self::CACHE_LATEST_PROJECT, ['project_id' => $projectId] + $compatibility);
+    }
+
+    /**
+     * @param array<string|int, array<int, LatestVersionLookupRequest>> $requestsByProject
      */
     private function distributeLatestPayload(array $requestsByProject, mixed $payload): LatestVersionLookupResult
     {
@@ -1150,6 +1178,20 @@ class HangarSource implements BatchLatestVersionSourceInterface, PluginVersionHi
                 count($failures),
             );
         }
+
+        $compatibility = ['platform' => $platform, 'params' => $params];
+        $entries = [];
+        $failedEntries = [];
+        foreach ($projectIds as $projectId) {
+            $entry = $this->latestProjectSpec($projectId, $compatibility);
+            if (isset($failures[$projectId])) {
+                $failedEntries[] = $entry;
+            } else {
+                $entries[] = ['spec' => $entry, 'data' => $resolved[$projectId] ?? null];
+            }
+        }
+        $this->sourceCache->primeMany($entries, CacheProfile::InstalledLatest);
+        $this->sourceCache->markRetryDelayedMany($failedEntries, CacheProfile::InstalledLatest);
 
         $result = ['versions' => $resolved, 'unresolved' => $unresolved];
 
