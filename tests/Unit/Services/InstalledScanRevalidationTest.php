@@ -347,6 +347,49 @@ final class InstalledScanRevalidationTest extends TestCase
         self::assertSame(1, $service->scanExecutions);
     }
 
+    public function test_managed_update_advances_only_a_proven_unchanged_directory_baseline(): void
+    {
+        foreach (['only-operation', 'changed-before', 'changed-during', 'changed-target', 'stale'] as $case) {
+            $service = $this->scriptedService([]);
+            $server = $this->server();
+            $files = Mockery::mock(DaemonFileRepository::class);
+            $files->shouldReceive('setServer')->andReturnSelf();
+            $old = ['name' => 'old.jar', 'size' => 42, 'modified' => 'v1'];
+            $new = ['name' => 'new.jar', 'size' => 74, 'modified' => 'v2'];
+            $untouched = ['name' => 'outside.jar', 'size' => 29, 'modified' => 'before'];
+            $external = [...$untouched, 'modified' => 'after'];
+            $before = [$old, $untouched];
+            $after = [
+                $case === 'changed-target' ? [...$new, 'modified' => 'replaced'] : $new,
+                $case === 'changed-during' ? $external : $untouched,
+            ];
+            $listingSnapshots = [
+                $before,
+                ...($case === 'stale' ? [] : [$case === 'changed-before' ? [$old, $external] : $before]),
+                ...(in_array($case, ['changed-before', 'stale'], true) ? [] : [$after]),
+                $after,
+            ];
+            $files->shouldReceive('getDirectory')->with('mods')->times(count($listingSnapshots))->andReturn(...$listingSnapshots);
+            $fingerprint = $service->probeDirectory($server, $files, ProjectType::Mod);
+            $cacheKey = $service->getHashScanCacheKey($server, ProjectType::Mod);
+            $checkedAt = time() - ($case === 'stale' ? InstalledScanResult::FRESH_SECONDS + 1 : 30);
+            $cached = InstalledScanResult::success(['outside.jar'], 2, checkedAt: $checkedAt, directoryFingerprint: $fingerprint);
+            $this->cache->put($cacheKey, $cached->toCachePayload(), 60);
+            $verify = $service->captureManagedArchiveUpdate($server, $files, ProjectType::Mod, 'mods');
+
+            $service->applyFileChangeToScanResult(
+                $server, ProjectType::Mod, 'new.jar', 'old.jar', false, $verify, ['size' => 74, 'modified_at' => 'v2'],
+            );
+
+            $updated = InstalledScanResult::fromCache($this->cache->get($cacheKey));
+            self::assertSame($checkedAt, $updated?->checkedAt, $case);
+            self::assertSame(2, $updated?->diskFileCount, $case);
+            self::assertSame(['outside.jar'], $updated?->unknownFiles, $case);
+            $afterFingerprint = $service->probeDirectory($server, $files, ProjectType::Mod);
+            self::assertSame($case === 'only-operation' ? $afterFingerprint : null, $updated?->directoryFingerprint, $case);
+        }
+    }
+
     public function test_managed_change_without_a_cached_result_writes_nothing(): void
     {
         $service = $this->scriptedService([]);

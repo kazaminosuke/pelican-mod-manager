@@ -98,6 +98,10 @@ class InstalledArchiveTransaction
 
         set_time_limit(WingsRemoteFilesystem::FOREGROUND_PULL_TIMEOUT_SECONDS);
 
+        // A bulk update should pay for one later reconciliation, not two
+        // listings for every project just to advance the watcher baseline.
+        $verifyFingerprint = $oldFilename === null || $metadataSession !== null ? null
+            : $this->projects->captureManagedArchiveUpdate($server, $fileRepository, $type, $folder);
         $tempFilename = $this->uniqueHiddenName('pull');
         $backupFilename = null;
         $activated = false;
@@ -210,6 +214,8 @@ class InstalledArchiveTransaction
                 $newFilename,
                 !$previousWasBackedUp && $oldFilename !== $newFilename ? $oldFilename : null,
                 $destinationExists,
+                $verifyFingerprint,
+                $fileDetails['file_signature'] ?? null,
             );
         } catch (Throwable $exception) {
             $this->wings->deleteQuietly($fileRepository, $server, $folder, $tempFilename);
