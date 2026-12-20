@@ -149,7 +149,28 @@ final class ModpackUpdateWorkflowTest extends TestCase
         }
     }
 
-    private function setupWorkflow(ContainerStatus $status): array
+    public function test_existing_backup_does_not_recheck_wings_on_duplicate_request(): void
+    {
+        [$workflow, , $leases] = $this->setupWorkflow(ContainerStatus::Offline, 1);
+        $server = $this->server();
+        $lease = $leases->tryAcquire(43, ProjectType::Mod, InstalledOperationLease::OPERATION_MODPACK);
+        $workflow->publish($server, $lease, [], [], ['mod_conflicts' => []]);
+        $token = $workflow->review($server)['token'];
+        $backup = new Backup();
+        $backup->forceFill(['id' => 9, 'ignored_files' => self::FULL_BACKUP]);
+        $server->backups = [9 => $backup];
+        $panel = Mockery::mock(InitiateBackupService::class);
+        $panel->shouldReceive('setIgnoredFiles')->with(self::FULL_BACKUP)->once()->andReturnSelf();
+        $panel->shouldReceive('setIsLocked')->with(false)->once()->andReturnSelf();
+        $panel->shouldReceive('handle')->with($server, 'Modpack update')->once()->andReturn($backup);
+
+        $workflow->createBackup($server, $token, $panel);
+        $workflow->createBackup($server, $token, $panel);
+
+        self::assertSame(9, $workflow->review($server)['backup_id']);
+    }
+
+    private function setupWorkflow(ContainerStatus $status, ?int $calls = null): array
     {
         $cache = new Repository(new ArrayStore());
         $leases = new InstalledOperationLease($cache);
@@ -157,7 +178,10 @@ final class ModpackUpdateWorkflowTest extends TestCase
         $operations = new InstalledOperationManager($cache, Mockery::mock(ConfigRepository::class), $leases, $runner);
         $daemon = Mockery::mock(DaemonServerRepository::class);
         $daemon->shouldReceive('setServer')->andReturnSelf();
-        $daemon->shouldReceive('getState')->with(5)->andReturn($status);
+        $state = $daemon->shouldReceive('getState')->with(5)->andReturn($status);
+        if ($calls !== null) {
+            $state->times($calls);
+        }
 
         return [new ModpackUpdateWorkflow($cache, $daemon, $operations, $leases), $operations, $leases, $runner];
     }
