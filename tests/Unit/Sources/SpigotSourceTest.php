@@ -1769,6 +1769,51 @@ class SpigotSourceTest extends TestCase
         );
     }
 
+    public function test_wrong_official_spigot_project_is_not_cached_by_the_pool(): void
+    {
+        $source = $this->sourceWithExecutor();
+        Http::preventStrayRequests();
+        Http::fake(['*spigotmc.org/*' => static function ($request) {
+            $id = str_contains($request->url(), 'id=042') ? '42' : '45';
+
+            return Http::response(['id' => $id, 'title' => 'Pack']);
+        }]);
+
+        $projects = $source->getProjectsByIds(['042', '43']);
+        self::assertSame('42', $projects['042']['project_id'] ?? null);
+        self::assertArrayNotHasKey('43', $projects);
+        self::assertNull($source->peekProject('43', false)['data']);
+        Http::assertSentCount(2);
+    }
+
+    public function test_wrong_official_spigot_project_does_not_replace_cached_metadata(): void
+    {
+        $repo = new LaravelCacheRepository(new ArrayStore());
+        $source = null;
+        $executor = Mockery::mock(SourceFetchExecutorInterface::class);
+        $executor->shouldReceive('fetch')->andReturnUsing(static function ($spec, $timeout) use (&$source) {
+            return $source->fetchSourceData($spec, $timeout);
+        });
+        $executor->shouldReceive('emptyResult')->andReturn(null);
+        $cache = new SourceCache($repo, new InstalledOperationManager($repo, app('config')), $executor);
+        $source = new SpigotSource($cache);
+        $respond = 201;
+        Http::preventStrayRequests();
+        Http::fake(['*spigotmc.org/*' => static function () use (&$respond) {
+            return $respond === 201 ? Http::response(['id' => '42', 'title' => 'Original']) : Http::response(['id' => '43', 'title' => 'Unrelated'], $respond);
+        }]);
+        self::assertSame('Original', $source->getProject('42')['title'] ?? null);
+        $method = new \ReflectionMethod($source, 'projectSpec');
+        $spec = $method->invoke($source, '42');
+        $entry = $repo->get($spec->cacheKey());
+        $entry['fresh_until'] = time() - 1;
+        $repo->put($spec->cacheKey(), $entry, 300);
+        $respond = 200;
+        self::assertFalse($cache->revalidate($spec, CacheProfile::ProjectMetadata));
+        self::assertSame('Original', $source->peekProject('42', false)['data']['title'] ?? null);
+        Http::assertSentCount(2);
+    }
+
     public function test_cache_entries_written_before_the_schema_change_are_ignored(): void
     {
         $cache = new LaravelCacheRepository(new ArrayStore());
