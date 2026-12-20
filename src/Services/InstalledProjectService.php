@@ -1766,8 +1766,8 @@ class InstalledProjectService
                     if ($response instanceof Throwable) {
                         throw $response;
                     }
-                    if (!$response instanceof HttpClientResponse || !$response->successful()) {
-                        throw new Exception("Wings did not return a file for [{$filename}].");
+                    if (!$response instanceof HttpClientResponse || $response->status() !== 200) {
+                        throw new Exception("Wings did not return a complete file for [{$filename}].");
                     }
 
                     $hashesByFilename[$filename] = $this->computeLocalFileHashes($tmp, $computeMurmur2);
@@ -2268,7 +2268,13 @@ class InstalledProjectService
 
         $response = $fileRepository->setServer($server)->getHttpClient()->withOptions(['stream' => true])->get("/api/servers/{$server->uuid}/files/contents", ['file' => $path]);
 
-        return $response->toPsrResponse()->getBody();
+        $body = $response->toPsrResponse()->getBody();
+        if ($response->status() !== 200) {
+            $body->close();
+            throw new Exception("Wings did not return a complete file for [{$path}] (HTTP {$response->status()}).");
+        }
+
+        return $body;
     }
 
     /**
