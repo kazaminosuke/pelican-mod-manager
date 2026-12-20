@@ -18,6 +18,7 @@ use Kazaminosuke\ModManager\Contracts\SourceFetchHandlerInterface;
 use Kazaminosuke\ModManager\Enums\MinecraftLoader;
 use Kazaminosuke\ModManager\Enums\ProjectSourceKey;
 use Kazaminosuke\ModManager\Enums\ProjectType;
+use Kazaminosuke\ModManager\Exceptions\PartialSourceFetchException;
 use Kazaminosuke\ModManager\Support\CachedProjectMetadata;
 use Kazaminosuke\ModManager\Support\CachedSearchOperations;
 use Kazaminosuke\ModManager\Support\CacheProfile;
@@ -878,11 +879,8 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
         if ($hashesByKey === []) {
             $result = new LatestVersionLookupResult(unresolvedKeys: $unresolvedRequests);
         } else {
-            $spec = $this->spec(self::OPERATION_LATEST, [
-                'hashes_by_key' => $hashesByKey,
-                'game_version' => $minecraftVersion,
-                ...$this->loaderArguments($type, $minecraftLoader),
-            ]);
+            $spec = $this->spec(self::OPERATION_LATEST, ['hashes_by_key' => $hashesByKey]
+                + $this->latestUpdateScope($minecraftVersion, $type, $minecraftLoader));
             $cachedResult = $this->sourceCache->latestForAction($spec);
             $result = $cachedResult instanceof LatestVersionLookupResult
                 ? $cachedResult
@@ -939,10 +937,7 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
             return new LatestVersionLookupResult(unresolvedKeys: $unresolvedRequests);
         }
 
-        $compatibility = [
-            'game_version' => $minecraftVersion,
-            ...$this->loaderArguments($type, $minecraftLoader),
-        ];
+        $compatibility = $this->latestUpdateScope($minecraftVersion, $type, $minecraftLoader);
         $entries = [];
         foreach ($hashesByKey as $key => $hash) {
             $entries[$key] = $this->latestHashCacheEntry($compatibility, $key, $hash);
@@ -951,7 +946,14 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
         // The batch is just the transport unit. A change to one installed
         // hash must not make the other projects on the page cold again.
         $versions = [];
+        $failures = [];
         foreach ($this->sourceCache->peekMany($entries) as $key => $entry) {
+            if ($entry['retry_delayed']) {
+                unset($hashesByKey[$key]);
+                $failures[$key] = 'Latest-version check unavailable.';
+
+                continue;
+            }
             if (!$entry['fresh']) {
                 continue;
             }
@@ -962,7 +964,7 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
                 $unresolvedRequests[] = $key;
             }
         }
-        $known = new LatestVersionLookupResult(versionsByKey: $versions, unresolvedKeys: $unresolvedRequests);
+        $known = new LatestVersionLookupResult(versionsByKey: $versions, unresolvedKeys: $unresolvedRequests, failuresByKey: $failures);
         if ($hashesByKey === []) {
             return $known;
         }
@@ -980,6 +982,18 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
             : ($peeked['data'] instanceof LatestVersionLookupResult ? $peeked['data'] : $this->emptyLatestVersionResult($spec));
 
         return $known->merge($result);
+    }
+
+    /** @return array<string, mixed> */
+    private function latestUpdateScope(?string $gameVersion, ProjectType $type, ?string $loader): array
+    {
+        return [
+            'game_version' => $gameVersion,
+            // Ignore pre-fix batch and row entries that were not bound to
+            // the installed project.
+            'project_scoped' => true,
+            ...$this->loaderArguments($type, $loader),
+        ];
     }
 
     /** @param array<string, mixed> $compatibility */
@@ -1518,37 +1532,62 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
             $returnedHashCount = count($payload);
             $versionsByKey = [];
             $unresolvedKeys = [];
+            $failuresByKey = [];
 
             foreach ($requestsByHash as $hash => $keys) {
                 $version = $payload[$hash] ?? null;
-
-                if (is_array($version) && $version !== [] && (count($loaders) <= 1 || $this->matchesLoader($version, $loaders))) {
-                    foreach ($keys as $key) {
-                        $versionsByKey[$key] = $version;
-                    }
+                if (!is_array($version) || $version === []) {
+                    array_push($unresolvedKeys, ...$keys);
 
                     continue;
                 }
 
-                array_push($unresolvedKeys, ...$keys);
+                // Identical published files can belong to different
+                // projects. The v2 batch supplies only one version per
+                // hash, so it cannot answer for every installed project.
+                $projectId = $version['project_id'] ?? null;
+                $ownerKey = is_string($projectId) && $projectId !== ''
+                    ? $this->getKey()->value.':'.$projectId
+                    : null;
+                $compatible = count($loaders) <= 1 || $this->matchesLoader($version, $loaders);
+
+                foreach ($keys as $key) {
+                    if ($key !== $ownerKey) {
+                        $failuresByKey[$key] = 'Modrinth did not confirm an update for the installed project.';
+                    } elseif ($compatible) {
+                        $versionsByKey[$key] = $version;
+                    } else {
+                        $unresolvedKeys[] = $key;
+                    }
+                }
             }
 
             // Write successful batch answers separately for future renders,
-            // including authoritative absence, but never transient failures.
+            // including authoritative absence, but never ambiguous ownership.
             $compatibility = array_diff_key($spec->arguments, ['hashes_by_key' => true]);
             $entries = [];
+            $failedEntries = [];
             foreach ($hashesByKey as $key => $hash) {
-                $entries[] = [
-                    'spec' => $this->latestHashCacheEntry($compatibility, $key, $hash),
-                    'data' => $versionsByKey[$key] ?? null,
-                ];
+                $entry = $this->latestHashCacheEntry($compatibility, $key, $hash);
+                if (isset($failuresByKey[$key])) {
+                    $failedEntries[] = $entry;
+                } else {
+                    $entries[] = ['spec' => $entry, 'data' => $versionsByKey[$key] ?? null];
+                }
             }
             $this->sourceCache->primeMany($entries, CacheProfile::InstalledLatest);
+            $this->sourceCache->markRetryDelayedMany($failedEntries, CacheProfile::InstalledLatest);
 
-            return new LatestVersionLookupResult(
+            $result = new LatestVersionLookupResult(
                 versionsByKey: $versionsByKey,
                 unresolvedKeys: $unresolvedKeys,
+                failuresByKey: $failuresByKey,
             );
+            if ($failuresByKey !== []) {
+                throw new PartialSourceFetchException('Modrinth latest-version project identity could not be confirmed for every file.', $result);
+            }
+
+            return $result;
         } finally {
             if ($debugTiming) {
                 logger()->info('Mod manager timing', [
