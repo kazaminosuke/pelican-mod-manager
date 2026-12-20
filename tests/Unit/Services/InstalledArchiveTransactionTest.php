@@ -8,6 +8,7 @@ use Exception;
 use GuzzleHttp\Psr7\Utils;
 use Illuminate\Cache\ArrayStore;
 use Illuminate\Cache\Repository;
+use Illuminate\Http\Client\ConnectionException;
 use Kazaminosuke\ModManager\Enums\ProjectSourceKey;
 use Kazaminosuke\ModManager\Enums\ProjectType;
 use Kazaminosuke\ModManager\Exceptions\CurseForgeManualFileException;
@@ -308,6 +309,49 @@ class InstalledArchiveTransactionTest extends TestCase
         self::assertSame([], $wings->committedFilenames);
         self::assertSame([], $wings->scanResultChanges);
         self::assertContains($wings->renames[0]['from'], $wings->quietlyDeletedFilenames);
+    }
+
+    public function test_activation_with_lost_response_or_listing_error_can_be_verified_and_committed(): void
+    {
+        foreach (['move', 'list'] as $fault) {
+            $wings = new RecordingWingsRemoteFilesystem();
+            $archive = "PK\x03\x04".str_repeat('a', 2044);
+            $wings->activationFault = $fault;
+            $wings->manualUploads['mods/sodium.jar'] = $archive;
+            $transaction = new InstalledArchiveTransaction($this->projects($wings, saved: true), $wings);
+            $transaction->installOrUpdate(
+                $this->server(), Mockery::mock(DaemonFileRepository::class), ProjectType::Mod, $this->record(), $this->version(),
+                [...$this->primaryFile(), 'hashes' => ['sha512' => hash('sha512', $archive)]],
+            );
+
+            self::assertSame(['sodium.jar'], $wings->committedFilenames);
+            self::assertNotContains('sodium.jar', $wings->quietlyDeletedFilenames);
+        }
+    }
+
+    public function test_ambiguous_activation_preserves_possible_external_file_and_backup(): void
+    {
+        $wings = new RecordingWingsRemoteFilesystem();
+        $wings->activationFault = 'move';
+        $archive = "PK\x03\x04".str_repeat('a', 2044);
+        $wings->manualUploads['mods/sodium.jar'] = "PK\x03\x04".str_repeat('b', 2044);
+        $wings->existingFilenames = ['sodium.jar'];
+        $installed = $this->installed('sodium.jar');
+        $transaction = new InstalledArchiveTransaction($this->projects($wings, saved: true, installedMods: [$installed]), $wings);
+
+        try {
+            $transaction->installOrUpdate(
+                $this->server(), Mockery::mock(DaemonFileRepository::class), ProjectType::Mod, $this->record(), $this->version(),
+                [...$this->primaryFile(), 'hashes' => ['sha512' => hash('sha512', $archive)]], $installed,
+            );
+            self::fail('A different file cannot be verified and committed.');
+        } catch (Exception $exception) {
+            self::assertStringContainsString('could not verify the result of archive activation', $exception->getMessage());
+        }
+        self::assertSame([], $wings->committedFilenames);
+        self::assertNotContains('sodium.jar', $wings->quietlyDeletedFilenames);
+        self::assertCount(2, $wings->renames); // No backup restore over a possible new file.
+        self::assertNotContains($wings->renames[0]['to'], $wings->quietlyDeletedFilenames);
     }
 
     public function test_silent_wings_backup_rename_blocks_activation_and_leaves_existing_archive(): void
@@ -799,6 +843,10 @@ class RecordingWingsRemoteFilesystem extends WingsRemoteFilesystem
 
     public ?string $silentRenameDestinationPrefix = null;
 
+    public ?string $activationFault = null;
+
+    private bool $pendingActivationListFault = false;
+
     /** @var array<int, string> */
     public array $failDeletes = [];
 
@@ -852,14 +900,18 @@ class RecordingWingsRemoteFilesystem extends WingsRemoteFilesystem
             throw new Exception("missing source [{$from}]");
         }
 
-        $size = $this->listed[$from]['size'] ?? 2048;
+        $stage = $this->listed[$from] ?? ['size' => 2048];
         unset($this->listed[$from]);
         $this->existingFilenames = array_values(array_filter(
             $this->existingFilenames,
             fn (string $name): bool => $name !== $from,
         ));
-        $this->listed[$to] = ['name' => $to, 'size' => $size];
+        $this->listed[$to] = [...$stage, 'name' => $to];
         $this->activatedFilename = $to;
+        if (str_starts_with($from, '.mod-manager-pull-') && $this->activationFault === 'move') {
+            throw new ConnectionException('Wings response was lost.');
+        }
+        $this->pendingActivationListFault = str_starts_with($from, '.mod-manager-pull-') && $this->activationFault === 'list';
     }
 
     public function delete(
@@ -905,12 +957,16 @@ class RecordingWingsRemoteFilesystem extends WingsRemoteFilesystem
     ): ?array {
         $this->events[] = 'list';
 
-        if (isset($this->manualUploads[$directory.'/'.$filename])) {
-            return ['name' => $filename, 'size' => strlen($this->manualUploads[$directory.'/'.$filename])];
+        if ($this->pendingActivationListFault) {
+            $this->pendingActivationListFault = false;
+            throw new ConnectionException('Wings listing response was lost.');
         }
-
         if (isset($this->listed[$filename])) {
             return $this->listed[$filename];
+        }
+
+        if (isset($this->manualUploads[$directory.'/'.$filename]) && $this->activationFault === null) {
+            return ['name' => $filename, 'size' => strlen($this->manualUploads[$directory.'/'.$filename])];
         }
 
         if (in_array($filename, $this->existingFilenames, true)) {
