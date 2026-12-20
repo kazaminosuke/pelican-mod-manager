@@ -553,6 +553,8 @@ final class CatalogViewUnificationTest extends TestCase
 
         $repo = $this->createMock(DaemonFileRepository::class);
         $repo->method('setServer')->willReturnSelf();
+        $reads = [];
+        $readsBeforeFirstWrite = null;
         $contents = [
             'server.properties' => $active ? "resource-pack=$oldUrl\nresource-pack-sha1=$oldHash\n" : "resource-pack=\n",
             ResourcePackService::METADATA_FILENAME => json_encode([
@@ -562,11 +564,14 @@ final class CatalogViewUnificationTest extends TestCase
                 'installed_at' => '2026-07-01T00:00:00Z',
             ], JSON_THROW_ON_ERROR),
         ];
-        $repo->method('getContent')->willReturnCallback(static function (string $path) use (&$contents): string {
+        $repo->method('getContent')->willReturnCallback(static function (string $path) use (&$contents, &$reads): string {
+            $reads[] = $path;
+
             return $contents[$path] ?? '';
         });
         $repo->expects(self::exactly(2))->method('putContent')
-            ->willReturnCallback(static function (string $path, string $body) use (&$contents): \Illuminate\Http\Client\Response {
+            ->willReturnCallback(static function (string $path, string $body) use (&$contents, &$reads, &$readsBeforeFirstWrite): \Illuminate\Http\Client\Response {
+                $readsBeforeFirstWrite ??= $reads;
                 $contents[$path] = $body;
 
                 return new \Illuminate\Http\Client\Response(new Response(200));
@@ -583,7 +588,12 @@ final class CatalogViewUnificationTest extends TestCase
             self::assertTrue($page->instance()->getMountedAction()?->isConfirmationRequired());
             self::assertStringNotContainsString($selectedUrl, $contents['server.properties']);
             self::assertStringContainsString('0.6.0 → 0.5.0', $page->getMountedActionModalHtml());
+            $reads = [];
             $page->callMountedAction();
+            self::assertSame([
+                ResourcePackService::METADATA_FILENAME, 'server.properties',
+                ResourcePackService::METADATA_FILENAME, 'server.properties',
+            ], $readsBeforeFirstWrite);
         } else {
             self::assertSame('versions', $page->instance()->getMountedAction()?->getName());
         }

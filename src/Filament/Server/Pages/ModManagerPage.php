@@ -3639,8 +3639,9 @@ class ModManagerPage extends Page implements HasTable
                                             // Match the catalog: for resource packs, stored metadata is
                                             // only shown as installed if server.properties still uses it.
                                             $reviewedInstalled = $installedMod;
-                                            if ($type === ProjectType::ResourcePack && $installedMod !== null) {
-                                                $reviewedInstalled = app(ResourcePackService::class)->getActive($server, $fileRepository);
+                                            if ($type === ProjectType::ResourcePack && $installedMod !== null
+                                                && !app(ResourcePackService::class)->matchesActiveSettings($server, $fileRepository, $installedMod)) {
+                                                $reviewedInstalled = null;
                                             }
                                             $currentReview = ($reviewedInstalled['project_id'] ?? null) === $record['project_id']
                                                 && ($reviewedInstalled['source'] ?? null) === $sourceEnum->value

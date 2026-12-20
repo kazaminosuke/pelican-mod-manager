@@ -69,17 +69,20 @@ final class ResourcePackService
     public function getActive(Server $server, DaemonFileRepository $fileRepository): ?array
     {
         $installed = $this->getInstalled($server, $fileRepository);
-        if ($installed === null) {
-            return null;
-        }
 
+        return $installed !== null && $this->matchesActiveSettings($server, $fileRepository, $installed)
+            ? $installed
+            : null;
+    }
+
+    /** @param  array<string, mixed>  $installed  Previously read, validated metadata. */
+    public function matchesActiveSettings(Server $server, DaemonFileRepository $fileRepository, array $installed): bool
+    {
         $properties = $fileRepository->setServer($server)->getContent('server.properties');
         $settings = ServerProperties::resourcePackValues($properties);
 
         return ($settings['resource-pack'] ?? '') === $installed['url']
-            && strtolower($settings['resource-pack-sha1'] ?? '') === $installed['sha1']
-            ? $installed
-            : null;
+            && strtolower($settings['resource-pack-sha1'] ?? '') === $installed['sha1'];
     }
 
     /**
