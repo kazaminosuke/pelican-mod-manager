@@ -84,12 +84,16 @@ final class ResourcePackServiceTest extends TestCase
             'filename' => 'pack.zip', 'url' => 'https://example.test/pack.zip', 'sha1' => $sha1,
             'installed_at' => '2026-07-01T00:00:00Z',
         ], JSON_THROW_ON_ERROR));
-        $repository->shouldReceive('getContent')->with('server.properties')->times(5)->andReturn(
+        $repository->shouldReceive('getContent')->with('server.properties')->times(6)->andReturn(
             "resource-pack=https\\://example.test/pack.zip\r\nresource-pack-sha1={$sha1}\r\n",
             "resource-pack=https://example.test/different.zip\nresource-pack-sha1={$sha1}\n",
             "resource-pack=https://example.test/pack.zip\nresource-pack-sha1=".str_repeat('b', 40),
             "resource-pack=\nresource-pack-sha1=\n",
             "resource-pack https://example.test/pack.zip\nresource-pack-sha1\t{$sha1}\n",
+            "resource-pack=https://example.test/\
+ pack.zip
+resource-pack-sha1={$sha1}
+",
         );
         $packs = new ResourcePackService();
 
@@ -97,6 +101,7 @@ final class ResourcePackServiceTest extends TestCase
         self::assertNull($packs->getActive($server, $repository));
         self::assertNull($packs->getActive($server, $repository));
         self::assertNull($packs->getActive($server, $repository));
+        self::assertSame('id', $packs->getActive($server, $repository)['project_id']);
         self::assertSame('id', $packs->getActive($server, $repository)['project_id']);
     }
 
