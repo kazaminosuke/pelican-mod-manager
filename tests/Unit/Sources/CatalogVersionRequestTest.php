@@ -60,6 +60,65 @@ class CatalogVersionRequestTest extends TestCase
         parent::tearDown();
     }
 
+    #[DataProvider('malformedProjectBatches')]
+    public function test_malformed_project_batches_do_not_confirm_missing_installed_projects(
+        string $sourceClass,
+        string $endpoint,
+        string $body,
+    ): void {
+        Http::fake([$endpoint.'*' => Http::response($body, 200, ['Content-Type' => 'application/json'])]);
+        $cache = new Repository(new ArrayStore());
+        $executor = Mockery::mock(SourceFetchExecutorInterface::class);
+        $source = new $sourceClass(new SourceCache($cache, new InstalledOperationManager($cache, app('config')), $executor));
+        $executor->expects('fetch')->andReturnUsing(fn (SourceFetchSpec $spec, float $timeout) => $source->fetchSourceData($spec, $timeout));
+
+        $this->expectException(\Exception::class);
+        $this->expectExceptionMessage('projects response');
+        $source->getProjectsByIdsForMetadataWarm(['42']);
+    }
+
+    #[DataProvider('validProjectBatches')]
+    public function test_valid_empty_or_partial_project_lists_remain_authoritative(
+        string $sourceClass,
+        string $endpoint,
+        array $empty,
+        array $some,
+    ): void {
+        Http::fake([$endpoint.'*' => Http::sequence()->push($empty)->push($some)]);
+        $cache = new Repository(new ArrayStore());
+        $executor = Mockery::mock(SourceFetchExecutorInterface::class);
+        $source = new $sourceClass(new SourceCache($cache, new InstalledOperationManager($cache, app('config')), $executor));
+        $executor->expects('fetch')->twice()->andReturnUsing(fn (SourceFetchSpec $spec, float $timeout) => $source->fetchSourceData($spec, $timeout));
+
+        self::assertSame([], $source->getProjectsByIdsForMetadataWarm(['41']));
+        $projects = $source->getProjectsByIdsForMetadataWarm(['42', '43']);
+        self::assertArrayNotHasKey('43', $projects);
+        self::assertSame('Known project', $projects['42']['title']);
+    }
+
+    public static function validProjectBatches(): array
+    {
+        return [
+            [ModrinthSource::class, 'https://api.modrinth.com/v2/projects', [], [['id' => '42', 'title' => 'Known project']]],
+            [CurseForgeSource::class, 'https://api.curseforge.com/v1/mods', ['data' => []], ['data' => [['id' => 42, 'name' => 'Known project']]]],
+        ];
+    }
+
+    public static function malformedProjectBatches(): array
+    {
+        $mr = [ModrinthSource::class, 'https://api.modrinth.com/v2/projects'];
+        $cf = [CurseForgeSource::class, 'https://api.curseforge.com/v1/mods'];
+
+        return [
+            'Modrinth error object' => [...$mr, '{"error":"unavailable"}'],
+            'Modrinth empty object, not empty array' => [...$mr, '{}'],
+            'Modrinth row lacking an ID' => [...$mr, '[{"title":"missing id"}]'],
+            'CurseForge missing data' => [...$cf, '{"message":"unavailable"}'],
+            'CurseForge object, not array, in data' => [...$cf, '{"data":{}}'],
+            'CurseForge row lacking an ID' => [...$cf, '{"data":[{"name":"missing id"}]}'],
+        ];
+    }
+
     #[DataProvider('catalogKeywordSources')]
     public function test_literal_zero_is_a_search_term_not_the_unfiltered_cache(string $sourceClass, string $field): void
     {

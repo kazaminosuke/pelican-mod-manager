@@ -1356,12 +1356,14 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
     private function requestProjects(SourceFetchSpec $spec, float $timeoutSeconds): array
     {
         $projectIds = $this->stringListArgument($spec, 'project_ids');
-        $projects = $this->http($timeoutSeconds)
+        $response = $this->http($timeoutSeconds)
             ->throw()
             ->get(self::BASE_URL.'/projects', [
                 'ids' => json_encode($projectIds, JSON_THROW_ON_ERROR),
-            ])
-            ->json();
+            ]);
+        // Preserve the JSON array/object distinction; an error object is not
+        // an authoritative empty list for the Installed metadata warmer.
+        $projects = json_decode($response->body());
 
         if (!is_array($projects)) {
             throw new Exception('Invalid Modrinth projects response.');
@@ -1369,9 +1371,10 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
 
         $map = [];
         foreach ($projects as $project) {
-            if (!is_array($project) || !is_string($project['id'] ?? null) || $project['id'] === '') {
-                continue;
+            if (!is_object($project) || !is_string($project->id ?? null) || $project->id === '') {
+                throw new Exception('Invalid Modrinth projects response: missing project ID.');
             }
+            $project = (array) $project;
 
             $map[$project['id']] = [
                 'project_id' => $project['id'],
