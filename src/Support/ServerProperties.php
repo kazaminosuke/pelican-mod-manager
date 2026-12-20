@@ -30,6 +30,14 @@ final class ServerProperties
         return $values;
     }
 
+    /** @return iterable<string> Continued property records with comments omitted. */
+    public static function unfoldedLines(string $content): iterable
+    {
+        foreach (self::logicalLines(preg_split('/\r\n|\n|\r/', $content) ?: []) as [$line]) {
+            yield $line;
+        }
+    }
+
     public static function withResourcePack(string $content, ?string $url, ?string $sha1): string
     {
         $newline = str_contains($content, "\r\n")

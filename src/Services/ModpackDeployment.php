@@ -11,6 +11,7 @@ use Kazaminosuke\ModManager\Support\ArchiveSignature;
 use Kazaminosuke\ModManager\Support\Modpacks\ModpackDelta;
 use Kazaminosuke\ModManager\Support\Modpacks\ModpackManifest;
 use Kazaminosuke\ModManager\Support\Modpacks\ModpackPaths;
+use Kazaminosuke\ModManager\Support\ServerProperties;
 use Kazaminosuke\ModManager\Support\WingsRemoteFilesystem;
 use Throwable;
 use ZipArchive;
@@ -452,14 +453,14 @@ final class ModpackDeployment
         }
         $properties = $this->smallFile($server, $repo, 'server.properties', $entry, 262144);
         $world = 'world';
-        foreach (preg_split('/\r\n|\r|\n/', $properties) as $line) {
+        foreach (ServerProperties::unfoldedLines($properties) as $line) {
             $line = ltrim($line, " \t\x0c\xef\xbb\xbf");
             if ($line === '' || str_contains('#!', $line[0])) {
                 continue;
             }
-            // Java properties can escape keys and continue values onto the next line.
-            // Refuse ambiguous keys or a continued line rather than guessing a world.
-            if (str_ends_with($line, '\\') || preg_match('/^[^\s=:]*\\\\/', $line) === 1) {
+            // Continuations have already been unfolded. Keep refusing
+            // escaped keys rather than guessing which world they designate.
+            if (preg_match('/^[^\s=:]*\\\\/', $line) === 1) {
                 throw new ModpackException('The world directory cannot be safely resolved from server.properties.');
             }
             if (preg_match('/^level-name(?:\s*[:=]\s*|\s+)(.*)$/D', $line, $match) === 1 || $line === 'level-name') {
