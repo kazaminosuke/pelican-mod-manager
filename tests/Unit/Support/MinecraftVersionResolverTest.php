@@ -67,9 +67,11 @@ class MinecraftVersionResolverTest extends TestCase
             ->twice()
             ->with('env_variable', ['MINECRAFT_VERSION', 'MC_VERSION'])
             ->andReturnSelf();
+        $variables->shouldReceive('select')->with('egg_variables.env_variable')->andReturnSelf();
+        $variables->shouldReceive('selectRaw')->with('COALESCE(server_variables.variable_value, egg_variables.default_value) AS effective_version')->andReturnSelf();
         $variables->shouldReceive('pluck')
             ->twice()
-            ->with('server_value', 'env_variable')
+            ->with('effective_version', 'env_variable')
             ->andReturn(collect(['MINECRAFT_VERSION' => '1.21.8']));
 
         $server = Mockery::mock(Server::class);
@@ -90,7 +92,9 @@ class MinecraftVersionResolverTest extends TestCase
 
         $variables = Mockery::mock(HasMany::class);
         $variables->shouldReceive('whereIn')->with('env_variable', ['MINECRAFT_VERSION', 'MC_VERSION'])->andReturnSelf();
-        $variables->shouldReceive('pluck')->with('server_value', 'env_variable')->andReturn(collect());
+        $variables->shouldReceive('select')->with('egg_variables.env_variable')->andReturnSelf();
+        $variables->shouldReceive('selectRaw')->with('COALESCE(server_variables.variable_value, egg_variables.default_value) AS effective_version')->andReturnSelf();
+        $variables->shouldReceive('pluck')->with('effective_version', 'env_variable')->andReturn(collect());
 
         $server = Mockery::mock(Server::class);
         $server->shouldReceive('getKey')->andReturn(1);
@@ -125,7 +129,9 @@ class MinecraftVersionResolverTest extends TestCase
 
         $variables = Mockery::mock(HasMany::class);
         $variables->shouldReceive('whereIn')->with('env_variable', ['DL_VERSION', 'MINECRAFT_VERSION', 'MC_VERSION'])->andReturnSelf();
-        $variables->shouldReceive('pluck')->with('server_value', 'env_variable')->andReturn(collect(['DL_VERSION' => '1.20.4']));
+        $variables->shouldReceive('select')->with('egg_variables.env_variable')->andReturnSelf();
+        $variables->shouldReceive('selectRaw')->with('COALESCE(server_variables.variable_value, egg_variables.default_value) AS effective_version')->andReturnSelf();
+        $variables->shouldReceive('pluck')->with('effective_version', 'env_variable')->andReturn(collect(['DL_VERSION' => '1.20.4']));
 
         $server = Mockery::mock(Server::class)->makePartial();
         $server->forceFill(['id' => 5]);
@@ -170,6 +176,42 @@ class MinecraftVersionResolverTest extends TestCase
         $server->shouldNotReceive('variables');
 
         self::assertSame('1.12.2', MinecraftVersionResolver::resolve($server));
+    }
+
+    public function test_uses_egg_default_when_no_server_variable_row_exists(): void
+    {
+        $this->bindConfig(['egg_autodetect_enabled' => false, 'latest_minecraft_version' => '26.4']);
+        Capsule::schema()->create('egg_variables', function ($table) {
+            $table->id();
+            $table->unsignedBigInteger('egg_id');
+            $table->string('env_variable');
+            $table->string('default_value')->nullable();
+        });
+        Capsule::schema()->create('server_variables', function ($table) {
+            $table->unsignedBigInteger('server_id');
+            $table->unsignedBigInteger('variable_id');
+            $table->string('variable_value')->nullable();
+        });
+
+        try {
+            Capsule::table('egg_variables')->insert([
+                ['id' => 1, 'egg_id' => 17, 'env_variable' => 'MINECRAFT_VERSION', 'default_value' => '1.20.4'],
+            ]);
+            Capsule::table('server_variables')->insert([
+                ['server_id' => 12, 'variable_id' => 1, 'variable_value' => '1.21.1'],
+                ['server_id' => 13, 'variable_id' => 1, 'variable_value' => 'latest'],
+            ]);
+
+            $server = static fn (int $id): Server => (new Server())->forceFill(['id' => $id, 'egg_id' => 17]);
+            self::assertSame('1.20.4', MinecraftVersionResolver::resolve($server(11)));
+            self::assertSame('1.20.4', MinecraftVersionResolver::resolve($server(11), useGlobalDefault: false));
+            self::assertSame('1.21.1', MinecraftVersionResolver::resolve($server(12)));
+            self::assertSame('26.4', MinecraftVersionResolver::resolve($server(13)));
+            self::assertNull(MinecraftVersionResolver::resolve($server(13), useGlobalDefault: false));
+        } finally {
+            Capsule::schema()->drop('server_variables');
+            Capsule::schema()->drop('egg_variables');
+        }
     }
 
     private function bindConfig(array $values): void

@@ -295,11 +295,12 @@ final class CatalogViewUnificationTest extends TestCase
     public function test_selecting_one_other_catalog_version_does_not_include_the_server_version(): void
     {
         config([
-            'pelican-mod-manager.latest_minecraft_version' => '1.21.4',
+            'pelican-mod-manager.latest_minecraft_version' => '26.4',
             'pelican-mod-manager.warm_catalog_enabled' => false,
         ]);
         $this->bindStubDaemonFileRepository();
         $this->configureServerPanelFor(ProjectType::Mod);
+        DB::table('egg_variables')->where('egg_id', 1)->update(['default_value' => '1.21.4']);
         $seen = [];
         $loaderGroups = [];
         Http::fake([
@@ -1660,9 +1661,10 @@ final class CatalogViewUnificationTest extends TestCase
             ],
         ]);
 
+        // These catalog fixtures select their version through the global latest setting.
         DB::table('egg_variables')->insert([
-            ['egg_id' => 1, 'name' => 'MC Version', 'env_variable' => 'MC_VERSION', 'default_value' => '1.21.1'],
-            ['egg_id' => 2, 'name' => 'MC Version', 'env_variable' => 'MC_VERSION', 'default_value' => '1.21.1'],
+            ['egg_id' => 1, 'name' => 'MC Version', 'env_variable' => 'MC_VERSION', 'default_value' => 'latest'],
+            ['egg_id' => 2, 'name' => 'MC Version', 'env_variable' => 'MC_VERSION', 'default_value' => 'latest'],
         ]);
 
         DB::table('servers')->insert([

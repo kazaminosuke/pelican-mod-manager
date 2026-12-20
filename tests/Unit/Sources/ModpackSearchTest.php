@@ -762,7 +762,9 @@ final class ModpackSearchTest extends TestCase
     {
         $variables = Mockery::mock(HasMany::class);
         $variables->shouldReceive('whereIn')->andReturnSelf();
-        $variables->shouldReceive('pluck')->andReturn(collect(['MINECRAFT_VERSION' => '1.21.1']));
+        $variables->shouldReceive('select')->andReturnSelf();
+        $variables->shouldReceive('selectRaw')->andReturnSelf();
+        $variables->shouldReceive('pluck')->with('effective_version', 'env_variable')->andReturn(collect(['MINECRAFT_VERSION' => '1.21.1']));
         $egg = new \stdClass();
         $egg->tags = [];
         $egg->inherit_features = [];

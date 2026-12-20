@@ -56,9 +56,7 @@ class MinecraftVersionResolver
         // PHP scan in priority order picks the winner.
         $names = array_values(array_unique(array_merge($profile->minecraftVersionVariables ?? [], ['MINECRAFT_VERSION', 'MC_VERSION'])));
 
-        $valuesByName = $server->variables()
-            ->whereIn('env_variable', $names)
-            ->pluck('server_value', 'env_variable');
+        $valuesByName = EffectiveEggVariableValues::read($server, $names);
 
         $version = null;
         foreach ($names as $name) {
