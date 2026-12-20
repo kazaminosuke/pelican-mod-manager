@@ -5507,6 +5507,7 @@ class ModManagerPage extends Page implements HasTable
         }
 
         $before = $this->installedInventorySignature;
+        $wasReady = $this->installedScanDataReady;
         if ($type === ProjectType::ResourcePack && app(InstalledOperationLease::class)->isHeld((int) $server->getKey(), $type)) {
             return false;
         }
@@ -5532,7 +5533,9 @@ class ModManagerPage extends Page implements HasTable
         // Reuse the visible directory poll. Only a due render peeks at
         // the provider caches and queues missing or stale entries.
         $updatesDue = $this->nextInstalledUpdateCheck !== null && now()->getTimestamp() >= $this->nextInstalledUpdateCheck;
-        if ($before !== $this->installedInventorySignature || $updatesDue) {
+        // Re-reading the same resource pack after a transient Wings failure
+        // keeps its content signature but changes what the table can display.
+        if ($before !== $this->installedInventorySignature || $wasReady !== $this->installedScanDataReady || $updatesDue) {
             if ($type->usesArchiveMetadata() && $before !== $this->installedInventorySignature) {
                 $this->forgetInstalledModsMetadata();
             }

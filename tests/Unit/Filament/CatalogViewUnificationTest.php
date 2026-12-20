@@ -38,6 +38,7 @@ use Kazaminosuke\ModManager\Services\InstalledOperationManager;
 use Kazaminosuke\ModManager\Services\InstalledProjectService;
 use Kazaminosuke\ModManager\Services\ModpackProvisioning;
 use Kazaminosuke\ModManager\Services\ModpackUpdateWorkflow;
+use Kazaminosuke\ModManager\Services\ResourcePackService;
 use Kazaminosuke\ModManager\Services\VersionLookupCoordinator;
 use Kazaminosuke\ModManager\Sources\CurseForgeSource;
 use Kazaminosuke\ModManager\Sources\ModrinthSource;
@@ -749,6 +750,49 @@ final class CatalogViewUnificationTest extends TestCase
         self::assertStringNotContainsString('data-mmr-swr-row-action="update"', $page->html());
         self::assertSame($scan->toCachePayload(), cache()->get($scanKey));
         self::assertNotContains(BackgroundJob::SCAN, array_column(app(PluginBackgroundRunner::class)->spawned, 'type'));
+    }
+
+    public function test_resource_pack_poll_renders_a_read_failure_and_recovery_of_the_same_pack(): void
+    {
+        $this->freezeTime();
+        $this->fakeCatalogSources();
+        $this->configureServerPanelFor(ProjectType::ResourcePack);
+        $server = Filament::getTenant();
+        assert($server instanceof Server);
+        $repo = $this->createStub(DaemonFileRepository::class);
+        $repo->method('setServer')->willReturnSelf();
+        $url = 'https://example.test/pack.zip';
+        $sha1 = str_repeat('a', 40);
+        $metadata = json_encode([
+            'schema_version' => 1, 'source' => 'modrinth', 'project_id' => 'AANobbMI', 'project_slug' => 'sodium',
+            'project_title' => 'Sodium', 'version_id' => 'v1', 'version_number' => '1',
+            'filename' => 'pack.zip', 'url' => $url, 'sha1' => $sha1,
+            'installed_at' => '2026-07-01T00:00:00Z',
+        ], JSON_THROW_ON_ERROR);
+        $isAvailable = true;
+        $repo->method('getContent')->willReturnCallback(static function (string $path) use (&$isAvailable, $metadata, $url, $sha1): string {
+            if (!$isAvailable && $path === ResourcePackService::METADATA_FILENAME) {
+                throw new \RuntimeException('Fixture Wings timeout');
+            }
+
+            return match ($path) {
+                ResourcePackService::METADATA_FILENAME => $metadata,
+                'server.properties' => "resource-pack=$url\nresource-pack-sha1=$sha1\n",
+                default => '',
+            };
+        });
+        $this->app->instance(DaemonFileRepository::class, $repo);
+
+        $page = Livewire::test(MinecraftResourcePackPage::class)->set('activeTab', 'installed')->call('loadTable');
+        $heading = trans('pelican-mod-manager::strings.table.empty.installed_error_heading');
+        $page->assertSet('installedScanDataReady', true)->assertSee('Sodium')->assertDontSee($heading);
+
+        $isAvailable = false;
+        $this->travel(InstalledOperationManager::DIRECTORY_PROBE_INTERVAL_SECONDS + 1)->seconds();
+        $page->call('pollInstalledChanges')->assertSet('installedScanDataReady', false)->assertSee($heading);
+
+        $isAvailable = true;
+        $page->call('pollInstalledChanges')->assertSet('installedScanDataReady', true)->assertSee('Sodium')->assertDontSee($heading);
     }
 
     public function test_installed_update_becomes_visible_while_another_provider_is_still_checking(): void
