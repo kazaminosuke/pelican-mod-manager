@@ -137,6 +137,32 @@ final class ModpackDeploymentTest extends TestCase
         self::assertSame(0, $wings->uploads);
     }
 
+    public function test_approval_is_invalidated_if_a_modpack_file_becomes_optional(): void
+    {
+        $wings = new DeploymentWings();
+        $store = new DeploymentInventory();
+        $service = new ModpackDeployment($wings, $store);
+        $server = new Server();
+        $repo = $this->createStub(DaemonFileRepository::class);
+        $guard = static fn () => null;
+        $path = 'mods/download.bin';
+        $url = 'https://cdn.example/download.bin';
+        $target = [$path => array_replace($this->file('pack'), ['open' => null, 'url' => $url, 'required' => true])];
+        $wings->downloadFiles[$url] = 'pack';
+        $release = $this->release('2');
+        $preview = $service->run($server, $repo, $release, $target, null, true, null, $guard);
+
+        $target[$path]['required'] = false;
+        $this->expectException(ModpackException::class);
+        $this->expectExceptionMessage('changed since the preview');
+        try {
+            $service->run($server, $repo, $release, $target, $preview['digest'], false, 'backup', $guard);
+        } finally {
+            self::assertSame([], $wings->files);
+            self::assertNull($store->data['inventory']);
+        }
+    }
+
     public function test_explicit_catalog_install_is_protected_even_if_bytes_match_the_pack_inventory(): void
     {
         $wings = new DeploymentWings();
