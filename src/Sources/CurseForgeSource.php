@@ -1089,20 +1089,21 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
     {
         $response = $this->http($timeoutSeconds)
             ->throw()
-            ->post(self::BASE_URL.'/mods', ['modIds' => $modIds])
-            ->json();
+            ->post(self::BASE_URL.'/mods', ['modIds' => $modIds]);
 
-        $mods = $response['data'] ?? [];
+        $mods = $response->json('data');
 
-        if (!is_array($mods)) {
+        if (!is_array($mods) || !array_is_list($mods)
+            || ($mods === [] && !is_array($response->object()->data ?? null))) {
             throw new Exception('Invalid CurseForge projects response');
         }
 
         $map = [];
         foreach ($mods as $mod) {
-            if (is_array($mod) && isset($mod['id'])) {
-                $map[(string) $mod['id']] = $this->normalizeProject($mod);
+            if (!is_array($mod) || !is_int($mod['id'] ?? null) || $mod['id'] < 1) {
+                throw new Exception('Invalid CurseForge projects response: missing project ID.');
             }
+            $map[(string) $mod['id']] = $this->normalizeProject($mod);
         }
 
         return $map;
