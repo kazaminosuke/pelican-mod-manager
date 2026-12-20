@@ -74,6 +74,8 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
 
     private const OPERATION_LATEST = 'latest';
 
+    private const CACHE_LATEST_PROJECT = 'latest_project';
+
     private const OPERATION_PROJECT = 'project';
 
     private const OPERATION_SEARCH = 'search';
@@ -463,14 +465,56 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
             return new LatestVersionLookupResult(unresolvedKeys: $this->latestRequestKeys($requests));
         }
 
-        $peeked = $this->sourceCache->peekLatest($spec);
-        if ($peeked['failed']) {
-            return LatestVersionLookupResult::failed($requests, 'Latest-version check unavailable.');
+        // The current Spigot release is project-wide, not specific to the
+        // installed file or the other projects on the same page.
+        $entries = [];
+        foreach ($spec->arguments['project_ids'] as $projectId) {
+            $entries[$projectId] = $this->latestProjectSpec($projectId);
+        }
+        $resolved = [];
+        $failures = [];
+        $missing = [];
+        foreach ($this->sourceCache->peekMany($entries) as $projectId => $entry) {
+            if ($entry['fresh']) {
+                if (is_array($entry['data'])) {
+                    $resolved[$projectId] = $entry['data'];
+                }
+            } elseif ($entry['retry_delayed']) {
+                $failures[$projectId] = 'Latest-version check unavailable.';
+            } else {
+                $missing[$projectId] = true;
+            }
         }
 
-        return $peeked['pending']
-            ? new LatestVersionLookupResult(pendingKeys: $this->latestRequestKeys($requests))
-            : $this->distributeLatestPayload($requests, $peeked['data']);
+        $ready = [];
+        $pending = [];
+        foreach ($requests as $request) {
+            $projectId = $this->normalizeResourceId($request->projectId);
+            if ($projectId !== null && isset($missing[$projectId])) {
+                $pending[] = $request;
+            } else {
+                $ready[] = $request;
+            }
+        }
+        $known = $this->distributeLatestPayload($ready, ['versions' => $resolved, 'failures' => $failures]);
+        if ($pending === []) {
+            return $known;
+        }
+
+        $spec = $this->spec(self::OPERATION_LATEST, ['project_ids' => array_map('strval', array_keys($missing))]);
+        $peeked = $this->sourceCache->peekLatest($spec);
+        if ($peeked['failed']) {
+            return $known->merge(LatestVersionLookupResult::failed($pending, 'Latest-version check unavailable.'));
+        }
+
+        return $known->merge($peeked['pending']
+            ? new LatestVersionLookupResult(pendingKeys: $this->latestRequestKeys($pending))
+            : $this->distributeLatestPayload($pending, $peeked['data']));
+    }
+
+    private function latestProjectSpec(string $projectId): SourceFetchSpec
+    {
+        return $this->spec(self::CACHE_LATEST_PROJECT, ['project_id' => $projectId]);
     }
 
     /**
@@ -1096,14 +1140,14 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
         $unresolved = [];
         $failures = [];
 
-        foreach (array_chunk($projectIds, self::LATEST_VERSION_POOL_SIZE) as $chunk) {
+        $chunks = array_chunk($projectIds, self::LATEST_VERSION_POOL_SIZE);
+        foreach ($chunks as $index => $chunk) {
             try {
                 $remaining = $this->remainingTimeout($deadline);
             } catch (Throwable $exception) {
                 report($exception);
-                foreach ($chunk as $projectId) {
+                foreach (array_merge(...array_slice($chunks, $index)) as $projectId) {
                     $failures[$projectId] = $exception->getMessage();
-                    $unresolved[] = $projectId;
                 }
 
                 break;
@@ -1115,11 +1159,24 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
             foreach ($chunk as $projectId) {
                 if (isset($chunkResolved[$projectId])) {
                     $resolved[$projectId] = $chunkResolved[$projectId];
-                } else {
+                } elseif (!isset($chunkFailures[$projectId])) {
                     $unresolved[] = $projectId;
                 }
             }
         }
+
+        $entries = [];
+        $failedEntries = [];
+        foreach ($projectIds as $projectId) {
+            $entry = $this->latestProjectSpec($projectId);
+            if (isset($failures[$projectId])) {
+                $failedEntries[] = $entry;
+            } else {
+                $entries[] = ['spec' => $entry, 'data' => $resolved[$projectId] ?? null];
+            }
+        }
+        $this->sourceCache->primeMany($entries, CacheProfile::InstalledLatest);
+        $this->sourceCache->markRetryDelayedMany($failedEntries, CacheProfile::InstalledLatest);
 
         $result = ['versions' => $resolved, 'unresolved' => $unresolved];
 
@@ -1138,8 +1195,7 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
     /**
      * Resolve each resource's current version. Spiget's resource payload has
      * the premium/external flags but no version name, so it is paired with
-     * /versions/latest in the same pool. The download URL is built from
-     * The download URL is built from those ids. The CDN object is used only
+     * /versions/latest in the same pool. The download URL is built from those ids. The CDN object is used only
      * because this call asked Spiget for /versions/latest.
      *
      * @param array<int, string> $projectIds
@@ -1180,9 +1236,13 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
             }
 
             $version = $this->normalizeSpigetVersion($projectId, $latest, $resource);
-            if ($version !== null) {
-                $candidates[$projectId] = ['version' => $version, 'resource' => $resource];
+            if ($version === null) {
+                $failures[$projectId] = 'Invalid Spigot latest-version response.';
+
+                continue;
             }
+
+            $candidates[$projectId] = ['version' => $version, 'resource' => $resource];
         }
 
         // The Installed tab offers an update for any resolved latest version,
@@ -1254,39 +1314,20 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
      */
     private function distributeLatestPayload(array $requests, mixed $payload): LatestVersionLookupResult
     {
-        $requestsByProject = [];
-        foreach ($requests as $request) {
-            $requestsByProject[$request->projectId][] = $request;
-        }
-
-        $resolved = is_array($payload) && is_array($payload['versions'] ?? null)
-            ? $payload['versions']
-            : [];
-        $unresolvedProjects = is_array($payload) && is_array($payload['unresolved'] ?? null)
-            ? array_fill_keys($payload['unresolved'], true)
-            : [];
+        $resolved = is_array($payload) && is_array($payload['versions'] ?? null) ? $payload['versions'] : [];
+        $failures = is_array($payload) && is_array($payload['failures'] ?? null) ? $payload['failures'] : [];
         $versionsByKey = [];
         $unresolved = [];
-        $failures = is_array($payload) && is_array($payload['failures'] ?? null)
-            ? $payload['failures']
-            : [];
-
-        foreach ($requestsByProject as $projectId => $grouped) {
-            $version = $resolved[$projectId] ?? null;
-
-            foreach ($grouped as $request) {
-                if (is_array($version)) {
-                    $versionsByKey[$request->key()] = $version;
-                } elseif (isset($unresolvedProjects[$projectId]) || $version === null) {
-                    $unresolved[] = $request->key();
-                }
-            }
-        }
-
         $failuresByKey = [];
-        foreach ($failures as $projectId => $message) {
-            foreach ($requestsByProject[$projectId] ?? [] as $request) {
-                $failuresByKey[$request->key()] = (string) $message;
+
+        foreach ($requests as $request) {
+            $projectId = $this->normalizeResourceId($request->projectId);
+            if ($projectId !== null && is_array($resolved[$projectId] ?? null)) {
+                $versionsByKey[$request->key()] = $resolved[$projectId];
+            } elseif ($projectId !== null && isset($failures[$projectId])) {
+                $failuresByKey[$request->key()] = (string) $failures[$projectId];
+            } else {
+                $unresolved[] = $request->key();
             }
         }
 
