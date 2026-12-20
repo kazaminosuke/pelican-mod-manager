@@ -1,5 +1,8 @@
 .mcloader-badge .fi-icon{width:1em!important;height:1em!important;}
-.mmr-table-scroll-ctn .fi-ta-main{display:flex;flex-direction:column;height:max(0px,calc(var(--mmr-viewport-height, 100dvh) - var(--mmr-table-top, min(24rem, 45dvh)) - var(--mmr-table-bottom, 2rem)));min-height:0;overflow:auto;container:mmr-table/size;}
+/* If expanded panels above the table already fill the page, leave a usable
+   minimum instead of making the table unreachable. Normal layouts use the
+   measured remaining viewport, without a desktop/mobile height floor. */
+.mmr-table-scroll-ctn .fi-ta-main{display:flex;flex-direction:column;height:max(min(4rem,20dvh),calc(var(--mmr-viewport-height, 100dvh) - var(--mmr-table-top, min(24rem, 45dvh)) - var(--mmr-table-bottom, 2rem)));min-height:0;overflow:auto;container:mmr-table/size;}
 .mmr-table-scroll-ctn{container-type:inline-size;}
 .mmr-table-scroll-ctn .mmr-project-icon-cell .fi-ta-image img{display:block;inline-size:4.5cqi;height:auto!important;block-size:auto!important;aspect-ratio:1;object-fit:cover;}
 .mmr-table-scroll-ctn .fi-ta-main>*{flex:0 0 auto;}
