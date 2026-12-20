@@ -167,10 +167,18 @@ resource-pack-sha1=$sha1
             ->andReturnUsing(static function () use (&$metadataBytes): string {
                 return $metadataBytes ?? throw new FileNotFoundException('missing');
             });
-        $repository->shouldReceive('getContent')->once()->with('server.properties')->andReturn($old);
+        $current = $old;
+        $repository->shouldReceive('getContent')->times($removed ? 1 : 2)->with('server.properties')
+            ->andReturnUsing(static function () use (&$current): string {
+                return $current;
+            });
         $repository->shouldReceive('putContent')->once()->ordered()->with('server.properties', Mockery::on(
             static fn (string $content): bool => str_contains($content, 'motd=Keep') && !str_contains($content, 'example.test'),
-        ))->andReturn($ok);
+        ))->andReturnUsing(static function (string $path, string $content) use (&$current, $ok): Response {
+            $current = $content;
+
+            return $ok;
+        });
         $repository->shouldReceive('deleteFiles')->once()->ordered()->with('/', [ResourcePackService::METADATA_FILENAME])
             ->andReturnUsing(static function () use ($removed, &$metadataBytes): never {
                 if ($removed) {
@@ -251,35 +259,62 @@ resource-pack-sha1={$sha1}
         (new ResourcePackService())->getInstalled($server, $repository);
     }
 
-    public function test_failed_metadata_write_restores_the_original_server_properties(): void
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function test_failed_metadata_write_restores_the_original_server_properties(bool $edited): void
     {
         $server = new Server();
         $repository = Mockery::mock(DaemonFileRepository::class);
         $ok = new Response(new PsrResponse(204));
         $old = "level-name=custom-world\nmotd=Keep this\nresource-pack=https://example.test/old.zip\n";
 
+        $current = $old;
+        $external = null;
         $repository->shouldReceive('setServer')->twice()->with($server)->andReturnSelf();
         $repository->shouldReceive('getContent')->once()->with(ResourcePackService::METADATA_FILENAME)
             ->andThrow(new FileNotFoundException('missing'));
-        $repository->shouldReceive('getContent')->once()->with('server.properties')->andReturn($old);
+        $repository->shouldReceive('getContent')->with('server.properties')->andReturnUsing(static function () use (&$current): string {
+            return $current;
+        });
         $repository->shouldReceive('putContent')->once()->ordered()->with('server.properties', Mockery::on(
             fn (string $content): bool => str_contains($content, 'https://example.test/new.zip')
                 && str_contains($content, 'level-name=custom-world')
-        ))->andReturn($ok);
+        ))->andReturnUsing(static function (string $path, string $content) use (&$current, $ok): Response {
+            $current = $content;
+
+            return $ok;
+        });
         $repository->shouldReceive('putContent')->once()->ordered()->with(ResourcePackService::METADATA_FILENAME, Mockery::type('string'))
-            ->andReturn(new Response(new PsrResponse(500)));
-        $repository->shouldReceive('putContent')->once()->ordered()->with('server.properties', $old)->andReturn($ok);
+            ->andReturnUsing(static function () use (&$current, &$external, $edited): Response {
+                if ($edited) {
+                    $current = $external = str_replace('motd=Keep this', 'motd=Admin changed this', $current);
+                }
 
-        $this->expectException(\Exception::class);
-        $this->expectExceptionMessage(ResourcePackService::METADATA_FILENAME);
+                return new Response(new PsrResponse(500));
+            });
+        $repository->shouldReceive('putContent')->zeroOrMoreTimes()->ordered()->with('server.properties', $old)
+            ->andReturnUsing(static function () use (&$current, $old, $ok): Response {
+                $current = $old;
 
-        (new ResourcePackService())->installOrUpdate(
-            $server, $repository,
-            ['source' => 'modrinth', 'project_id' => 'pack-id', 'slug' => 'pack-slug', 'title' => 'Pack'],
-            ['id' => 'version-id', 'version_number' => '2.0'],
-            ['filename' => 'new.zip', 'url' => 'https://example.test/new.zip', 'hashes' => ['sha1' => str_repeat('a', 40)]],
-            null,
-        );
+                return $ok;
+            });
+
+        try {
+            (new ResourcePackService())->installOrUpdate(
+                $server, $repository,
+                ['source' => 'modrinth', 'project_id' => 'pack-id', 'slug' => 'pack-slug', 'title' => 'Pack'],
+                ['id' => 'version-id', 'version_number' => '2.0'],
+                ['filename' => 'new.zip', 'url' => 'https://example.test/new.zip', 'hashes' => ['sha1' => str_repeat('a', 40)]],
+                null,
+            );
+            self::fail('Expected the metadata operation to fail.');
+        } catch (\Exception $error) {
+            self::assertStringContainsString(ResourcePackService::METADATA_FILENAME, $error->getMessage());
+        }
+        if ($edited) {
+            self::assertStringContainsString('motd=Admin changed this', (string) $external);
+        }
+        self::assertSame($edited ? $external : $old, $current);
     }
 
     public function test_install_refuses_to_overwrite_a_resource_pack_added_while_waiting_for_the_lease(): void
@@ -329,28 +364,55 @@ resource-pack-sha1={$sha1}
         ], JSON_THROW_ON_ERROR);
     }
 
-    public function test_failed_metadata_delete_restores_the_original_server_properties(): void
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function test_failed_metadata_delete_restores_the_original_server_properties(bool $edited): void
     {
         $server = new Server();
         $repository = Mockery::mock(DaemonFileRepository::class);
         $ok = new Response(new PsrResponse(204));
         $old = "motd=Keep this\nresource-pack=https://example.test/old.zip\nresource-pack-sha1=".str_repeat('a', 40)."\n";
 
+        $current = $old;
+        $external = null;
         $repository->shouldReceive('setServer')->twice()->with($server)->andReturnSelf();
         $repository->shouldReceive('getContent')->once()->with(ResourcePackService::METADATA_FILENAME)->andReturn($this->installedPack());
-        $repository->shouldReceive('getContent')->once()->with('server.properties')->andReturn($old);
+        $repository->shouldReceive('getContent')->with('server.properties')->andReturnUsing(static function () use (&$current): string {
+            return $current;
+        });
         $repository->shouldReceive('putContent')->once()->ordered()->with('server.properties', Mockery::on(
             fn (string $content): bool => str_contains($content, 'motd=Keep this')
                 && !str_contains($content, 'https://example.test/old.zip')
-        ))->andReturn($ok);
+        ))->andReturnUsing(static function (string $path, string $content) use (&$current, $ok): Response {
+            $current = $content;
+
+            return $ok;
+        });
         $repository->shouldReceive('deleteFiles')->once()->ordered()->with('/', [ResourcePackService::METADATA_FILENAME])
-            ->andReturn(new Response(new PsrResponse(500)));
-        $repository->shouldReceive('putContent')->once()->ordered()->with('server.properties', $old)->andReturn($ok);
+            ->andReturnUsing(static function () use (&$current, &$external, $edited): Response {
+                if ($edited) {
+                    $current = $external = str_replace('motd=Keep this', 'motd=Admin changed this', $current);
+                }
 
-        $this->expectException(\Exception::class);
-        $this->expectExceptionMessage(ResourcePackService::METADATA_FILENAME);
+                return new Response(new PsrResponse(500));
+            });
+        $repository->shouldReceive('putContent')->zeroOrMoreTimes()->ordered()->with('server.properties', $old)
+            ->andReturnUsing(static function () use (&$current, $old, $ok): Response {
+                $current = $old;
 
-        (new ResourcePackService())->uninstall($server, $repository, 'modrinth', 'pack-id');
+                return $ok;
+            });
+
+        try {
+            (new ResourcePackService())->uninstall($server, $repository, 'modrinth', 'pack-id');
+            self::fail('Expected the metadata operation to fail.');
+        } catch (\Exception $error) {
+            self::assertStringContainsString(ResourcePackService::METADATA_FILENAME, $error->getMessage());
+        }
+        if ($edited) {
+            self::assertStringContainsString('motd=Admin changed this', (string) $external);
+        }
+        self::assertSame($edited ? $external : $old, $current);
     }
 
     public function test_invalid_resource_pack_hash_is_rejected_before_any_wings_request(): void
