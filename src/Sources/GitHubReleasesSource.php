@@ -387,7 +387,7 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
         $unresolvedRepositories = is_array($payload) && is_array($payload['unresolved'] ?? null)
             ? array_fill_keys($payload['unresolved'], true)
             : [];
-        $failuresByKey = is_array($payload) && is_array($payload['failures'] ?? null)
+        $failuresByCanonicalKey = is_array($payload) && is_array($payload['failures'] ?? null)
             ? $payload['failures']
             : [];
         $versions = [];
@@ -395,11 +395,14 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
         $failures = [];
 
         foreach ($requestsByRepository as $repositoryKey => $repositoryRequests) {
+            // The worker keys failures by canonical repo name, but an
+            // installed entry can retain the provider's original casing.
+            $failure = $failuresByCanonicalKey[$this->getKey()->value.':'.$repositoryKey] ?? null;
             foreach ($repositoryRequests as $request) {
                 if (is_array($versionsByRepository[$repositoryKey] ?? null)) {
                     $versions[$request->key()] = $versionsByRepository[$repositoryKey];
-                } elseif (is_string($failuresByKey[$request->key()] ?? null) && $failuresByKey[$request->key()] !== '') {
-                    $failures[$request->key()] = $failuresByKey[$request->key()];
+                } elseif (is_string($failure) && $failure !== '') {
+                    $failures[$request->key()] = $failure;
                 } elseif (isset($unresolvedRepositories[$repositoryKey]) || !isset($versionsByRepository[$repositoryKey])) {
                     $unresolved[] = $request->key();
                 }
