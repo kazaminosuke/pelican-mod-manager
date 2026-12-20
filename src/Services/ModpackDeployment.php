@@ -87,6 +87,7 @@ final class ModpackDeployment
             foreach ($this->listing($server, $repo, 'mods') as $entry) {
                 $path = 'mods/'.$entry['name'];
                 if (str_ends_with(strtolower($path), '.jar')
+                    && !$this->plainDirectory($entry)
                     && !isset($individual['files'][strtolower($path)]) && !isset($plan[$path])) {
                     $summary['mod_conflicts'][] = $path;
                     $summary['blocking_conflicts'][] = $path;
@@ -444,7 +445,7 @@ final class ModpackDeployment
             // Scan metadata can lag an external removal. A real directory
             // replacing the archive is not another installed copy of the mod.
             $listed = $directory[strtolower($mod['filename'])] ?? null;
-            if ($listed === null || (($listed['directory'] ?? false) === true && ($listed['symlink'] ?? true) === false)) {
+            if ($listed === null || $this->plainDirectory($listed)) {
                 continue;
             }
             $path = 'mods/'.$listed['name'];
@@ -511,6 +512,11 @@ final class ModpackDeployment
         } finally {
             $stream->close();
         }
+    }
+
+    private function plainDirectory(array $entry): bool
+    {
+        return ($entry['directory'] ?? false) === true && ($entry['symlink'] ?? true) === false;
     }
 
     private function regular(array $entry): bool

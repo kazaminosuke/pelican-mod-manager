@@ -137,6 +137,23 @@ final class ModpackDeploymentTest extends TestCase
         self::assertSame(0, $wings->uploads);
     }
 
+    public function test_legacy_modpack_inventory_only_flags_existing_mods_not_directories(): void
+    {
+        $wings = new DeploymentWings();
+        $wings->files = [
+            'mods/notes.jar/README.txt' => 'directory with notes',
+            'mods/untracked.jar' => 'existing mod',
+        ];
+        $service = new ModpackDeployment($wings, new DeploymentInventory());
+        $repo = $this->createStub(DaemonFileRepository::class);
+        $plan = $service->run(new Server(), $repo, [...$this->release('2'), 'legacy' => true], [],
+            null, true, null, static fn () => null);
+
+        self::assertSame(['mods/untracked.jar'], $plan['blocking_conflicts']);
+        self::assertSame(1, $plan['mods']['conflict']);
+        self::assertSame(0, $wings->uploads);
+    }
+
     public function test_approval_is_invalidated_if_a_modpack_file_becomes_optional(): void
     {
         $wings = new DeploymentWings();
