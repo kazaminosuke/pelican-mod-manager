@@ -408,6 +408,51 @@ class ModManagerPagePayloadTest extends TestCase
         }
     }
 
+    public function test_uninstall_forgets_only_the_deleted_projects_update_status(): void
+    {
+        $previousContainer = Container::getInstance();
+        $previousFacade = Facade::getFacadeApplication();
+        $container = new Container();
+        $service = Mockery::mock(InstalledProjectService::class);
+        $server = new Server();
+        $files = Mockery::mock(DaemonFileRepository::class);
+        $files->shouldReceive('setServer')->with($server)->andReturnSelf();
+        $files->shouldReceive('getDirectory')->with('plugins')->andReturn([['name' => 'example.jar', 'file' => true]]);
+        $files->shouldReceive('deleteFiles')->once()->with('/', ['plugins/example.jar'])->andReturn(new \Illuminate\Http\Client\Response(new Response(204)));
+        $service->shouldReceive('removeModMetadata')->once()->with($server, $files, 'example', ProjectType::Plugin, ProjectSourceKey::Modrinth)->andReturn(true);
+        $service->shouldReceive('applyFileChangeToScanResult')->once()->with($server, ProjectType::Plugin, null, 'example.jar');
+        $service->shouldReceive('getProjectFolder')->andReturn('plugins');
+        $installed = ['source' => 'modrinth', 'project_id' => 'example', 'project_slug' => 'example',
+            'project_title' => 'Example', 'filename' => 'example.jar', 'version_id' => 'v1',
+            'version_number' => '1.0', 'installed_at' => '2026-07-01T00:00:00Z'];
+        $document = InstalledMetadataDocument::empty()->withInstalledMods([$installed]);
+        $service->shouldReceive('getInstalledMetadataReadResult')->andReturn(
+            new InstalledMetadataReadResult($document, InstalledMetadataReadStatus::Current),
+        );
+        $container->instance(InstalledProjectService::class, $service);
+        Container::setInstance($container);
+        Facade::setFacadeApplication($container);
+
+        try {
+            $page = new TestableModManagerPage();
+            $page->returnNullInstalledOperationForTest = true;
+            $statuses = new ReflectionProperty(ModManagerPage::class, 'updateStatusByKey');
+            $versions = new ReflectionProperty(ModManagerPage::class, 'latestVersionsCache');
+            $statuses->setValue($page, ['modrinth:example' => InstalledUpdateStatus::Checking, 'hangar:example' => InstalledUpdateStatus::Checking]);
+            $versions->setValue($page, ['modrinth:example' => ['id' => 'v2'], 'hangar:example' => ['id' => 'v3']]);
+
+            (new \ReflectionMethod(ModManagerPage::class, 'performUninstall'))->invoke(
+                $page, $server, $files, ['project_id' => 'example', 'source' => 'modrinth'], ProjectType::Plugin,
+            );
+            self::assertSame(['hangar:example' => InstalledUpdateStatus::Checking], $statuses->getValue($page));
+            self::assertSame(['hangar:example' => ['id' => 'v3']], $versions->getValue($page));
+        } finally {
+            Facade::clearResolvedInstance(InstalledProjectService::class);
+            Container::setInstance($previousContainer);
+            Facade::setFacadeApplication($previousFacade);
+        }
+    }
+
     public function test_cached_installed_tab_badge_reads_current_scan_count(): void
     {
         $previousContainer = Container::getInstance();

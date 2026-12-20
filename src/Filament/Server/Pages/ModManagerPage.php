@@ -2541,11 +2541,12 @@ class ModManagerPage extends Page implements HasTable
                     )
                 );
             }
-
-            $this->forgetVersionCache("{$sourceKey->value}:{$record['project_id']}");
         } else {
             $this->forgetInstalledModsMetadata();
-            $this->forgetVersionCaches();
+        }
+
+        if (!empty($record['project_id'])) {
+            $this->forgetVersionCache("{$sourceKey->value}:{$record['project_id']}");
         }
 
         if ($this->activeTab === 'installed') {
