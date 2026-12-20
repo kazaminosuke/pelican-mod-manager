@@ -460,9 +460,18 @@ final class ModpackDeploymentTest extends TestCase
         self::assertSame(1, $preview['mods']['conflict']);
     }
 
-    public function test_stale_individual_metadata_does_not_block_a_pack_after_the_old_mod_was_removed(): void
+    public static function staleCatalogPaths(): array
+    {
+        return ['missing' => [false], 'directory with the same name' => [true]];
+    }
+
+    #[DataProvider('staleCatalogPaths')]
+    public function test_stale_individual_metadata_does_not_block_a_pack_after_the_old_mod_was_removed(bool $sameNameDirectory): void
     {
         $wings = new DeploymentWings();
+        if ($sameNameDirectory) {
+            $wings->files['mods/jei-old.jar/README.txt'] = 'backup notes, not an active mod';
+        }
         $wings->files['mods/.pelican-mod-manager.json'] = json_encode([
             'installed_mods' => [[
                 'filename' => 'jei-old.jar',
@@ -485,6 +494,9 @@ final class ModpackDeploymentTest extends TestCase
         $service->run($server, $repo, $release, $target, $preview['digest'], false, 'backup', $guard);
         self::assertArrayNotHasKey('mods/jei-old.jar', $wings->files);
         self::assertSame("PK\x03\x04pack-jei", $wings->files['mods/jei-new.jar']);
+        if ($sameNameDirectory) {
+            self::assertSame('backup notes, not an active mod', $wings->files['mods/jei-old.jar/README.txt']);
+        }
         self::assertSame('2', $store->data['inventory']['version_id']);
     }
 
