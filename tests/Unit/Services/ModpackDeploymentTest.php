@@ -394,6 +394,55 @@ final class ModpackDeploymentTest extends TestCase
         self::assertSame('2', $store->data['inventory']['files'][$newPath]['file_id']);
     }
 
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function test_staging_recovers_transient_download_or_verification_without_reusing_a_failed_pull(bool $readFailure): void
+    {
+        $wings = new DeploymentWings();
+        $service = new ModpackDeployment($wings, new DeploymentInventory());
+        $url = 'https://cdn.example/mod.bin';
+        $bytes = 'original release';
+        $wings->downloadFiles[$url] = $bytes;
+        if ($readFailure) {
+            $wings->verificationTimeoutContents = $bytes;
+            $wings->transientVerificationTimeout = true;
+        } else {
+            $wings->interruptedDownload = $url;
+            $wings->transientInterruptedDownload = true;
+        }
+        $target = ['mods/test.bin' => array_replace($this->file($bytes), ['open' => null, 'url' => $url, 'required' => true])];
+
+        $result = $service->run(new Server(), $this->createStub(DaemonFileRepository::class), $this->release('1'), $target,
+            null, false, null, static fn () => null);
+
+        self::assertSame(1, $result['counts']['add']);
+        self::assertSame(['mods/test.bin' => $bytes], $wings->files);
+        self::assertSame($readFailure ? [$url] : [$url, $url], array_values($wings->pullUrls));
+        self::assertCount($readFailure ? 1 : 2, $wings->pullUrls);
+        self::assertSame(2, $readFailure ? $wings->reads : count($wings->pullUrls));
+    }
+
+    public function test_a_skipped_optional_file_never_reuses_its_staging_name_for_the_next_file(): void
+    {
+        $wings = new DeploymentWings();
+        $service = new ModpackDeployment($wings, new DeploymentInventory());
+        $first = 'https://cdn.example/a.bin';
+        $second = 'https://cdn.example/b.bin';
+        $wings->downloadFiles = [$first => 'optional', $second => 'required'];
+        $wings->interruptedDownload = $first;
+        $target = [
+            'mods/a.bin' => array_replace($this->file('optional'), ['open' => null, 'url' => $first, 'required' => false]),
+            'mods/b.bin' => array_replace($this->file('required'), ['open' => null, 'url' => $second, 'required' => true]),
+        ];
+
+        $result = $service->run(new Server(), $this->createStub(DaemonFileRepository::class), $this->release('1'), $target,
+            null, false, null, static fn () => null);
+
+        self::assertSame([$first, $first, $second], array_values($wings->pullUrls));
+        self::assertSame(['mods/b.bin' => 'required'], $wings->files);
+        self::assertContains('unavailable-optional:mods/a.bin', $result['warnings']);
+    }
+
     #[TestWith([false, false])]
     #[TestWith([true, false])]
     #[TestWith([true, true])]
@@ -646,14 +695,25 @@ final class DeploymentWings extends WingsRemoteFilesystem
 
     public ?string $verificationTimeoutContents = null;
 
+    public bool $transientInterruptedDownload = false;
+
+    public bool $transientVerificationTimeout = false;
+
+    /** @var array<string, string> */
+    public array $pullUrls = [];
+
     public function pullForeground(DaemonFileRepository $fileRepository, Server $server, string $url, string $directory, string $filename): array
     {
+        $this->pullUrls[$filename] = $url;
         $bytes = $this->downloadFiles[$url];
         if ($this->missingDownload === $url) {
             return ['name' => $filename, 'size' => strlen($bytes)];
         }
         if ($this->interruptedDownload === $url) {
             $this->files[$directory.'/'.$filename] = substr($bytes, 0, 4);
+            if ($this->transientInterruptedDownload) {
+                $this->interruptedDownload = null;
+            }
             throw new ConnectionException('simulated interrupted Wings pull');
         }
         $this->files[$directory.'/'.$filename] = $bytes;
@@ -695,6 +755,9 @@ final class DeploymentWings extends WingsRemoteFilesystem
         }
 
         if ($this->files[$path] === $this->verificationTimeoutContents) {
+            if ($this->transientVerificationTimeout) {
+                $this->verificationTimeoutContents = null;
+            }
             throw new ConnectionException('simulated Wings read timeout while verifying a staged download');
         }
 

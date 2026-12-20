@@ -147,14 +147,15 @@ final class ModpackDeployment
         $recovered = true;
         try {
             $skippedOptional = [];
+            $stageIndex = 0;
             foreach ($plan as $path => $change) {
                 if (!in_array($change['action'], ['add', 'replace'], true)) {
                     continue;
                 }
                 [$directory] = ModpackPaths::split($path);
-                $temp = '.mod-manager-next-'.$token.'-'.count($staged);
+                $temp = '.mod-manager-next-'.$token.'-'.$stageIndex++;
                 try {
-                    $staged[$path] = ['temp' => $temp, ...$this->stage($server, $repo, $directory, $temp, $path, $target[$path])];
+                    $staged[$path] = $this->stage($server, $repo, $directory, $temp, $path, $target[$path]);
                 } catch (ModpackException $error) {
                     // Skipping an optional download must not leave its previous release scheduled for deletion.
                     if (($target[$path]['required'] ?? true) || $target[$path]['open'] !== null) {
@@ -575,7 +576,7 @@ final class ModpackDeployment
         return $this->inspect($server, $repo, $path)['sha256'];
     }
 
-    /** @return array{sha256: string, bytes: int} */
+    /** @return array{sha256: string, bytes: int, temp: string} */
     private function stage(Server $server, DaemonFileRepository $repo, string $directory, string $temp, string $path, array $item): array
     {
         $expected = $item['hashes'];
@@ -593,7 +594,7 @@ final class ModpackDeployment
                     $stream->close();
                 }
 
-                return $this->inspect($server, $repo, $directory.'/'.$temp, $expected, $item['size'], $jar);
+                return ['temp' => $temp, ...$this->inspect($server, $repo, $directory.'/'.$temp, $expected, $item['size'], $jar)];
             } catch (Throwable $error) {
                 $this->wings->deleteQuietly($repo, $server, $directory, $temp);
                 throw $error;
@@ -605,25 +606,52 @@ final class ModpackDeployment
             is_string(...),
         )));
         $lastError = null;
+        $singleUrl = count($urls) === 1;
         foreach ($urls as $index => $url) {
-            try {
+            $startedAt = hrtime(true);
+            for ($attempt = 0; ; $attempt++) {
+                // Failed pulls may still be writing. A retry or mirror must not
+                // reuse another attempt's path, even after a cleanup request.
+                $attemptTemp = $index === 0 && $attempt === 0 ? $temp : "$temp-$index-$attempt";
                 try {
-                    $this->wings->pullForeground($repo, $server, $url, $directory, $temp);
+                    $this->wings->pullForeground($repo, $server, $url, $directory, $attemptTemp);
+
+                    break;
                 } catch (ConnectionException|RequestException $error) {
-                    throw new ModpackException(trans('pelican-mod-manager::strings.modpacks.file_download_failed', ['path' => $path]), previous: $error);
+                    $this->wings->deleteQuietly($repo, $server, $directory, $attemptTemp);
+                    $lastError = new ModpackException(trans('pelican-mod-manager::strings.modpacks.file_download_failed', ['path' => $path]), previous: $error);
+                    if ($singleUrl && $attempt === 0 && hrtime(true) - $startedAt <= 60_000_000_000
+                        && WingsRemoteFilesystem::isTransientTransferFailure($error)) {
+                        continue;
+                    }
+
+                    continue 2;
+                } catch (Throwable $error) {
+                    $this->wings->deleteQuietly($repo, $server, $directory, $attemptTemp);
+                    $lastError = $error;
+
+                    continue 2;
+                }
+            }
+            try {
+                $attemptPath = $directory.'/'.$attemptTemp;
+                try {
+                    $verified = $this->inspect($server, $repo, $attemptPath, $expected, $item['size'], $jar);
+                } catch (ConnectionException|RequestException $error) {
+                    if (!WingsRemoteFilesystem::isTransientTransferFailure($error)) {
+                        throw $error;
+                    }
+                    // The foreground transfer completed: retry the verification
+                    // read, rather than downloading the same file from upstream.
+                    $verified = $this->inspect($server, $repo, $attemptPath, $expected, $item['size'], $jar);
                 }
 
-                try {
-                    return $this->inspect($server, $repo, $directory.'/'.$temp, $expected, $item['size'], $jar);
-                } catch (ConnectionException|RequestException $error) {
-                    throw new ModpackException("Failed to read [$path].", previous: $error);
-                }
+                return ['temp' => $attemptTemp, ...$verified];
             } catch (Throwable $error) {
-                $lastError = $error;
-                $this->wings->deleteQuietly($repo, $server, $directory, $temp);
-                if ($index === count($urls) - 1) {
-                    throw $lastError;
-                }
+                $this->wings->deleteQuietly($repo, $server, $directory, $attemptTemp);
+                $lastError = $error instanceof ConnectionException || $error instanceof RequestException
+                    ? new ModpackException(trans('pelican-mod-manager::strings.modpacks.file_download_failed', ['path' => $path]), previous: $error)
+                    : $error;
             }
         }
 
