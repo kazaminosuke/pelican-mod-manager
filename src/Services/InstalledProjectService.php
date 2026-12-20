@@ -1106,13 +1106,14 @@ class InstalledProjectService
 
         $resolvedUnmatched = $this->resolveUnmatchedScanFiles(
             $remainingFilenames,
-            [...$hashFailures, ...$descriptorFailures],
+            [...$hashFailures, ...array_keys($descriptorFailures)],
             $lookupFailures,
             $filesToResolve,
             $hashesByFilename,
             $installedByFilename,
             $unresolvedByFilename,
             $deferredDescriptors,
+            $descriptorFailures,
         );
         $scannedInstalled = array_merge($scannedInstalled, $resolvedUnmatched['installed']);
         $scannedUnresolved = [...$resolvedUnmatched['unresolved'], ...$keptUnresolved];
@@ -1246,6 +1247,7 @@ class InstalledProjectService
      * @param  array<string, array<string, mixed>>  $installedByFilename
      * @param  array<string, array<string, mixed>>  $unresolvedByFilename
      * @param  array<string, array<string, mixed>>  $deferredDescriptors
+     * @param  array<string, bool>  $descriptorFailures
      * @return array{installed: array<int, array<string, mixed>>, unresolved: array<int, array<string, mixed>>}
      */
     protected function resolveUnmatchedScanFiles(
@@ -1257,6 +1259,7 @@ class InstalledProjectService
         array $installedByFilename,
         array $unresolvedByFilename,
         array $deferredDescriptors = [],
+        array $descriptorFailures = [],
     ): array {
         $installed = [];
         $unresolved = [];
@@ -1277,6 +1280,10 @@ class InstalledProjectService
             $existingUnresolved = $unresolvedByFilename[$key] ?? null;
 
             if ($transient && is_array($existingUnresolved)) {
+                if ($descriptorFailures[$filename] ?? false) {
+                    // The cached hashes and freshly read descriptor described different bytes.
+                    unset($existingUnresolved['hashes'], $existingUnresolved['last_checked_at'], $existingUnresolved['pending_plugin_descriptor']);
+                }
                 $unresolved[] = $existingUnresolved;
 
                 continue;
@@ -1821,7 +1828,7 @@ class InstalledProjectService
      * @param  array<string, BukkitPluginDescriptor|null>  $preextractedDescriptors
      * @param  (Closure(bool=): bool)|null  $pulseHeartbeat
      * @param  array<string, array<string, mixed>>  $deferredDescriptors
-     * @param  array<int, string>  $descriptorFailures
+     * @param  array<string, bool>  $descriptorFailures
      * @return array<string, array<string, mixed>>
      */
     protected function identifyRemainingFromArchiveMetadata(
@@ -1898,6 +1905,7 @@ class InstalledProjectService
             }
 
             $examined++;
+            $snapshotMismatch = false;
             try {
                 $descriptor = array_key_exists($filename, $preextractedDescriptors)
                     ? $preextractedDescriptors[$filename]
@@ -1906,10 +1914,17 @@ class InstalledProjectService
                         $server,
                         "{$folder}/{$filename}",
                         $filename,
+                        $hashesByFilename[$filename]['sha256'] ?? null,
+                        $snapshotMismatch,
                     );
             } catch (Throwable $exception) {
                 report($exception);
-                $descriptorFailures[] = $filename;
+                $descriptorFailures[$filename] = false;
+
+                continue;
+            }
+            if ($snapshotMismatch) {
+                $descriptorFailures[$filename] = true;
 
                 continue;
             }
@@ -2009,12 +2024,15 @@ class InstalledProjectService
         Server $server,
         string $path,
         string $filename,
+        ?string $expectedSha256 = null,
+        bool &$snapshotMismatch = false,
     ): ?BukkitPluginDescriptor {
         $tmp = tempnam(sys_get_temp_dir(), 'pmm-plugin-');
         if ($tmp === false) {
             throw new Exception('Unable to create a temporary plugin descriptor file.');
         }
 
+        $sha256 = $expectedSha256 === null ? null : hash_init('sha256');
         $jar = $tmp.'.jar';
         @unlink($tmp);
 
@@ -2037,6 +2055,9 @@ class InstalledProjectService
                             break;
                         }
 
+                        if ($sha256 !== null) {
+                            hash_update($sha256, $chunk);
+                        }
                         if (fwrite($out, $chunk) !== strlen($chunk)) {
                             throw new Exception('Unable to write the temporary plugin descriptor file.');
                         }
@@ -2046,6 +2067,12 @@ class InstalledProjectService
                 }
             } finally {
                 $body->close();
+            }
+
+            if ($sha256 !== null && hash_final($sha256) !== strtolower($expectedSha256)) {
+                $snapshotMismatch = true;
+
+                return null;
             }
 
             return BukkitPluginDescriptor::fromJar($jar, $filename);

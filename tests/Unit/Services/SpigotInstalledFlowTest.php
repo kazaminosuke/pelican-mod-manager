@@ -462,6 +462,8 @@ class TestableSpigotInstalledService extends InstalledProjectService
         Server $server,
         string $path,
         string $filename,
+        ?string $expectedSha256 = null,
+        bool &$snapshotMismatch = false,
     ): ?BukkitPluginDescriptor {
         $this->extractions++;
 
