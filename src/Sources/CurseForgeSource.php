@@ -900,16 +900,21 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
                 $responseBytes = strlen($response->body());
             }
 
-            $payload = $response->json();
+            $projects = $response->json('data');
+            $total = $response->json('pagination.totalCount');
 
-            if (!is_array($payload)) {
-                throw new Exception('Invalid CurseForge search response');
+            // An incomplete provider response is not an authoritative empty
+            // page. In particular, associative JSON decoding collapses {} to [].
+            if (!is_array($projects) || !array_is_list($projects)
+                || ($projects === [] && !is_array($response->object()->data ?? null))
+                || !is_int($total) || $total < 0) {
+                throw new Exception('Invalid CurseForge search response.');
             }
 
             $isModpack = (int) ($params['classId'] ?? 0) === self::CLASS_ID_MODPACK;
 
             return $this->normalizeSearchResult([
-                'hits' => collect($payload['data'] ?? [])
+                'hits' => collect($projects)
                     ->filter(fn ($mod) => is_array($mod))
                     ->filter(fn (array $mod) => $this->includeSearchHit($mod, $type))
                     ->map(function (array $mod) use ($type, $isModpack): array {
@@ -922,7 +927,7 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
                     })
                     ->values()
                     ->all(),
-                'total_hits' => (int) ($payload['pagination']['totalCount'] ?? 0),
+                'total_hits' => $total,
             ]);
         } finally {
             if ($debugTiming) {
