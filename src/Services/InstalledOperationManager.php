@@ -163,16 +163,25 @@ final class InstalledOperationManager
         if ($current?->isActive()) {
             if (!$background
                 && $current->operation === self::OPERATION_SCAN
-                && $current->isBackground()) {
-                return [
-                    'dispatched' => true,
-                    'reason' => null,
-                    'state' => $this->put($current->withResult([
-                        ...$current->result,
-                        'background' => false,
-                        'force' => $force || ($current->result['force'] ?? false) === true,
-                    ])),
-                ];
+                && $current->isBackground()
+                && $current->status === InstalledOperationState::STATUS_QUEUED) {
+                return $this->withScanClaimGuard($serverId, $projectType, function () use ($serverId, $projectType, $force): array {
+                    $queued = $this->operationStateOrActive($serverId, $projectType, self::OPERATION_SCAN);
+                    if ($queued?->operation !== self::OPERATION_SCAN || !$queued->isBackground()
+                        || $queued->status !== InstalledOperationState::STATUS_QUEUED) {
+                        return ['dispatched' => false, 'reason' => 'already_active', 'state' => $queued];
+                    }
+
+                    return [
+                        'dispatched' => true,
+                        'reason' => null,
+                        'state' => $this->put($queued->withResult([
+                            ...$queued->result,
+                            'background' => false,
+                            'force' => $force || ($queued->result['force'] ?? false) === true,
+                        ])),
+                    ];
+                });
             }
 
             return [
@@ -379,19 +388,46 @@ final class InstalledOperationManager
      */
     public function claimQueuedScan(int $serverId, ProjectType $projectType, string $dispatchToken): array
     {
-        $state = $this->state($serverId, $projectType, self::OPERATION_SCAN);
+        return $this->withScanClaimGuard($serverId, $projectType, function () use ($serverId, $projectType, $dispatchToken): array {
+            $state = $this->state($serverId, $projectType, self::OPERATION_SCAN);
 
-        if (!$this->ownsPendingDispatch($serverId, $projectType, self::OPERATION_SCAN, $dispatchToken)) {
-            return ['status' => 'stale', 'lease_token' => null, 'state' => $state];
+            if (!$this->ownsPendingDispatch($serverId, $projectType, self::OPERATION_SCAN, $dispatchToken)) {
+                return ['status' => 'stale', 'lease_token' => null, 'state' => $state];
+            }
+
+            $leaseToken = $this->leases->tryAcquire($serverId, $projectType, InstalledOperationLease::OPERATION_SCAN);
+            if ($leaseToken === null) {
+                return ['status' => 'busy', 'lease_token' => null, 'state' => $state];
+            }
+
+            // Freeze the accepted flags before the worker starts reading
+            // server or provider data. A later manual request is not a promotion.
+            $state = $this->put(($state ?? InstalledOperationState::queued(self::OPERATION_SCAN, $serverId, $projectType))->running());
+
+            return ['status' => 'claimed', 'lease_token' => $leaseToken, 'state' => $state];
+        });
+    }
+
+    /**
+     * Serialize the small promotion/claim transition, never scan or Wings I/O.
+     *
+     * @template T
+     *
+     * @param  Closure(): T  $callback
+     * @return T
+     */
+    private function withScanClaimGuard(int $serverId, ProjectType $type, Closure $callback): mixed
+    {
+        if (method_exists($this->cache, 'withoutOverlapping')) {
+            return $this->cache->withoutOverlapping(
+                $this->pendingKey($serverId, $type, self::OPERATION_SCAN).':claim_guard',
+                $callback,
+                lockFor: 15,
+                waitFor: 5,
+            );
         }
 
-        $leaseToken = $this->leases->tryAcquire($serverId, $projectType, InstalledOperationLease::OPERATION_SCAN);
-
-        return [
-            'status' => $leaseToken === null ? 'busy' : 'claimed',
-            'lease_token' => $leaseToken,
-            'state' => $state,
-        ];
+        return $callback();
     }
 
     public function ownsPendingDispatch(
