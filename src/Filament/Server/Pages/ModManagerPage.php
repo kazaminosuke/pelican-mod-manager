@@ -2957,18 +2957,12 @@ class ModManagerPage extends Page implements HasTable
                         }
                     }
 
-                    if ($scanState !== null) {
-                        $this->setInstalledOperationState($scanState);
-                    } else {
-                        $this->preloadedModpackOperationState = $snapshot['modpack'] ?? null;
-                        $state = $this->refreshInstalledOperationState(
-                            $snapshot['scan'],
-                            $snapshot['bulk'],
-                            true,
-                        );
-                        $this->pollInstalledOperations = $state === null
-                            ? $scanResult === null && !$this->operationQueueWarningShown
-                            : $this->shouldPollInstalledOperation($state);
+                    // Use the same operation priority when rendering and polling.
+                    // A completed scan must not hide an active update or install.
+                    $this->preloadedModpackOperationState = $snapshot['modpack'];
+                    $state = $this->refreshInstalledOperationState($scanState, $snapshot['bulk'], true);
+                    if ($state === null) {
+                        $this->pollInstalledOperations = $scanResult === null && !$this->operationQueueWarningShown;
                     }
 
                     $filtered = $this->applyInstalledSearch($installedMods, $unknownFiles, $search);

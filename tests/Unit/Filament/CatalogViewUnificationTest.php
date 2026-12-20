@@ -593,6 +593,33 @@ final class CatalogViewUnificationTest extends TestCase
         );
     }
 
+    #[TestWith([InstalledOperationManager::OPERATION_BULK_UPDATE, InstalledOperationLease::OPERATION_BULK_UPDATE])]
+    #[TestWith([InstalledOperationManager::OPERATION_MODPACK, InstalledOperationLease::OPERATION_MODPACK])]
+    public function test_installed_render_keeps_active_operation_ahead_of_completed_scan(string $operation, string $leaseOperation): void
+    {
+        $this->freezeTime();
+        $this->fakeCatalogSources();
+        $this->bindStubDaemonFileRepository();
+        $this->configureServerPanelFor(ProjectType::Mod);
+        $server = Filament::getTenant();
+        assert($server instanceof Server);
+        $service = app(InstalledProjectService::class);
+        $fingerprint = $service->probeDirectory($server, app(DaemonFileRepository::class), ProjectType::Mod);
+        $scan = InstalledScanResult::success([], 0, directoryFingerprint: $fingerprint);
+        cache()->put($service->getHashScanCacheKey($server, ProjectType::Mod), $scan->toCachePayload(), 3600);
+
+        $operations = app(InstalledOperationManager::class);
+        $operations->complete($server, ProjectType::Mod, InstalledOperationManager::OPERATION_SCAN, ['background' => true]);
+        self::assertNotNull(app(InstalledOperationLease::class)->tryAcquire($server->id, ProjectType::Mod, $leaseOperation));
+        $operations->start($server, ProjectType::Mod, $operation);
+
+        Livewire::test(ModManagerPage::class)
+            ->set('activeTab', 'installed')
+            ->call('loadTable')
+            ->assertSet('installedOperation.operation', $operation)
+            ->assertSet('pollInstalledOperations', true);
+    }
+
     public function test_idle_installed_poll_rechecks_versions_only_after_the_latest_cache_lifetime(): void
     {
         $this->freezeTime();
