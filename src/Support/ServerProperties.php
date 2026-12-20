@@ -14,11 +14,13 @@ final class ServerProperties
     // by '=', ':', or horizontal whitespace (or have an empty value).
     private const RESOURCE_PACK_LINE = '/^([ \t\f]*)(resource-pack(?:-sha1)?)(?:([ \t\f]*[=:][ \t\f]*|[ \t\f]+)(.*))?$/D';
 
+    private const HORIZONTAL_WHITESPACE = " \t\f";
+
     /** @return array<string, string> */
     public static function resourcePackValues(string $content): array
     {
         $values = [];
-        foreach (preg_split('/\r\n|\n|\r/', $content) ?: [] as $line) {
+        foreach (self::logicalLines(preg_split('/\r\n|\n|\r/', $content) ?: []) as [$line]) {
             if (preg_match(self::RESOURCE_PACK_LINE, $line, $matches) === 1) {
                 // Java Properties re-escapes delimiters when Minecraft saves.
                 $values[$matches[2]] = strtr(trim($matches[4] ?? ''), ['\\:' => ':', '\\=' => '=', '\\\\' => '\\']);
@@ -50,15 +52,25 @@ final class ServerProperties
         ];
         $seen = [];
 
-        foreach ($lines as $index => $line) {
-            if (!is_string($line)
-                || preg_match(self::RESOURCE_PACK_LINE, $line, $matches) !== 1) {
+        $unterminated = false;
+        foreach (self::logicalLines($lines) as $index => [$line, $lastIndex, $openAtEnd]) {
+            if (preg_match(self::RESOURCE_PACK_LINE, $line, $matches) !== 1) {
+                $unterminated = $openAtEnd;
+
                 continue;
             }
 
             $key = $matches[2];
             $lines[$index] = $matches[1].$key.($matches[3] ?? '=').$values[$key];
+            for ($continuation = $index + 1; $continuation <= $lastIndex; $continuation++) {
+                unset($lines[$continuation]);
+            }
             $seen[$key] = true;
+        }
+
+        if ($unterminated && count($seen) < count($values)) {
+            // End the unrelated continuation before appending a new key.
+            $lines[] = '';
         }
 
         foreach ($values as $key => $value) {
@@ -72,5 +84,40 @@ final class ServerProperties
         $result = implode($newline, $lines);
 
         return $hasTrailingNewline ? $result.$newline : $result;
+    }
+
+    /**
+     * Java Properties joins a line ending in an unescaped backslash to the
+     * next line. Keep the physical line ranges so edits leave non-target
+     * properties byte-for-byte unchanged.
+     *
+     * @param array<int, string> $lines
+     * @return iterable<int, array{string, int, bool}>
+     */
+    private static function logicalLines(array $lines): iterable
+    {
+        $count = count($lines);
+        for ($index = 0; $index < $count; $index++) {
+            $start = $index;
+            $line = $lines[$index];
+            $first = ltrim($line, self::HORIZONTAL_WHITESPACE)[0] ?? null;
+            if ($first === '#' || $first === '!') {
+                continue;
+            }
+
+            $openAtEnd = false;
+            while ((strlen($line) - strlen(rtrim($line, '\\'))) % 2 === 1) {
+                $line = substr($line, 0, -1);
+                if ($index + 1 === $count) {
+                    $openAtEnd = true;
+
+                    break;
+                }
+
+                $line .= ltrim($lines[++$index], self::HORIZONTAL_WHITESPACE);
+            }
+
+            yield $start => [$line, $index, $openAtEnd];
+        }
     }
 }

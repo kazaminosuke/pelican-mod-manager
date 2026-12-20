@@ -37,6 +37,36 @@ final class ServerPropertiesTest extends TestCase
         );
     }
 
+    public function test_does_not_rewrite_a_resource_pack_like_line_inside_another_property(): void
+    {
+        $motd = "motd=First line\\\r\n resource-pack=literal text\r\n";
+        self::assertSame(
+            $motd."resource-pack=https://example.test/pack.zip\r\nresource-pack-sha1=hash\r\n",
+            ServerProperties::withResourcePack($motd, 'https://example.test/pack.zip', 'hash'),
+        );
+    }
+
+    public function test_a_final_continuation_does_not_absorb_an_appended_key(): void
+    {
+        $updated = ServerProperties::withResourcePack('motd=Keep me\\', 'https://example.test/pack.zip', 'hash');
+
+        self::assertSame("motd=Keep me\\\n\nresource-pack=https://example.test/pack.zip\nresource-pack-sha1=hash", $updated);
+        self::assertSame('https://example.test/pack.zip', ServerProperties::resourcePackValues($updated)['resource-pack']);
+    }
+
+    public function test_reads_and_replaces_a_wrapped_resource_pack_without_leaving_fragments(): void
+    {
+        $content = "resource-pack=https://example.test/\\\n\tpack.zip\nresource-pack-sha1=oldhash\nmotd=Keep me\n";
+        self::assertSame(
+            ['resource-pack' => 'https://example.test/pack.zip', 'resource-pack-sha1' => 'oldhash'],
+            ServerProperties::resourcePackValues($content),
+        );
+        self::assertSame(
+            "resource-pack=\nresource-pack-sha1=\nmotd=Keep me\n",
+            ServerProperties::withResourcePack($content, null, null),
+        );
+    }
+
     public function test_adds_missing_values_using_the_existing_newline_style(): void
     {
         self::assertSame(
