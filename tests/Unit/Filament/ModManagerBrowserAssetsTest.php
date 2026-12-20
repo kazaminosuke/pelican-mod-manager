@@ -80,6 +80,17 @@ final class ModManagerBrowserAssetsTest extends TestCase
         );
     }
 
+    public function test_table_does_not_force_a_second_scrollbar_on_narrow_or_short_viewports(): void
+    {
+        $css = $this->asset('mod-manager.css');
+
+        self::assertStringNotContainsString('min-height:36rem', $css);
+        self::assertStringNotContainsString('min-height:15rem', $css);
+        self::assertStringContainsString('min-height:0;overflow:auto;container:mmr-table/size;', $css);
+        self::assertStringContainsString('@container mmr-table (height < 12rem)', $css);
+        self::assertStringContainsString('.fi-ta-content-ctn{flex:1 0 auto;overflow:visible;}', $css);
+    }
+
     public function test_row_action_mask_matches_old_zip_xl_icon_size(): void
     {
         $css = $this->asset('mod-manager.css');
