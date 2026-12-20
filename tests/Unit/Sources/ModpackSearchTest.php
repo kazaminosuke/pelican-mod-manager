@@ -70,6 +70,7 @@ final class ModpackSearchTest extends TestCase
     {
         Container::setInstance($this->previousContainer);
         Facade::setFacadeApplication($this->previousFacadeApplication);
+        Facade::clearResolvedInstance('cache');
         CatalogCompatibilityOverride::clear();
         MinecraftVersionResolver::clear();
         Mockery::close();
@@ -373,6 +374,56 @@ final class ModpackSearchTest extends TestCase
         self::assertSame('atm', $executor->spec->arguments['params']['searchFilter']);
         self::assertSame('1.21.1', $executor->spec->arguments['params']['gameVersion']);
         self::assertSame(4, $executor->spec->arguments['params']['modLoaderType']);
+    }
+
+    public function test_catalog_search_survives_an_advisory_curseforge_title_cache_write_failure(): void
+    {
+        $executor = new CapturingExecutor(['hits' => [['project_id' => '10', 'title' => 'Pack']], 'total_hits' => 1]);
+        $cache = $this->cache($executor);
+        $catalog = new ModpackCatalog(
+            new ModrinthSource($cache),
+            new CurseForgeSource($cache),
+            new FtbModpackSource(), new TechnicModpackSource(), new AtlauncherModpackSource(),
+        );
+        Cache::swap(new LaravelCacheRepository(new ArrayStore()));
+        Cache::shouldReceive('put')->once()->with('mod-manager:cf-title:10', 'Pack', 600)
+            ->andThrow(new \RuntimeException('Temporary advisory cache outage'));
+
+        $result = $catalog->searchPage(new Server(), ModpackProvider::CurseForge, '', 1);
+        self::assertFalse($result['error']);
+        self::assertSame(1, $result['total_hits']);
+        self::assertSame('Pack', $result['hits'][0]['title']);
+    }
+
+    #[TestWith([true])]
+    #[TestWith([false])]
+    public function test_catalog_describe_falls_back_when_the_advisory_curseforge_title_cache_read_fails(bool $hasPeekedTitle): void
+    {
+        app()->instance(ExceptionHandler::class, $this->createStub(ExceptionHandler::class));
+        $source = $this->createMock(CurseForgeSource::class);
+        $source->method('isConfigured')->willReturn(true);
+        $source->expects(self::once())->method('modpackDownloadById')->with('10', '9')->willReturn([
+            'version_id' => '9', 'server_pack' => false, 'url' => 'https://edge.forgecdn.net/release.zip',
+            'filename' => 'release.zip', 'has_server_pack' => false, 'artifact_id' => '9',
+            'minecraft' => '1.21.1', 'loader' => 'neoforge',
+        ]);
+        $source->expects(self::once())->method('peekProject')->with('10', false)
+            ->willReturn(['data' => $hasPeekedTitle ? ['name' => 'Pack'] : null]);
+        Cache::swap(new LaravelCacheRepository(new ArrayStore()));
+        Cache::shouldReceive('get')->once()->with('mod-manager:cf-title:10')
+            ->andThrow(new \RuntimeException('Temporary advisory cache outage'));
+        $catalog = new ModpackCatalog(
+            new ModrinthSource($this->cache(new CapturingExecutor())),
+            $source,
+            new FtbModpackSource(), new TechnicModpackSource(), new AtlauncherModpackSource(),
+        );
+
+        $descriptor = $catalog->describe(new Server(), 'curseforge', '10', '9');
+        self::assertNotNull($descriptor);
+        self::assertSame($hasPeekedTitle ? 'Pack' : '10', $descriptor->title);
+        self::assertSame('9', $descriptor->versionId);
+        self::assertSame('release.zip', $descriptor->filename);
+        self::assertSame('1.21.1', $descriptor->minecraftVersion);
     }
 
     public function test_wizard_catalog_passes_filters_and_page_to_the_selected_provider(): void
