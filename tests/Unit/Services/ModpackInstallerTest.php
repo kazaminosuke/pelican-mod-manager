@@ -184,6 +184,29 @@ final class ModpackInstallerTest extends TestCase
         }
     }
 
+    public function test_modrinth_required_dependency_uses_a_declared_mirror_when_the_primary_fails(): void
+    {
+        $wings = new MemoryModpackWings();
+        $primary = 'https://cdn.modrinth.com/data/first.jar';
+        $mirror = 'https://raw.githubusercontent.com/example/pack-fixture/main/first.jar';
+        $wings->failUrls = [$primary];
+        $installer = new ModpackInstaller($wings, Mockery::mock(CurseForgeSource::class));
+        $zip = $this->pack(['modrinth.index.json' => json_encode([
+            'formatVersion' => 1, 'game' => 'minecraft', 'versionId' => '1',
+            'dependencies' => ['minecraft' => '1.20.1', 'fabric-loader' => '0.15.11'],
+            'files' => [[
+                'path' => 'mods/first.jar', 'downloads' => [$primary, $primary, $mirror],
+                'fileSize' => strlen($wings->body), 'hashes' => ['sha512' => hash('sha512', $wings->body)],
+            ]],
+        ], JSON_THROW_ON_ERROR)]);
+
+        $result = $this->deploy($installer, $wings, $this->server(), Mockery::mock(DaemonFileRepository::class), $zip, 'fabric', '1.20.1');
+
+        self::assertSame(1, $result['counts']['add']);
+        self::assertSame([$primary, $mirror], $wings->attemptedUrls);
+        self::assertSame($wings->body, $wings->files['mods/first.jar']);
+    }
+
     public function test_curseforge_modpack_resolves_dependencies_in_bulk_and_caches_override_directory_listings(): void
     {
         $wings = new MemoryModpackWings();
@@ -511,6 +534,9 @@ final class MemoryModpackWings extends WingsRemoteFilesystem
     /** @var list<string> */
     public array $failUrls = [];
 
+    /** @var list<string> */
+    public array $attemptedUrls = [];
+
     public string $body;
 
     public function __construct()
@@ -532,6 +558,7 @@ final class MemoryModpackWings extends WingsRemoteFilesystem
         string $directory,
         string $filename,
     ): array {
+        $this->attemptedUrls[] = $url;
         if (in_array($url, $this->failUrls, true)) {
             throw new ModpackException('download failed');
         }
