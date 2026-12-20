@@ -12,12 +12,14 @@ use Illuminate\Support\Facades\Facade;
 use Illuminate\Support\Facades\Http;
 use Kazaminosuke\ModManager\Contracts\SourceFetchExecutorInterface;
 use Kazaminosuke\ModManager\Enums\ProjectType;
+use Kazaminosuke\ModManager\Exceptions\VersionSelectionException;
 use Kazaminosuke\ModManager\Services\InstalledOperationManager;
 use Kazaminosuke\ModManager\Sources\CurseForgeSource;
 use Kazaminosuke\ModManager\Sources\HangarSource;
 use Kazaminosuke\ModManager\Sources\ModrinthSource;
 use Kazaminosuke\ModManager\Support\CacheProfile;
 use Kazaminosuke\ModManager\Support\CatalogCompatibilityOverride;
+use Kazaminosuke\ModManager\Support\CatalogVersionSelection;
 use Kazaminosuke\ModManager\Support\LatestVersionLookupRequest;
 use Kazaminosuke\ModManager\Support\PluginBackgroundRunner;
 use Kazaminosuke\ModManager\Support\SourceCache;
@@ -184,6 +186,27 @@ class CatalogVersionRequestTest extends TestCase
 
             return true;
         });
+    }
+
+    public function test_modrinth_version_dialog_does_not_fall_back_on_an_empty_json_object(): void
+    {
+        $server = new Server();
+        CatalogCompatibilityOverride::set($server, '1.21.4', 'paper');
+        Http::fake(['api.modrinth.com/v2/project/demo/version*' => Http::sequence()
+            ->push('{}', 200, ['Content-Type' => 'application/json'])
+            ->push([['id' => 'old', 'loaders' => ['paper']]])]);
+        $cache = new Repository(new ArrayStore());
+        $executor = Mockery::mock(SourceFetchExecutorInterface::class);
+        $source = new ModrinthSource(new SourceCache($cache, new InstalledOperationManager($cache, app('config')), $executor));
+        $executor->allows('fetch')->andReturnUsing(fn (SourceFetchSpec $spec, float $timeout): mixed => $source->fetchSourceData($spec, $timeout));
+
+        try {
+            CatalogVersionSelection::forDialog($source, 'demo', $server, ProjectType::Plugin);
+            self::fail('A malformed response must not be treated as an incompatibility.');
+        } catch (VersionSelectionException $exception) {
+            self::assertSame(VersionSelectionException::UNAVAILABLE, $exception->reason);
+        }
+        Http::assertSentCount(1);
     }
 
     public function test_purpur_recognizes_paper_plugins_for_catalog_history_and_cached_hash_updates(): void
