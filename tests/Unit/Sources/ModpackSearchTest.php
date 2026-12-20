@@ -588,7 +588,9 @@ final class ModpackSearchTest extends TestCase
                 'https://api.feed-the-beast.com/v1/modpacks/public/modpack/18' => Http::sequence()
                     ->push(['id' => 18, 'versions' => [$old]])
                     ->push(['id' => 18, 'versions' => [$old, $new]])
-                    ->push([], 503),
+                    ->push([], 503)
+                    ->push(['status' => 'error', 'message' => 'Modpack not found'], 404)
+                    ->push(['status' => 'error', 'message' => 'Modpack not found'], 404),
             ]);
             $catalog = new ModpackCatalog(
                 new ModrinthSource($this->cache(new CapturingExecutor())),
@@ -611,6 +613,9 @@ final class ModpackSearchTest extends TestCase
             }
             self::assertSame('12170', $catalog->versionList('ftb:18')[0]['id']);
             Http::assertSentCount(3);
+            self::assertSame([], $catalog->versionList('ftb:18', refresh: true));
+            self::assertSame([], $catalog->versionList('ftb:18'), 'A confirmed missing pack must retire the stale summary.');
+            Http::assertSentCount(5);
         } finally {
             if ($previousCache !== null) {
                 Cache::swap($previousCache);

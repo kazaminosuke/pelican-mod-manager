@@ -76,12 +76,14 @@ final class TechnicModpackSource
             return null;
         }
 
-        $pack = UpstreamHttp::json()
+        $response = UpstreamHttp::json()
             ->timeout(8)
             ->connectTimeout(3)
-            ->get(self::PACK.$slug, ['build' => 'recommended'])
-            ->throw()
-            ->json();
+            ->get(self::PACK.$slug, ['build' => 'recommended']);
+        if ($response->notFound()) {
+            return null;
+        }
+        $pack = $response->throw()->json();
 
         if (!is_array($pack) || trim((string) ($pack['name'] ?? '')) === '') {
             return null;
