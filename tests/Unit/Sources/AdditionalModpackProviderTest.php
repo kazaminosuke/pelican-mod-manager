@@ -130,8 +130,16 @@ final class AdditionalModpackProviderTest extends TestCase
             ]),
         ]);
 
-        self::assertSame([], (new FtbModpackSource())->versions('18'));
-        self::assertNull((new FtbModpackSource())->describe('18', '12169'));
+        $source = new FtbModpackSource();
+        foreach ([fn () => $source->versions('18'), fn () => $source->describe('18', '12169')] as $action) {
+            try {
+                $action();
+                self::fail('Mismatched pack details are unavailable, not a valid empty release list.');
+            } catch (ModpackException $exception) {
+                self::assertStringContainsString('invalid pack details', $exception->getMessage());
+            }
+        }
+        Http::assertSentCount(2);
     }
 
     public function test_ftb_manifest_supports_real_pack_layouts_mirrors_sha256_and_rejects_unsafe_targets(): void
