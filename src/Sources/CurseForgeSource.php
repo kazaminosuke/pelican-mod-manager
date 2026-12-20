@@ -216,8 +216,10 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
             $params['modLoaderType'] = $loader;
         }
 
-        $response = $this->getJson('/mods/'.$projectId.'/files', $params);
-        $files = ModpackFileSelector::curseForgeZips((array) ($response['data'] ?? []));
+        $response = $this->http(10.0)
+            ->throw()
+            ->get(self::BASE_URL.'/mods/'.$projectId.'/files', $params);
+        $files = ModpackFileSelector::curseForgeZips($this->fileListPayload($response)['data']);
         foreach ($files as $release) {
             if (ModpackFileSelector::isCurseForgeAdditionalFile($release)) {
                 continue;
