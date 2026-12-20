@@ -6,11 +6,13 @@ use Illuminate\Cache\ArrayStore;
 use Illuminate\Cache\Repository as LaravelCacheRepository;
 use Illuminate\Config\Repository as LaravelConfigRepository;
 use Illuminate\Container\Container;
+use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Support\Facades\Facade;
 use Illuminate\Support\Facades\Http;
 use Kazaminosuke\ModManager\Contracts\SourceFetchExecutorInterface;
 use Kazaminosuke\ModManager\Enums\ProjectType;
+use Kazaminosuke\ModManager\Exceptions\PartialSourceFetchException;
 use Kazaminosuke\ModManager\Services\InstalledOperationManager;
 use Kazaminosuke\ModManager\Sources\CurseForgeSource;
 use Kazaminosuke\ModManager\Support\SourceCache;
@@ -86,6 +88,43 @@ class CurseForgeSourceResourcePackDistributionTest extends TestCase
         Http::assertSentCount(2);
         Http::assertSent(static fn ($request): bool => $request->method() === 'GET'
             && $request['gameVersion'] === '1.21.1' && (int) $request['modLoaderType'] === 4);
+    }
+
+    #[DataProvider('failedFileHistories')]
+    public function test_one_failed_history_does_not_hide_other_projects_updates(string $failure): void
+    {
+        app()->instance(ExceptionHandler::class, $this->createStub(ExceptionHandler::class));
+        Http::preventStrayRequests();
+        Http::fake([
+            'https://api.curseforge.com/v1/mods' => Http::response(['data' => []]),
+            'https://api.curseforge.com/v1/mods/10/files*' => $failure === 'connection'
+                ? Http::failedConnection('timed out')
+                : Http::response(['message' => 'no file list']),
+            'https://api.curseforge.com/v1/mods/20/files*' => Http::response(['data' => [[
+                'id' => 22, 'modId' => 20, 'fileName' => 'good.jar', 'fileDate' => '2026-05-01T00:00:00Z',
+                'downloadUrl' => 'https://edge.forgecdn.net/good.jar',
+            ]]]),
+            'https://api.curseforge.com/v1/mods/30/files*' => Http::response(['data' => []]),
+        ]);
+
+        try {
+            $this->source()->fetchSourceData(new SourceFetchSpec('curseforge', 'latest', [
+                'params' => ['gameVersion' => '1.21.1', 'modLoaderType' => 4],
+                'requests' => array_map(static fn ($id) => ['source' => 'curseforge', 'project_id' => $id], ['10', '20', '30']),
+                'project_type' => 'mod',
+            ]), 10.0);
+            self::fail('An incomplete file-history batch cannot be authoritative.');
+        } catch (PartialSourceFetchException $exception) {
+            $result = $exception->fallback();
+            self::assertSame(['curseforge:10'], array_keys($result->failures()));
+            self::assertSame('22', $result->version('curseforge:20')['id']);
+            self::assertSame(['curseforge:30'], $result->unresolvedKeys());
+        }
+    }
+
+    public static function failedFileHistories(): array
+    {
+        return [['connection'], ['missing data']];
     }
 
     public function test_resource_pack_catalog_drops_only_explicitly_undistributable_projects(): void

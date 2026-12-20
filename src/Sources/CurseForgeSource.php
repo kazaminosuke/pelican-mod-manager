@@ -8,6 +8,7 @@ use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\Pool;
 use Illuminate\Http\Client\RequestException;
+use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Kazaminosuke\ModManager\Contracts\AuthoritativeBatchProjectSourceInterface;
@@ -1239,7 +1240,10 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
             try {
                 $response = $responses[$projectId] ?? null;
 
-                if ($response === null || !$response->successful()) {
+                if ($response instanceof ConnectionException) {
+                    throw $response;
+                }
+                if (!$response instanceof Response || !$response->successful()) {
                     throw new Exception("CurseForge versions lookup failed for project $projectId");
                 }
 
@@ -1658,7 +1662,12 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
      */
     protected function normalizeVersions(array $response, ?ProjectType $type = null): array
     {
-        $versions = collect($response['data'] ?? [])
+        $files = $response['data'] ?? null;
+        if (!is_array($files) || !array_is_list($files)) {
+            throw new Exception('Invalid CurseForge file list response.');
+        }
+
+        $versions = collect($files)
             ->filter(fn ($file) => is_array($file)
                 && ($file['isAvailable'] ?? true)
                 && $this->isCompatibleFileForType($file, $type))
