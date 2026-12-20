@@ -1610,6 +1610,7 @@ class SpigotSourceTest extends TestCase
         self::assertSame('3', $versions[0]['id']);
         self::assertSame([], $versions[0]['files']);
         self::assertSame('update_requested', $versions[0]['download_unavailable']);
+        self::assertSame('https://www.spigotmc.org/resources/50/download?version=3', $versions[0]['manual_download_url'] ?? null);
         Http::assertSent(fn ($request): bool => $request->method() === 'POST'
             && $request->url() === 'https://api.spiget.org/v2/resources/50/requestUpdate'
             && $request['versions'] === false
@@ -1637,6 +1638,7 @@ class SpigotSourceTest extends TestCase
 
         self::assertSame([], $versions[0]['files']);
         self::assertSame('update_requested', $versions[0]['download_unavailable']);
+        self::assertSame('https://www.spigotmc.org/resources/50/download?version=3', $versions[0]['manual_download_url'] ?? null);
     }
 
     public function test_authoritative_install_succeeds_when_request_update_populates_cdn(): void
@@ -1696,14 +1698,17 @@ class SpigotSourceTest extends TestCase
         $htmlRejected = $source->getVersionsAuthoritatively('50', $server, ProjectType::Plugin);
         self::assertSame([], $htmlRejected[0]['files']);
         self::assertSame('fetch_failed', $htmlRejected[0]['download_unavailable']);
+        self::assertSame('https://www.spigotmc.org/resources/50/download?version=3', $htmlRejected[0]['manual_download_url'] ?? null);
 
         $nonJar = $source->getVersionsAuthoritatively('31689', $server, ProjectType::Plugin);
         self::assertSame([], $nonJar[0]['files']);
         self::assertSame('unsupported_file', $nonJar[0]['download_unavailable']);
+        self::assertArrayNotHasKey('manual_download_url', $nonJar[0]);
 
         $rateLimited = $source->getVersionsAuthoritatively('429', $server, ProjectType::Plugin);
         self::assertSame([], $rateLimited[0]['files']);
         self::assertSame('rate_limited', $rateLimited[0]['download_unavailable']);
+        self::assertArrayNotHasKey('manual_download_url', $rateLimited[0]);
     }
 
     public function test_resolve_installable_version_for_older_version_never_substitutes_latest_cdn_jar(): void
