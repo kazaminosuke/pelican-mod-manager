@@ -180,7 +180,10 @@ final class ModpackUpdateWorkflow
     {
         $this->leases->run((int) $server->getKey(), ProjectType::Mod, InstalledOperationLease::OPERATION_MODPACK, function () use ($server, $token): void {
             $this->requiredReview($server, $token);
-            $this->done($server);
+            $key = $this->key($server);
+            if (!$this->cache->forget($key) && $this->cache->get($key) !== null) {
+                throw new \RuntimeException('The modpack preview could not be cancelled.');
+            }
             $this->operations->forget($server, ProjectType::Mod, InstalledOperationManager::OPERATION_MODPACK);
         });
     }
