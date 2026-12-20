@@ -93,6 +93,35 @@ final class ModpackSearchTest extends TestCase
         self::assertSame('modpack', $executor->spec->arguments['catalog']);
     }
 
+    #[DataProvider('incompleteModrinthSearchResponses')]
+    public function test_modrinth_search_does_not_treat_incomplete_success_as_empty(array $payload): void
+    {
+        Http::fake(['api.modrinth.com/v2/search*' => Http::response($payload)]);
+        $source = new ModrinthSource($this->cache(new CapturingExecutor()));
+        $spec = new SourceFetchSpec('modrinth', 'search', ['query' => ['offset' => 20]]);
+
+        $this->expectExceptionMessage('Invalid Modrinth search response.');
+        $source->fetchSourceData($spec, 5.0);
+    }
+
+    public static function incompleteModrinthSearchResponses(): array
+    {
+        return [
+            'missing hits' => [['total_hits' => 0]],
+            'object instead of hits list' => [['hits' => (object) [], 'total_hits' => 0]],
+            'missing count' => [['hits' => [['project_id' => 'Example']]]],
+        ];
+    }
+
+    public function test_modrinth_search_accepts_an_authoritative_empty_result(): void
+    {
+        Http::fake(['api.modrinth.com/v2/search*' => Http::response(['hits' => [], 'total_hits' => 0])]);
+        $source = new ModrinthSource($this->cache(new CapturingExecutor()));
+        $spec = new SourceFetchSpec('modrinth', 'search', ['query' => ['offset' => 20]]);
+
+        self::assertSame(['hits' => [], 'total_hits' => 0], $source->fetchSourceData($spec, 5.0));
+    }
+
     public function test_modrinth_rejects_a_different_release_in_the_selected_version_response(): void
     {
         Http::fake([

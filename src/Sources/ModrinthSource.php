@@ -1308,14 +1308,12 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
                 $responseBytes = strlen($response->body());
             }
 
-            $payload = $response->json();
-            if (!is_array($payload)) {
+            $hits = $response->json('hits');
+            $total = $response->json('total_hits');
+            if (!is_array($hits) || !array_is_list($hits)
+                || ($hits === [] && !is_array($response->object()->hits ?? null))
+                || !is_int($total) || $total < 0) {
                 throw new Exception('Invalid Modrinth search response.');
-            }
-
-            $hits = $payload['hits'] ?? [];
-            if (!is_array($hits)) {
-                throw new Exception('Invalid Modrinth search hits response.');
             }
 
             $normalizedHits = [];
@@ -1327,7 +1325,7 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
 
             return [
                 'hits' => $normalizedHits,
-                'total_hits' => (int) ($payload['total_hits'] ?? 0),
+                'total_hits' => $total,
             ];
         } finally {
             if ($debugTiming) {
