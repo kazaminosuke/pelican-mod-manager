@@ -224,21 +224,24 @@ final class ModpackRegressionTest extends TestCase
     {
         return [
             'Forge' => ['forge', '1.20.1', '47.3.0', 'forgeVersion', 'minecraftforge/forge/1.20.1-47.3.0/forge-1.20.1-47.3.0-server.jar'],
+            'Forge current-directory path' => ['forge', '1.20.1', '47.3.0', 'forgeVersion', 'minecraftforge/forge/1.20.1-47.3.0/forge-1.20.1-47.3.0-server.jar', true],
             'early NeoForge' => ['neoforge', '1.20.1', '47.1.106', 'forgeVersion', 'neoforged/forge/1.20.1-47.1.106/forge-1.20.1-47.1.106-server.jar'],
             'NeoForge' => ['neoforge', '1.21.1', '21.1.266', 'neoForgeVersion', 'neoforged/neoforge/21.1.266/neoforge-21.1.266-server.jar'],
+            'NeoForge current-directory path' => ['neoforge', '1.21.1', '21.1.266', 'neoForgeVersion', 'neoforged/neoforge/21.1.266/neoforge-21.1.266-server.jar', true],
             'last NeoForge server classifier' => ['neoforge', '1.21.10', '21.10.36-beta', 'neoForgeVersion', 'neoforged/neoforge/21.10.36-beta/neoforge-21.10.36-beta-server.jar'],
         ];
     }
 
     #[DataProvider('officialForgeArguments')]
     public function test_official_forge_and_neoforge_arguments_use_the_patched_server_jar(
-        string $loader, string $minecraft, string $build, string $flag, string $jar,
+        string $loader, string $minecraft, string $build, string $flag, string $jar, bool $explicitCurrentDirectory = false,
     ): void {
         $wings = new DeploymentWings();
         $library = 'libraries/net/'.$jar;
         $args = dirname($library).'/unix_args.txt';
         $wings->files = [$args => "--launchTarget forgeserver\n--fml.$flag $build\n--fml.mcVersion $minecraft\n", $library => "PK\x03\x04"];
-        $server = (new Server())->forceFill(['startup' => 'java @'.$args.' nogui']);
+        $argument = $explicitCurrentDirectory ? '"@./'.$args.'"' : '@'.$args;
+        $server = (new Server())->forceFill(['startup' => 'java '.$argument.' nogui']);
         $repo = $this->createStub(DaemonFileRepository::class);
         $runtime = new ModpackRuntime($wings);
 

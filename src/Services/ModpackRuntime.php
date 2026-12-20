@@ -121,7 +121,7 @@ final class ModpackRuntime
         $pathPattern = preg_quote($mavenPath, '~');
         $argsPath = 'unix_args.txt';
         if ($startup !== '') {
-            if (!preg_match('~@((?:'.$pathPattern.'/[A-Za-z0-9.+_-]+/)?unix_args\.txt)(?=[\s\x22\x27]|$)~', $startup, $path)) {
+            if (!preg_match('~@(?:\./)?((?:'.$pathPattern.'/[A-Za-z0-9.+_-]+/)?unix_args\.txt)(?=[\s\x22\x27]|$)~', $startup, $path)) {
                 throw new ModpackException('The server startup command does not use a supported Forge or NeoForge argument file.');
             }
             $argsPath = $path[1];
