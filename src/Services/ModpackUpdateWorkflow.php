@@ -44,10 +44,13 @@ final class ModpackUpdateWorkflow
         }
         // The file-wait token authorizes only the preflight that just finished.
         unset($selection['manual_token']);
-        $this->cache->put($this->key($server), [
+        $saved = $this->cache->put($this->key($server), [
             'token' => bin2hex(random_bytes(16)), 'release' => $release, 'selection' => $selection,
             'summary' => $summary, 'artifact' => $artifact, 'created_at' => time(), 'backup_id' => null,
         ], self::TTL);
+        if (!$saved) {
+            throw new ModpackException('The modpack preview could not be saved.');
+        }
         $this->operations->awaitModpackReview($server, $lease, $epoch);
     }
 

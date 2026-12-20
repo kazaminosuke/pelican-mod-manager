@@ -76,6 +76,36 @@ final class ModpackUpdateWorkflowTest extends TestCase
         self::assertSame($payload['version_id'], $runner->spawned[1]['payload']['version_id']);
     }
 
+    public function test_failed_preview_cache_write_does_not_enter_waiting_review(): void
+    {
+        $cache = new Repository(new class extends ArrayStore
+        {
+            public function put($key, $value, $seconds)
+            {
+                return $key === 'mod-manager:modpack-review:server-43'
+                    ? false
+                    : parent::put($key, $value, $seconds);
+            }
+        });
+        [$workflow, $operations, $leases] = $this->setupWorkflow(ContainerStatus::Offline, cache: $cache);
+        $server = $this->server();
+        $lease = $leases->tryAcquire(43, ProjectType::Mod, InstalledOperationLease::OPERATION_MODPACK);
+        try {
+            $workflow->publish($server, $lease, [], [], []);
+            self::fail('A preview that was not saved must not be offered for review.');
+        } catch (ModpackException $error) {
+            self::assertStringContainsString('could not be saved', $error->getMessage());
+        }
+
+        self::assertNull($workflow->review($server));
+        self::assertNull($operations->state(43, ProjectType::Mod, InstalledOperationManager::OPERATION_MODPACK));
+        self::assertTrue($leases->owns(43, ProjectType::Mod, $lease));
+        $failed = $operations->fail(43, ProjectType::Mod, InstalledOperationManager::OPERATION_MODPACK,
+            'modpack_rejected', leaseToken: $lease);
+        self::assertSame('modpack_rejected', $failed->error);
+        self::assertNull($leases->currentOperation(43, ProjectType::Mod));
+    }
+
     public function test_cancelled_preview_cannot_be_applied(): void
     {
         [$workflow, , $leases, $runner] = $this->setupWorkflow(ContainerStatus::Offline);
@@ -170,9 +200,9 @@ final class ModpackUpdateWorkflowTest extends TestCase
         self::assertSame(9, $workflow->review($server)['backup_id']);
     }
 
-    private function setupWorkflow(ContainerStatus $status, ?int $calls = null): array
+    private function setupWorkflow(ContainerStatus $status, ?int $calls = null, ?Repository $cache = null): array
     {
-        $cache = new Repository(new ArrayStore());
+        $cache ??= new Repository(new ArrayStore());
         $leases = new InstalledOperationLease($cache);
         $runner = PluginBackgroundRunner::fake();
         $operations = new InstalledOperationManager($cache, Mockery::mock(ConfigRepository::class), $leases, $runner);
