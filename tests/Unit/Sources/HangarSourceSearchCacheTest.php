@@ -386,6 +386,17 @@ class HangarSourceSearchCacheTest extends TestCase
         ]);
     }
 
+    #[TestWith(['velocity', 'plugin_not_listed', 'no_releases'])]
+    #[TestWith(['waterfall', 'plugin_not_listed', 'no_releases'])]
+    #[TestWith(['paper', 'plugin_not_listed', 'no_releases'])]
+    #[TestWith(['bungeecord', 'platform', 'platform'])]
+    public function test_no_hangar_release_does_not_label_a_supported_platform_unsupported(string $loader, string $action, string $dialog): void
+    {
+        $record = ['source' => 'hangar'];
+        self::assertSame($action, CatalogVersionSelection::emptyReason($record, ProjectType::Plugin, '3.4.0', $loader, false));
+        self::assertSame($dialog, CatalogVersionSelection::emptyReason($record, ProjectType::Plugin, '3.4.0', $loader, true));
+    }
+
     public function test_velocity_server_search_uses_its_proxy_version(): void
     {
         $variables = Mockery::mock(HasMany::class);

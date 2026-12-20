@@ -6,10 +6,12 @@ use App\Models\Server;
 use Kazaminosuke\ModManager\Contracts\PluginVersionHistoryInterface;
 use Kazaminosuke\ModManager\Contracts\ProjectSourceInterface;
 use Kazaminosuke\ModManager\Contracts\SourceFetchAuthoritativeInterface;
+use Kazaminosuke\ModManager\Enums\MinecraftLoader;
 use Kazaminosuke\ModManager\Enums\ProjectSourceKey;
 use Kazaminosuke\ModManager\Enums\ProjectType;
 use Kazaminosuke\ModManager\Exceptions\DownloadUnavailableException;
 use Kazaminosuke\ModManager\Exceptions\VersionSelectionException;
+use Kazaminosuke\ModManager\Sources\HangarSource;
 use Kazaminosuke\ModManager\Sources\SpigotSource;
 use Throwable;
 
@@ -96,7 +98,7 @@ final readonly class CatalogVersionSelection
             return 'loader';
         }
 
-        if ($source === ProjectSourceKey::Hangar && !in_array($loader, ['paper', 'purpur', 'folia'], true)) {
+        if ($source === ProjectSourceKey::Hangar && HangarSource::platformForLoader(MinecraftLoader::tryFrom($loader ?? '')) === null) {
             return 'platform';
         }
 
