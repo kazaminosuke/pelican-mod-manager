@@ -9,6 +9,7 @@ use Illuminate\Config\Repository as LaravelConfigRepository;
 use Illuminate\Container\Container;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Http\Client\Factory;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Facade;
 use Illuminate\Support\Facades\Http;
 use Kazaminosuke\ModManager\Contracts\SourceFetchExecutorInterface;
@@ -137,6 +138,76 @@ final class ModpackSearchTest extends TestCase
         self::assertSame(['minecraft' => '1.21.1', 'loader' => 'neoforge', 'build' => '21.1.266'], ModpackArchive::curseForgeInstallMetadata($result));
         Http::assertSentCount(2);
         self::assertSame('MODLOADER_VERSION=0.18.4', (new CurseForgeManifestReader())->read($url, 'variables.txt'));
+    }
+
+    #[DataProvider('curseForgeMetadataArchives')]
+    public function test_curseforge_description_recovers_after_a_temporary_metadata_failure(bool $serverPack): void
+    {
+        $previousCache = app()->bound('cache') ? Cache::getFacadeRoot() : null;
+        Cache::swap(new LaravelCacheRepository(new ArrayStore()));
+        $temp = tempnam(sys_get_temp_dir(), 'cf-metadata');
+        try {
+            $zip = new \ZipArchive();
+            self::assertTrue($zip->open($temp, \ZipArchive::OVERWRITE));
+            if ($serverPack) {
+                $zip->addFromString('variables.txt', "MINECRAFT_VERSION=1.21.1\nMODLOADER=NeoForge\nMODLOADER_VERSION=21.1.266\n");
+            } else {
+                $zip->addFromString('manifest.json', '{"manifestType":"minecraftModpack","minecraft":{"version":"1.21.1","modLoaders":[{"id":"neoforge-21.1.266","primary":true}]}}');
+            }
+            $zip->close();
+            $bytes = file_get_contents($temp);
+            $size = strlen($bytes);
+            $url = 'https://edge.forgecdn.net/runtime.zip';
+            $available = false;
+            $requests = 0;
+            Http::fake([
+                'api.curseforge.com/v1/mods/10/files/9' => Http::response(['data' => [
+                    'id' => 9, 'fileName' => 'runtime.zip', 'downloadUrl' => $url, 'isServerPack' => $serverPack,
+                ]]),
+                'api.curseforge.com/v1/mods/10/files*' => Http::response(['data' => []]),
+                $url => function ($request) use (&$available, &$requests, $bytes, $size) {
+                    $requests++;
+                    if (!$available) {
+                        return Http::response('', 503);
+                    }
+                    $range = $request->header('Range')[0];
+                    [$start, $end] = $range === 'bytes=-1048576'
+                        ? [0, $size - 1] : array_map('intval', explode('-', substr($range, 6)));
+
+                    return Http::response(substr($bytes, $start, $end - $start + 1), 206, [
+                        'Content-Range' => "bytes {$start}-{$end}/{$size}",
+                    ]);
+                },
+            ]);
+            $catalog = new ModpackCatalog(
+                new ModrinthSource($this->cache(new CapturingExecutor())),
+                new CurseForgeSource($this->cache(new CapturingExecutor())),
+                new FtbModpackSource(), new TechnicModpackSource(), new AtlauncherModpackSource(),
+            );
+
+            $before = $catalog->describe(new Server(), 'curseforge', '10', '9');
+            self::assertNotNull($before);
+            self::assertNull($before->loaderVersion);
+            self::assertSame(1, $requests, 'Do not immediately retry the same rate-limited or unavailable archive.');
+            $available = true;
+            $after = $catalog->describe(new Server(), 'curseforge', '10', '9');
+            self::assertSame('21.1.266', $after?->loaderVersion);
+            $recoveredRequests = $requests;
+            self::assertSame('21.1.266', $catalog->describe(new Server(), 'curseforge', '10', '9')?->loaderVersion);
+            self::assertSame($recoveredRequests, $requests, 'Recovered metadata should be cached.');
+        } finally {
+            unlink($temp);
+            if ($previousCache !== null) {
+                Cache::swap($previousCache);
+            } else {
+                Facade::clearResolvedInstance('cache');
+            }
+        }
+    }
+
+    public static function curseForgeMetadataArchives(): array
+    {
+        return ['server archive' => [true], 'client archive' => [false]];
     }
 
     public function test_curseforge_manifest_probe_does_not_follow_redirects_or_accept_full_responses(): void

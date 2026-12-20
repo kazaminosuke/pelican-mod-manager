@@ -559,34 +559,44 @@ final class ModpackCatalog
         $metadata = [];
         if ($download['server_pack']) {
             $serverUrl = $download['url'];
-            $metadata = Cache::remember('mod-manager:cf-server-runtime:'.hash('sha256', $serverUrl), 600, static function () use ($serverUrl): array {
+            $metadata = Cache::remember('mod-manager:cf-server-runtime:v2:'.hash('sha256', $serverUrl), 600, static function () use ($serverUrl): ?array {
                 $reader = new CurseForgeManifestReader();
                 $variables = $reader->read($serverUrl, 'variables.txt', allowWrapper: true);
+                if ($reader->wasUnavailable()) {
+                    return null;
+                }
                 $runtime = $variables === null ? null : ModpackArchive::curseForgeServerPackMetadata($variables);
                 if ($runtime !== null) {
                     return $runtime;
                 }
 
                 $manifest = $reader->read($serverUrl, 'manifest.json', allowWrapper: true);
+                if ($reader->wasUnavailable()) {
+                    return null;
+                }
                 try {
                     return $manifest === null ? [] : array_filter(ModpackArchive::curseForgeInstallMetadata($manifest) ?? []);
                 } catch (ModpackException) {
                     return [];
                 }
-            });
+            }) ?? [];
         }
 
         $url = $download['manifest_url'] ?? null;
-        if ($metadata === [] && is_string($url)) {
-            $metadata = Cache::remember('mod-manager:cf-manifest:'.hash('sha256', $url), 600, static function () use ($url): array {
+        if ($metadata === [] && is_string($url) && (!$download['server_pack'] || $url !== $download['url'])) {
+            $metadata = Cache::remember('mod-manager:cf-manifest:v2:'.hash('sha256', $url), 600, static function () use ($url): ?array {
                 try {
-                    $json = (new CurseForgeManifestReader())->read($url);
+                    $reader = new CurseForgeManifestReader();
+                    $json = $reader->read($url);
+                    if ($reader->wasUnavailable()) {
+                        return null;
+                    }
 
                     return $json !== null ? (ModpackArchive::curseForgeInstallMetadata($json) ?? []) : [];
                 } catch (Throwable) {
                     return [];
                 }
-            });
+            }) ?? [];
         }
 
         $cachedTitle = Cache::get('mod-manager:cf-title:'.$projectId);
