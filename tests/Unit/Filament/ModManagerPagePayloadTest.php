@@ -34,6 +34,7 @@ use Livewire\Attributes\Locked;
 use Livewire\Attributes\Url;
 use Mockery;
 use PHPUnit\Framework\TestCase;
+use Psr\Log\LoggerInterface;
 use ReflectionProperty;
 
 final class TestableModManagerPage extends ModManagerPage
@@ -450,6 +451,59 @@ class ModManagerPagePayloadTest extends TestCase
             Facade::clearResolvedInstance(InstalledProjectService::class);
             Container::setInstance($previousContainer);
             Facade::setFacadeApplication($previousFacade);
+        }
+    }
+
+    public function test_uninstall_retries_only_metadata_and_reports_persistent_failure(): void
+    {
+        foreach ([true, false] as $retrySucceeded) {
+            $previousContainer = Container::getInstance();
+            $previousFacade = Facade::getFacadeApplication();
+            $container = new Container();
+            $service = Mockery::mock(InstalledProjectService::class);
+            $server = new Server();
+            $files = Mockery::mock(DaemonFileRepository::class);
+            $files->shouldReceive('setServer')->with($server)->andReturnSelf();
+            $files->shouldReceive('getDirectory')->with('plugins')->andReturn([
+                ['name' => 'example.jar', 'file' => true],
+            ]);
+            $files->shouldReceive('deleteFiles')->once()->with('/', ['plugins/example.jar'])
+                ->andReturn(new \Illuminate\Http\Client\Response(new Response(204)));
+            $service->shouldReceive('removeModMetadata')->twice()->andReturn(false, $retrySucceeded);
+            $service->shouldReceive('applyFileChangeToScanResult')->once();
+            $logger = Mockery::mock(LoggerInterface::class);
+            $logger->shouldReceive('warning')->times($retrySucceeded ? 0 : 1);
+            $container->instance('log', $logger);
+            $service->shouldReceive('getProjectFolder')->andReturn('plugins');
+            $original = ['source' => 'modrinth', 'project_id' => 'example', 'project_slug' => 'example',
+                'project_title' => 'Example', 'filename' => 'example.jar', 'version_id' => 'v1',
+                'version_number' => '1.0', 'installed_at' => '2026-07-01T00:00:00Z'];
+            $document = InstalledMetadataDocument::empty()->withInstalledMods([$original]);
+            $service->shouldReceive('getInstalledMetadataReadResult')->andReturn(
+                new InstalledMetadataReadResult($document, InstalledMetadataReadStatus::Current),
+            );
+            $container->instance(InstalledProjectService::class, $service);
+            Container::setInstance($container);
+            Facade::setFacadeApplication($container);
+
+            try {
+                $page = new TestableModManagerPage();
+                $page->returnNullInstalledOperationForTest = true;
+                try {
+                    (new \ReflectionMethod(ModManagerPage::class, 'performUninstall'))->invoke(
+                        $page, $server, $files, ['project_id' => 'example', 'source' => 'modrinth'], ProjectType::Plugin,
+                    );
+                    self::assertTrue($retrySucceeded, 'A partial uninstall must not report success.');
+                } catch (\Exception $error) {
+                    self::assertFalse($retrySucceeded);
+                    self::assertStringContainsString('The archive was removed, but its installed metadata could not be saved.', $error->getMessage());
+                }
+            } finally {
+                Facade::clearResolvedInstance(InstalledProjectService::class);
+                Facade::clearResolvedInstance('log');
+                Container::setInstance($previousContainer);
+                Facade::setFacadeApplication($previousFacade);
+            }
         }
     }
 
