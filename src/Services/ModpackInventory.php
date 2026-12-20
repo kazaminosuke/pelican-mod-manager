@@ -4,6 +4,7 @@ namespace Kazaminosuke\ModManager\Services;
 
 use App\Models\Server;
 use App\Repositories\Daemon\DaemonFileRepository;
+use GuzzleHttp\Psr7\Utils;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -61,12 +62,19 @@ class ModpackInventory
             $wings = app(WingsRemoteFilesystem::class);
             $path = '.mod-manager-modpack.json';
             $entry = $wings->findListedFile($repo, $server, '', $path);
-            if ($entry === null || ($entry['symlink'] ?? true) !== false || ($wings->listedFileSize($entry) ?? PHP_INT_MAX) > 8192) {
+            $size = $entry === null ? null : $wings->listedFileSize($entry);
+            if ($size === null || ($entry['symlink'] ?? true) !== false || $size > 8192) {
                 return [];
             }
             $stream = $wings->readStream($repo, $server, $path);
             try {
-                $value = json_decode($stream->read(8193), true);
+                // Stream reads can be short even for this small marker. Do not
+                // cache a truncated or concurrently changed response as absent.
+                $body = Utils::copyToString($stream, $size + 1);
+                if (strlen($body) !== $size) {
+                    throw new ModpackException('An incomplete or changed legacy modpack inventory was read.');
+                }
+                $value = json_decode($body, true);
 
                 return is_array($value) && is_string($value['provider'] ?? null) && is_string($value['pack_id'] ?? null)
                     ? $value : [];
