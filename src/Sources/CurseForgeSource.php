@@ -2136,7 +2136,12 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
         $response = $this->getJson("/mods/$projectId", timeoutSeconds: $timeoutSeconds);
         $mod = $response['data'] ?? null;
 
-        return is_array($mod) ? $this->normalizeProject($mod) : null;
+        if (!is_array($mod) || !is_int($mod['id'] ?? null) || $mod['id'] < 1
+            || (string) $mod['id'] !== ltrim($projectId, '0')) {
+            throw new Exception('Invalid CurseForge project response: missing or unexpected project ID.');
+        }
+
+        return $this->normalizeProject($mod);
     }
 
     /**
