@@ -611,10 +611,13 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
     /** @return array<int, string> */
     private function versionFilterValues(mixed $value): array
     {
-        return array_values(array_filter(
+        $versions = array_values(array_filter(
             $this->stringFilterValues($value),
             static fn (string $version): bool => preg_match('/^[0-9A-Za-z._+\-]{1,32}$/', $version) === 1,
         ));
+        sort($versions, SORT_STRING);
+
+        return $versions;
     }
 
     /** @param array<int, string> $allowed

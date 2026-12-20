@@ -243,16 +243,18 @@ class ModrinthSourceSearchCacheTest extends TestCase
             ->withArgs(function ($spec): bool {
                 $facets = json_decode($spec->arguments['query']['facets'], true, 512, JSON_THROW_ON_ERROR);
 
-                self::assertContains(['versions:1.21.1', 'versions:1.21'], $facets);
+                self::assertContains(['versions:26.2', 'versions:26.4'], $facets);
 
                 return true;
             })
             ->andReturn(['hits' => [], 'total_hits' => 0]);
 
-        (new ModrinthSource($this->sourceCache($this->cache(), $executor)))
-            ->search($this->server(), ProjectType::Datapack, filters: [
-                'versions' => ['1.21.1', '1.21'],
-            ]);
+        $source = new ModrinthSource($this->sourceCache($this->cache(), $executor));
+        $server = $this->server();
+        $source->search($server, ProjectType::Datapack, filters: ['versions' => ['26.4', '26.2']]);
+        self::assertTrue($source->hasFreshCachedSearch(
+            $server, ProjectType::Datapack, 1, filters: ['versions' => ['26.2', '26.4', '26.2']],
+        ));
     }
 
     public function test_modrinth_advanced_facets_and_official_sort_are_mapped_server_side(): void
