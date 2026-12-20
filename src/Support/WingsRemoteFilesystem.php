@@ -212,13 +212,21 @@ class WingsRemoteFilesystem
         $directory = trim($directory, '/');
         $path = $directory === '' ? $filename : $directory.'/'.$filename;
         $body = $this->readStream($fileRepository, $server, $path);
+        $limit = max(1, $bytes);
+        $prefix = '';
         try {
-            $prefix = $body->read(max(1, $bytes));
+            while (strlen($prefix) < $limit) {
+                $chunk = $body->read($limit - strlen($prefix));
+                if ($chunk === '') {
+                    break;
+                }
+                $prefix .= $chunk;
+            }
         } finally {
             $body->close();
         }
 
-        return is_string($prefix) ? $prefix : '';
+        return $prefix;
     }
 
     public function readStream(DaemonFileRepository $fileRepository, Server $server, string $path): StreamInterface

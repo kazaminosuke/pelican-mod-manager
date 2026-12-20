@@ -42,6 +42,33 @@ class InstalledArchiveTransactionTest extends TestCase
         parent::tearDown();
     }
 
+    #[TestWith([[4 => "PK\x03\x04"], true])]
+    #[TestWith([[4 => 'P', 3 => "K\x03", 1 => "\x04"], true])]
+    #[TestWith([[4 => 'PK', 2 => ''], false])]
+    #[TestWith([[4 => ''], false])]
+    #[TestWith([[4 => '<htm'], false])]
+    public function test_pulled_archive_header_handles_short_reads_without_overreading(array $chunks, bool $valid): void
+    {
+        $wings = new RecordingWingsRemoteFilesystem();
+        $body = Mockery::mock(StreamInterface::class);
+        foreach ($chunks as $maxBytes => $chunk) {
+            $body->shouldReceive('read')->with($maxBytes)->once()->ordered()->andReturn($chunk);
+        }
+        $body->shouldReceive('close')->once()->ordered();
+        $wings->prefixStream = $body;
+        $transaction = new InstalledArchiveTransaction($this->projects($wings, saved: true), $wings);
+
+        try {
+            $transaction->installOrUpdate($this->server(), Mockery::mock(DaemonFileRepository::class),
+                ProjectType::Mod, $this->record(), $this->version(), $this->primaryFile());
+            self::assertTrue($valid);
+        } catch (Exception $error) {
+            self::assertFalse($valid, $error->getMessage());
+            self::assertSame('Pulled archive is not a valid ZIP or JAR.', $error->getMessage());
+        }
+        self::assertSame($valid ? ['sodium.jar'] : [], $wings->committedFilenames);
+    }
+
     public function test_install_pulls_in_foreground_then_renames_before_metadata_commit(): void
     {
         $wings = new RecordingWingsRemoteFilesystem();
@@ -1037,7 +1064,7 @@ class RecordingWingsRemoteFilesystem extends WingsRemoteFilesystem
 
     public function readStream(DaemonFileRepository $fileRepository, Server $server, string $path): StreamInterface
     {
-        return Utils::streamFor($this->manualUploads[$path]);
+        return $this->prefixStream ?? Utils::streamFor($this->manualUploads[$path]);
     }
 
     public function putStream(DaemonFileRepository $fileRepository, Server $server, string $path, StreamInterface $contents): void
@@ -1086,6 +1113,8 @@ class RecordingWingsRemoteFilesystem extends WingsRemoteFilesystem
 
     /** @var list<Exception> */
     public array $prefixFailures = [];
+
+    public ?StreamInterface $prefixStream = null;
 
     public int $prefixReads = 0;
 
@@ -1158,7 +1187,9 @@ class RecordingWingsRemoteFilesystem extends WingsRemoteFilesystem
             throw $failure;
         }
 
-        return $this->pulledHeader;
+        return $this->prefixStream === null
+            ? $this->pulledHeader
+            : parent::readPrefix($fileRepository, $server, $directory, $filename, $bytes);
     }
 
     public function move(
