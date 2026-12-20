@@ -31,6 +31,7 @@ use Kazaminosuke\ModManager\Support\PluginBackgroundRunner;
 use Kazaminosuke\ModManager\Support\ProjectSourceRegistry;
 use Kazaminosuke\ModManager\Support\WingsRemoteFilesystem;
 use Mockery;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 final class InstalledScanRevalidationTest extends TestCase
@@ -435,6 +436,33 @@ final class InstalledScanRevalidationTest extends TestCase
         self::assertSame(1, $scan['service']->hashedFiles);
     }
 
+    #[TestWith(['modrinth', 'sodium', 'catalog'])]
+    #[TestWith(['modrinth', 'other-project', null])]
+    #[TestWith(['curseforge', 'sodium', null])]
+    public function test_rescan_preserves_catalog_origin_only_for_the_same_project(string $oldSource, string $matchedProject, ?string $expectedOrigin): void
+    {
+        $scan = $this->scanFixture(
+            lookupCalls: 1,
+            installedOverrides: [
+                'source' => $oldSource,
+                'managed_by' => 'catalog',
+                'file_signature' => ['size' => 10, 'modified_at' => '2026-06-01T00:00:00Z'],
+            ],
+            versionMatches: ['c512' => ['project_id' => $matchedProject, 'id' => 'v2', 'version_number' => '2.0.0']],
+        );
+
+        $result = $scan['service']->scanAndImportModsResult($scan['server'], $scan['files'], ProjectType::Mod);
+
+        self::assertTrue($result->successful);
+        self::assertSame(1, $scan['service']->hashedFiles);
+        $installed = $scan['written']()->installedMods();
+        self::assertCount(1, $installed);
+        self::assertSame('modrinth', $installed[0]['source']);
+        self::assertSame($matchedProject, $installed[0]['project_id']);
+        self::assertSame('v2', $installed[0]['version_id']);
+        self::assertSame($expectedOrigin, $installed[0]['managed_by'] ?? null);
+    }
+
     public function test_managed_change_patches_the_cached_result_instead_of_dropping_it(): void
     {
         $service = $this->scriptedService([InstalledScanResult::success(['mystery.jar'], 2)]);
@@ -702,9 +730,10 @@ final class InstalledScanRevalidationTest extends TestCase
     /**
      * @param  array<int, array<string, mixed>>  $extraListing
      * @param  array<string, mixed>  $installedOverrides
+     * @param  array<string, array<string, string>>  $versionMatches
      * @return array{service: RevalidationTestService, server: Server, files: DaemonFileRepository, document: InstalledMetadataDocument, written: Closure(): InstalledMetadataDocument}
      */
-    private function scanFixture(int $lookupCalls, array $extraListing = [], array $installedOverrides = [], array $listingChanges = []): array
+    private function scanFixture(int $lookupCalls, array $extraListing = [], array $installedOverrides = [], array $listingChanges = [], array $versionMatches = []): array
     {
         $signatureA = ['size' => 10, 'modified_at' => '2026-07-01T00:00:00Z'];
         $signatureB = ['size' => 20, 'modified_at' => '2026-07-02T00:00:00Z'];
@@ -751,7 +780,10 @@ final class InstalledScanRevalidationTest extends TestCase
         $source->shouldReceive('supportsHashLookup')->andReturnTrue();
         $source->shouldReceive('getHashAlgorithm')->andReturn('sha512');
         $source->shouldReceive('getKey')->andReturn(ProjectSourceKey::Modrinth);
-        $source->shouldReceive('findVersionsByHash')->times($lookupCalls)->andReturn([]);
+        $source->shouldReceive('findVersionsByHash')->times($lookupCalls)->andReturn($versionMatches);
+        if ($versionMatches !== []) {
+            $source->shouldReceive('getProjectsByIds')->once()->andReturn([]);
+        }
         $registry = Mockery::mock(ProjectSourceRegistry::class);
         $registry->shouldReceive('availableFor')->andReturn([$source]);
         $registry->shouldReceive('get')->with(ProjectSourceKey::Spigot)->andReturnNull();
