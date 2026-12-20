@@ -65,6 +65,37 @@ class HangarSourceSearchCacheTest extends TestCase
         parent::tearDown();
     }
 
+    #[TestWith(['{"id":false,"message":"Temporary failure"}'])]
+    #[TestWith(['{"id":"","name":"Broken"}'])]
+    #[TestWith(['{"id":-9,"name":"Broken"}'])]
+    public function test_hangar_project_pool_does_not_cache_invalid_response_ids(string $invalid): void
+    {
+        app()->instance(ExceptionHandler::class, $this->createStub(ExceptionHandler::class));
+        Http::preventStrayRequests();
+        Http::fake([
+            'https://hangar.papermc.io/api/v1/projects/Invalid' => Http::response($invalid, 200, ['Content-Type' => 'application/json']),
+            'https://hangar.papermc.io/api/v1/projects/Demo' => Http::response(['id' => 42, 'name' => 'Demo']),
+            'https://hangar.papermc.io/api/v1/projects/Owner/Demo' => Http::response(['id' => 42, 'name' => 'Demo']),
+        ]);
+        $shelf = new LaravelCacheRepository(new ArrayStore());
+        $source = null;
+        $executor = Mockery::mock(SourceFetchExecutorInterface::class);
+        $executor->shouldReceive('fetch')->andReturnUsing(static function (SourceFetchSpec $spec, float $timeout) use (&$source) {
+            return $source->fetchSourceData($spec, $timeout);
+        });
+        $executor->shouldReceive('emptyResult')->andReturn(null);
+        $source = new HangarSource(new SourceCache($shelf, new InstalledOperationManager($shelf, app('config')), $executor));
+
+        $projects = $source->getProjectsByIds(['Invalid', 'Demo', 'Owner/Demo']);
+        self::assertSame('42', $projects['Demo']['project_id'] ?? null);
+        self::assertSame('42', $projects['Owner/Demo']['project_id'] ?? null);
+        self::assertArrayNotHasKey('Invalid', $projects);
+        self::assertNull($source->peekProject('Invalid', false)['data']);
+        self::assertNull($source->getProject('Invalid'));
+        self::assertNull($source->peekProject('Invalid', false)['data']);
+        Http::assertSentCount(4);
+    }
+
     public function test_numeric_hangar_ids_survive_the_update_batch_and_share_the_badge_cache(): void
     {
         Http::swap($factory = new Factory());
