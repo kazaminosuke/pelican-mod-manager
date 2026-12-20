@@ -207,7 +207,7 @@ final class TestableModManagerPage extends ModManagerPage
     /** @param array<string, mixed> $record */
     public function uninstallFilenameForTest(Server $server, DaemonFileRepository $files, array $record): string
     {
-        return $this->getUninstallFilename($server, $files, ProjectType::Plugin, ProjectSourceKey::GitHubReleases, $record);
+        return $this->getUninstallTarget($server, $files, ProjectType::Plugin, ProjectSourceKey::GitHubReleases, $record)['filename'];
     }
 
     public function currentInstalledModForOperationForTest(Server $server, DaemonFileRepository $files, ProjectType $type, string $projectId, ProjectSourceKey $source): ?array
@@ -377,6 +377,8 @@ class ModManagerPagePayloadTest extends TestCase
     #[TestWith([[['name' => 'example.jar', 'file' => true, 'symlink' => true]], false])]
     #[TestWith([[['name' => 'example.jar', 'file' => false]], false])]
     #[TestWith([[['name' => 'example.jar', 'file' => true, 'mode' => 'prw-------']], false])]
+    #[TestWith([[['name' => 'example.jar', 'file' => true, 'size' => 11]], false])]
+    #[TestWith([[['name' => 'example.jar', 'file' => true, 'size' => 10, 'modified' => 'old', 'created' => 'new-change']], false])]
     #[TestWith([[], true])]
     public function test_uninstall_never_sends_delete_for_a_changed_or_missing_archive(array $listing, bool $absent): void
     {
@@ -400,7 +402,8 @@ class ModManagerPagePayloadTest extends TestCase
         $service->shouldReceive('getProjectFolder')->andReturn('plugins');
         $original = ['source' => 'modrinth', 'project_id' => 'example', 'project_slug' => 'example',
             'project_title' => 'Example', 'filename' => 'example.jar', 'version_id' => 'v1',
-            'version_number' => '1.0', 'installed_at' => '2026-07-01T00:00:00Z'];
+            'version_number' => '1.0', 'installed_at' => '2026-07-01T00:00:00Z',
+            'file_signature' => ['size' => 10, 'modified_at' => 'old', 'changed_at' => 'old-change']];
         $document = InstalledMetadataDocument::empty()->withInstalledMods([$original]);
         $service->shouldReceive('getInstalledMetadataReadResult')->andReturn(
             new InstalledMetadataReadResult($document, InstalledMetadataReadStatus::Current),
@@ -446,7 +449,8 @@ class ModManagerPagePayloadTest extends TestCase
         $service->shouldReceive('getProjectFolder')->andReturn('plugins');
         $installed = ['source' => 'modrinth', 'project_id' => 'example', 'project_slug' => 'example',
             'project_title' => 'Example', 'filename' => 'example.jar', 'version_id' => 'v1',
-            'version_number' => '1.0', 'installed_at' => '2026-07-01T00:00:00Z'];
+            'version_number' => '1.0', 'installed_at' => '2026-07-01T00:00:00Z',
+            'file_signature' => ['size' => 10, 'modified_at' => 'old', 'changed_at' => 'old-change']];
         $document = InstalledMetadataDocument::empty()->withInstalledMods([$installed]);
         $service->shouldReceive('getInstalledMetadataReadResult')->andReturn(
             new InstalledMetadataReadResult($document, InstalledMetadataReadStatus::Current),
