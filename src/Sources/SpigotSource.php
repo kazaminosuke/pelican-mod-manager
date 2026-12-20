@@ -919,6 +919,10 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
             throw new SourceFetchNotFoundException("Spigot resource [$projectId] was not found.");
         }
 
+        if (ltrim($project['project_id'], '0') !== ltrim($projectId, '0')) {
+            throw new Exception("Spigot returned metadata for a different resource than [$projectId].");
+        }
+
         return $project;
     }
 
@@ -982,7 +986,8 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
                     continue;
                 }
 
-                if ($normalized !== null) {
+                if ($normalized !== null
+                    && ltrim($normalized['project_id'], '0') === ltrim((string) $projectId, '0')) {
                     $resolved[$projectId] = $normalized;
                 }
             }
