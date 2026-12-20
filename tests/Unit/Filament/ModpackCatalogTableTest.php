@@ -2,6 +2,7 @@
 
 namespace Kazaminosuke\ModManager\Tests\Unit\Filament;
 
+use App\Models\Server;
 use DOMDocument;
 use DOMXPath;
 use Filament\Facades\Filament;
@@ -14,6 +15,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\View;
 use Kazaminosuke\ModManager\Enums\ModpackProvider;
+use Kazaminosuke\ModManager\Exceptions\VersionSelectionException;
 use Kazaminosuke\ModManager\Filament\Components\ModpackCatalogTable;
 use Kazaminosuke\ModManager\Providers\ModManagerServiceProvider;
 use Kazaminosuke\ModManager\Services\ModpackCatalog;
@@ -56,6 +58,85 @@ final class ModpackCatalogTableTest extends TestCase
             [ModpackCatalogTable::class],
         );
         Http::preventStrayRequests();
+    }
+
+    public function test_modpack_version_list_reuses_recent_successes_without_caching_empty_lists_or_failures(): void
+    {
+        $modrinth = 'https://api.modrinth.com/v2/project/OnePack/version';
+        $curseForge = 'https://api.curseforge.com/v1/mods/42/files';
+        Http::fake([
+            $modrinth.'?*' => Http::sequence()
+                ->push(['error' => 'unavailable'], 503)
+                ->push(['error' => 'disguised failure'])
+                ->push([])
+                ->push([['id' => 'MRv1', 'version_number' => 'one']])
+                ->push([['id' => 'MRv2', 'version_number' => 'two']]),
+            $curseForge.'?*' => Http::sequence()
+                ->push(['data' => (object) []])
+                ->push(['data' => [['id' => 7, 'fileName' => 'forge.zip']]]),
+            'https://api.modrinth.com/v2/version/MRv1' => Http::response([
+                'id' => 'MRv1', 'project_id' => 'DifferentPack',
+            ]),
+        ]);
+        $catalog = app(ModpackCatalog::class);
+        foreach (['modrinth:OnePack', 'modrinth:OnePack', 'curseforge:42'] as $selection) {
+            try {
+                $catalog->versionList($selection);
+                self::fail('The provider failure must not look like an empty version list.');
+            } catch (VersionSelectionException $exception) {
+                self::assertSame(VersionSelectionException::UNAVAILABLE, $exception->reason);
+            }
+        }
+        self::assertSame([], $catalog->versionList('modrinth:OnePack'));
+        self::assertSame(['MRv1'], array_column($catalog->versionList('modrinth:OnePack'), 'id'));
+        self::assertSame(['7'], array_column($catalog->versionList('curseforge:42'), 'id'));
+        Http::assertSentCount(6);
+
+        $this->app->forgetInstance(ModpackCatalog::class);
+        $catalog = app(ModpackCatalog::class);
+        self::assertSame(['MRv1'], array_column($catalog->versionList('modrinth:OnePack'), 'id'));
+        self::assertSame(['7'], array_column($catalog->versionList('curseforge:42'), 'id'));
+        Http::assertSentCount(6);
+
+        // A cached row cannot authorize an exact build that no longer
+        // belongs to the selected project. Do not substitute a newer build.
+        self::assertNull($catalog->file(new Server(), 'modrinth', 'OnePack', 'MRv1'));
+        Http::assertSent(static fn ($request): bool => $request->url() === 'https://api.modrinth.com/v2/version/MRv1');
+        Http::assertSentCount(7);
+
+        $this->travel(61)->seconds();
+        self::assertSame(['MRv2'], array_column($catalog->versionList('modrinth:OnePack'), 'id'));
+        Http::assertSentCount(8);
+    }
+
+    public function test_modpack_versions_modal_distinguishes_outage_from_no_releases(): void
+    {
+        $providerAvailable = false;
+        Http::fake([
+            'api.modrinth.com/v2/search?*' => Http::response([
+                'hits' => [['project_id' => 'OnePack', 'slug' => 'one-pack', 'title' => 'One Pack']],
+                'total_hits' => 1,
+            ]),
+            'api.modrinth.com/v2/tag/game_version*' => Http::response([]),
+            'api.modrinth.com/v2/project/OnePack/version?*' => static function () use (&$providerAvailable) {
+                return $providerAvailable ? Http::response([]) : Http::response(['error' => 'private-detail'], 503);
+            },
+        ]);
+        $page = Livewire::test(ModpackCatalogTable::class, [
+            'mode' => ModpackCatalogTable::MODE_CREATE,
+            'provider' => ModpackProvider::Modrinth->value,
+        ]);
+        $page->mountTableAction('versions', 'modrinth:OnePack');
+        $first = $page->getMountedActionModalHtml();
+        self::assertStringContainsString(trans('pelican-mod-manager::strings.version.source_error'), $first);
+        self::assertStringNotContainsString('private-detail', $first);
+        $page->unmountAction();
+        $providerAvailable = true;
+
+        $page->mountTableAction('versions', 'modrinth:OnePack');
+        $second = $page->getMountedActionModalHtml();
+        self::assertStringContainsString(trans('pelican-mod-manager::strings.modpacks.no_releases'), $second);
+        self::assertStringNotContainsString(trans('pelican-mod-manager::strings.version.source_error'), $second);
     }
 
     /** @return array<string, array{ModpackProvider, string, ?string, ?string, ?string}> */

@@ -398,6 +398,7 @@ return [
         'choose_egg_helper' => 'このパックを動かせるEggが複数あります。その中から選んでください。',
         'plan' => '導入プラン',
         'plan_unavailable' => 'Modpackの情報を読み込めませんでした。',
+        'no_releases' => 'このModpackの公開バージョンが見つかりませんでした。',
         'catalog_search' => 'Modpackを検索',
         'pack_selected' => '選択済み',
         'catalog_empty' => '検索条件に一致するModpackがありません。',

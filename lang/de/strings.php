@@ -398,6 +398,7 @@ return [
         'choose_egg_helper' => 'Mehr als ein Egg kann dieses Paket ausführen. Wähle eines aus dieser kompatiblen Menge.',
         'plan' => 'Bereitstellung',
         'plan_unavailable' => 'Die Modpack-Daten konnten nicht geladen werden.',
+        'no_releases' => 'Für dieses Modpack sind keine Versionen gelistet.',
         'catalog_search' => 'Modpacks suchen',
         'pack_selected' => 'Ausgewählt',
         'catalog_empty' => 'Keine Modpacks entsprechen dieser Suche.',

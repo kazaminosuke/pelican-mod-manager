@@ -200,13 +200,14 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
             return [];
         }
 
-        $versions = $this->http(15.0)
+        $response = $this->http(15.0)
             ->throw()
-            ->get(self::BASE_URL."/project/{$projectId}/version", ['include_changelog' => 'false'])
-            ->json();
+            ->get(self::BASE_URL."/project/{$projectId}/version", ['include_changelog' => 'false']);
+        $versions = $response->json();
 
-        if (!is_array($versions)) {
-            return [];
+        if (!is_array($versions) || !array_is_list($versions)
+            || ($versions === [] && !is_array($response->object()))) {
+            throw new Exception('Invalid Modrinth modpack version list.');
         }
 
         $choices = [];

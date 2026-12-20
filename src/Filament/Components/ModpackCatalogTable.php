@@ -33,6 +33,7 @@ use Illuminate\Support\Js;
 use Illuminate\Support\Str;
 use Kazaminosuke\ModManager\Enums\MinecraftLoader;
 use Kazaminosuke\ModManager\Enums\ModpackProvider;
+use Kazaminosuke\ModManager\Exceptions\VersionSelectionException;
 use Kazaminosuke\ModManager\Filament\Actions\CatalogRowAction;
 use Kazaminosuke\ModManager\Filament\Admin\ModpackCreationStep;
 use Kazaminosuke\ModManager\Services\InstalledOperationManager;
@@ -343,7 +344,16 @@ final class ModpackCatalogTable extends Component implements HasActions, HasSche
                     ->tooltip(trans('pelican-mod-manager::strings.actions.install_latest'))
                     ->action(function (array $record): void {
                         $selection = (string) ($record['key'] ?? '');
-                        $versions = app(ModpackCatalog::class)->versionList($selection);
+                        try {
+                            $versions = app(ModpackCatalog::class)->versionList($selection);
+                        } catch (VersionSelectionException) {
+                            Notification::make()
+                                ->title(trans('pelican-mod-manager::strings.version.source_error'))
+                                ->warning()
+                                ->send();
+
+                            return;
+                        }
                         $latest = $versions[0] ?? null;
 
                         if ($latest === null) {
@@ -611,7 +621,15 @@ final class ModpackCatalogTable extends Component implements HasActions, HasSche
     private function versionSections(array $record): array
     {
         $selection = (string) ($record['key'] ?? '');
-        $versions = app(ModpackCatalog::class)->versionList($selection);
+        try {
+            $versions = app(ModpackCatalog::class)->versionList($selection);
+        } catch (VersionSelectionException) {
+            return [Section::make(trans('pelican-mod-manager::strings.version.source_error'))];
+        }
+        if ($versions === []) {
+            return [Section::make(trans('pelican-mod-manager::strings.modpacks.no_releases'))];
+        }
+
         $sections = [];
 
         foreach ($versions as $index => $version) {
