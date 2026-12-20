@@ -751,7 +751,17 @@ final class ModpackDeployment
                         throw new ModpackException("New file [$path] could not be removed.");
                     }
                 } else {
-                    $this->wings->move($repo, $server, $directory, $change['previous'], $filename);
+                    try {
+                        $this->wings->move($repo, $server, $directory, $change['previous'], $filename);
+                    } catch (ConnectionException $error) {
+                        // A lost response is not proof that the restore failed.
+                        // Do not repeat the rename; verify the resulting file.
+                        $this->listings = [];
+                        $restored = $this->entry($server, $repo, $path);
+                        if ($restored === null || !$this->regular($restored)) {
+                            throw $error;
+                        }
+                    }
                     if ($this->digest($server, $repo, $path) !== $change['original']) {
                         throw new ModpackException("File [$path] could not be restored.");
                     }
