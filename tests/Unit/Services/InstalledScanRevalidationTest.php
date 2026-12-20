@@ -10,6 +10,8 @@ use Illuminate\Cache\Repository as CacheRepository;
 use Illuminate\Config\Repository as ConfigRepository;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Debug\ExceptionHandler;
+use Illuminate\Contracts\Filesystem\FileNotFoundException;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Facade;
 use Kazaminosuke\ModManager\Contracts\ProjectSourceInterface;
@@ -17,6 +19,7 @@ use Kazaminosuke\ModManager\Enums\ProjectSourceKey;
 use Kazaminosuke\ModManager\Enums\ProjectType;
 use Kazaminosuke\ModManager\Filament\Server\Pages\ModManagerPage;
 use Kazaminosuke\ModManager\Repositories\InstalledMetadataRepository;
+use Kazaminosuke\ModManager\Services\InstalledArchiveTransaction;
 use Kazaminosuke\ModManager\Services\InstalledOperationManager;
 use Kazaminosuke\ModManager\Services\InstalledProjectService;
 use Kazaminosuke\ModManager\Support\InstalledMetadataDocument;
@@ -26,6 +29,7 @@ use Kazaminosuke\ModManager\Support\InstalledOperationLease;
 use Kazaminosuke\ModManager\Support\InstalledScanResult;
 use Kazaminosuke\ModManager\Support\PluginBackgroundRunner;
 use Kazaminosuke\ModManager\Support\ProjectSourceRegistry;
+use Kazaminosuke\ModManager\Support\WingsRemoteFilesystem;
 use Mockery;
 use PHPUnit\Framework\TestCase;
 
@@ -271,6 +275,39 @@ final class InstalledScanRevalidationTest extends TestCase
             self::assertSame('survival/datapacks', $service->getProjectFolder($server, $files, ProjectType::Datapack));
             self::assertNotNull($service->probeDirectory($server, $files, ProjectType::Datapack));
         }
+    }
+
+    public function test_datapack_install_does_not_use_default_world_on_transport_failure(): void
+    {
+        $server = $this->server();
+        $files = Mockery::mock(DaemonFileRepository::class);
+        $files->shouldReceive('setServer')->with($server)->once()->andReturnSelf();
+        $files->shouldReceive('getContent')->with('server.properties')->once()->andThrow(
+            new ConnectionException('Wings unavailable'),
+        );
+        $wings = Mockery::mock(WingsRemoteFilesystem::class);
+        $wings->shouldNotReceive('findListedFile', 'pullForeground', 'move', 'delete');
+        $transaction = new InstalledArchiveTransaction($this->scriptedService([]), $wings);
+
+        $this->expectExceptionMessage('Unable to read the datapack world from server.properties.');
+        $transaction->installOrUpdate(
+            $server, $files, ProjectType::Datapack,
+            ['source' => 'modrinth', 'project_id' => 'dp', 'slug' => 'dp', 'title' => 'Datapack'],
+            ['id' => 'v1', 'version_number' => '1.0'],
+            ['filename' => 'dp.zip', 'url' => 'https://example.test/dp.zip'],
+        );
+    }
+
+    public function test_datapack_folder_defaults_only_when_properties_are_missing(): void
+    {
+        $server = $this->server();
+        $files = Mockery::mock(DaemonFileRepository::class);
+        $files->shouldReceive('setServer')->with($server)->once()->andReturnSelf();
+        $files->shouldReceive('getContent')->with('server.properties')->once()->andThrow(
+            new FileNotFoundException('missing'),
+        );
+
+        self::assertSame('world/datapacks', $this->scriptedService([])->getProjectFolder($server, $files, ProjectType::Datapack));
     }
 
     public function test_datapack_check_uses_current_world_and_only_regular_zip_files(): void
