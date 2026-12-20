@@ -7,6 +7,8 @@ use App\Repositories\Daemon\DaemonFileRepository;
 use GuzzleHttp\Psr7\Utils;
 use Illuminate\Container\Container;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Translation\ArrayLoader;
+use Illuminate\Translation\Translator;
 use Kazaminosuke\ModManager\Exceptions\ModpackException;
 use Kazaminosuke\ModManager\Services\ModpackDeployment;
 use Kazaminosuke\ModManager\Services\ModpackInstaller;
@@ -435,8 +437,16 @@ final class ModpackDeploymentTest extends TestCase
             'mods/b.bin' => array_replace($this->file('required'), ['open' => null, 'url' => $second, 'required' => true]),
         ];
 
-        $result = $service->run(new Server(), $this->createStub(DaemonFileRepository::class), $this->release('1'), $target,
-            null, false, null, static fn () => null);
+        $oldContainer = Container::getInstance();
+        $container = new Container();
+        $container->instance('translator', new Translator(new ArrayLoader(), 'en'));
+        Container::setInstance($container);
+        try {
+            $result = $service->run(new Server(), $this->createStub(DaemonFileRepository::class), $this->release('1'), $target,
+                null, false, null, static fn () => null);
+        } finally {
+            Container::setInstance($oldContainer);
+        }
 
         self::assertSame([$first, $first, $second], array_values($wings->pullUrls));
         self::assertSame(['mods/b.bin' => 'required'], $wings->files);
