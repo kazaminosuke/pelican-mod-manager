@@ -670,6 +670,7 @@ final class ModpackDeployment
             $algorithms[$algorithm] = hash_init($algorithm);
         }
         $bytes = 0;
+        $header = '';
         $copy = null;
         try {
             if ($archive && $expected === []) {
@@ -683,8 +684,11 @@ final class ModpackDeployment
                 if ($chunk === '' && !$stream->eof()) {
                     throw new ModpackException("Failed to read [$path].");
                 }
-                if ($bytes === 0 && $archive && !ArchiveSignature::isZip($chunk)) {
-                    throw new ModpackException("File [$path] is not an archive.");
+                if ($archive && $bytes < 4) {
+                    $header .= substr($chunk, 0, 4 - $bytes);
+                    if (strlen($header) === 4 && !ArchiveSignature::isZip($header)) {
+                        throw new ModpackException("File [$path] is not an archive.");
+                    }
                 }
                 $bytes += strlen($chunk);
                 if ($bytes > ($size ?? 1024 ** 3)) {
