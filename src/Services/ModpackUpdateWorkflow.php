@@ -63,11 +63,11 @@ final class ModpackUpdateWorkflow
     {
         $this->leases->run((int) $server->getKey(), ProjectType::Mod, InstalledOperationLease::OPERATION_MODPACK, function () use ($server, $token, $backups): void {
             $review = $this->requiredReview($server, $token);
-            $this->assertStopped($server);
             $existing = $this->backup($server, $review);
             if ($existing !== null && (!$existing->completed_at || $existing->is_successful)) {
                 return;
             }
+            $this->assertStopped($server);
             if (($review['summary']['blocking_conflicts'] ?? $review['summary']['mod_conflicts']) !== []) {
                 throw new ModpackException('Resolve the blocking files and generate a new preview before creating a backup.');
             }
