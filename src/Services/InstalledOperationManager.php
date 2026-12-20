@@ -1056,7 +1056,13 @@ final class InstalledOperationManager
                 && ($pendingServer = Server::query()->find($serverId)) !== null) {
                 app(ModpackProvisioning::class)->finish($pendingServer, false);
             }
-            $this->clearCurseForgeModpack($serverId, $lease);
+            if (!$this->leases->owns($serverId, $type, $lease)) {
+                return false;
+            }
+            if (!$this->cache->forget($this->curseForgePlanKey($serverId))
+                && $this->waitingCurseForgeModpack($serverId) !== null) {
+                return false;
+            }
             $this->forget($serverId, $type, self::OPERATION_MODPACK);
 
             return true;
