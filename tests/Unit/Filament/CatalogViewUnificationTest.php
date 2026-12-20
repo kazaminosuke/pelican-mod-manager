@@ -1456,6 +1456,23 @@ final class CatalogViewUnificationTest extends TestCase
         self::assertStringContainsString('fi-ta-content-grid', $listPage->html());
     }
 
+    public function test_modpack_picker_renders_a_delayed_parent_request_status(): void
+    {
+        app()->setLocale('ja');
+        $this->fakeCatalogSources();
+        $this->bindStubDaemonFileRepository();
+        $this->configureServerPanelFor(ProjectType::Mod);
+
+        $page = Livewire::test(ModManagerPage::class)->call('mountAction', 'install_modpack');
+        $modal = $page->getMountedActionModalHtml();
+        $status = $this->xpathFor($modal)
+            ->query('//*[@role="status"]/*[@*[name()="wire:target"]="selectModpackRelease"]')?->item(0);
+        self::assertInstanceOf(DOMElement::class, $status);
+        self::assertTrue($status->hasAttribute('wire:loading.delay'));
+        self::assertSame('display: none;', $status->getAttribute('style'));
+        self::assertSame('プレビューを準備中', trim($status->textContent));
+    }
+
     public function test_modpack_review_returns_after_an_abandoned_apply_lease_expires(): void
     {
         $this->fakeCatalogSources();

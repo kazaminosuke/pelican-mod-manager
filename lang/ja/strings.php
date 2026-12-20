@@ -15,6 +15,7 @@ return [
         'open_backups' => 'PelicanのBackupsを開く',
         'confirm_restored' => '復元したファイルを検証',
         'choose' => 'Modpackのリリースを選択',
+        'preparing_preview' => 'プレビューを準備中',
         'preview' => 'Modpack更新のプレビュー',
         'current' => '現在のModpack',
         'legacy' => 'ファイルの所有情報がない旧方式の導入',
