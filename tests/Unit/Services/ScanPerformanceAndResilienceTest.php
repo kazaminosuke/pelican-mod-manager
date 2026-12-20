@@ -36,6 +36,7 @@ use Kazaminosuke\ModManager\Support\SourceFetchExecutor;
 use Kazaminosuke\ModManager\Support\SpigotFileIndex;
 use Mockery;
 use PHPUnit\Framework\TestCase;
+use Psr\Http\Message\StreamInterface;
 use Throwable;
 use ZipArchive;
 
@@ -488,6 +489,88 @@ class ScanPerformanceAndResilienceTest extends TestCase
         $last = array_column($doc->unresolvedFiles(), null, 'filename')['Plugin21.jar'];
         self::assertArrayHasKey('last_checked_at', $last);
         self::assertArrayNotHasKey('pending_plugin_descriptor', $last);
+    }
+
+    public function test_descriptor_transport_failure_does_not_negative_cache_reused_hashes(): void
+    {
+        $this->bootContainer();
+        $jar = $this->buildJar('Pending', '1.2.3', 'Tester');
+        $lookedUp = [];
+        $spigot = Mockery::mock(SpigotSource::class);
+        $spigot->shouldReceive('isConfigured', 'supportsProjectType')->andReturnTrue();
+        $spigot->shouldReceive('supportsHashLookup')->andReturnFalse();
+        $spigot->shouldReceive('identifyFromArchiveMetadata')->andReturnUsing(static function (array $metadata) use (&$lookedUp): ?array {
+            $lookedUp[] = $metadata['filename'];
+
+            return null;
+        });
+        $registry = Mockery::mock(ProjectSourceRegistry::class);
+        $registry->shouldReceive('availableFor')->andReturn([$spigot]);
+        $registry->shouldReceive('get')->with(ProjectSourceKey::Spigot)->andReturn($spigot);
+
+        $listing = [];
+        $unresolved = [];
+        foreach (['retry.jar' => $jar, 'library.jar' => 'not a plugin'] as $name => $bytes) {
+            $listing[] = ['name' => $name, 'size' => strlen($bytes), 'modified' => 'now', 'file' => true];
+            $unresolved[] = ['filename' => $name, 'file_signature' => ['size' => strlen($bytes), 'modified_at' => 'now'],
+                'hashes' => ['sha256' => hash('sha256', $bytes), 'sha512' => hash('sha512', $bytes)]];
+        }
+        $doc = InstalledMetadataDocument::empty()->withUnresolvedFiles($unresolved);
+        $repo = Mockery::mock(InstalledMetadataRepository::class);
+        $repo->shouldReceive('read')->andReturnUsing(static function () use (&$doc): InstalledMetadataReadResult {
+            return new InstalledMetadataReadResult($doc, InstalledMetadataReadStatus::Current);
+        });
+        $repo->shouldReceive('mutate')->andReturnUsing(static function ($server, $files, $folder, Closure $apply) use (&$doc): bool {
+            $doc = $apply($doc);
+
+            return true;
+        });
+        $service = new class($registry, $repo, $jar) extends InstalledProjectService
+        {
+            public ?object $nextRetryStream = null;
+
+            public array $reads = [];
+
+            public function __construct(ProjectSourceRegistry $registry, InstalledMetadataRepository $repo, private readonly string $jar)
+            {
+                parent::__construct($registry, $repo);
+            }
+
+            protected function openDaemonFileStream(DaemonFileRepository $fileRepository, Server $server, string $path): object
+            {
+                $this->reads[] = $path;
+                if ($path === 'plugins/retry.jar' && $this->nextRetryStream !== null) {
+                    $stream = $this->nextRetryStream;
+                    $this->nextRetryStream = null;
+
+                    return $stream;
+                }
+
+                return Utils::streamFor($path === 'plugins/library.jar' ? 'not a plugin' : $this->jar);
+            }
+        };
+
+        $server = new Server();
+        $server->forceFill(['id' => 126]);
+        $files = Mockery::mock(DaemonFileRepository::class);
+        $files->shouldReceive('setServer')->with($server)->andReturnSelf();
+        $files->shouldReceive('getDirectory')->with('plugins')->andReturn($listing);
+        $body = Mockery::mock(StreamInterface::class);
+        $body->shouldReceive('eof')->once()->andReturnFalse();
+        $body->shouldReceive('read')->with(65536)->once()->andThrow(new \RuntimeException('Wings read timed out'));
+        $body->shouldReceive('close')->once();
+        $service->nextRetryStream = $body;
+
+        $result = $service->scanAndImportModsResult($server, $files, ProjectType::Plugin);
+        $entries = array_column($doc->unresolvedFiles(), null, 'filename');
+        self::assertArrayNotHasKey('last_checked_at', $entries['retry.jar']);
+        self::assertArrayHasKey('last_checked_at', $entries['library.jar']);
+        self::assertSame('hash_lookup_partial_failure', $result->failure);
+        self::assertSame([], $lookedUp);
+
+        self::assertTrue($service->scanAndImportModsResult($server, $files, ProjectType::Plugin, revalidate: true)->successful);
+        self::assertSame(['retry.jar'], $lookedUp);
+        self::assertSame(['plugins/retry.jar', 'plugins/library.jar', 'plugins/retry.jar'], $service->reads);
     }
 
     /** @return array{0: Container, 1: CacheRepository} */

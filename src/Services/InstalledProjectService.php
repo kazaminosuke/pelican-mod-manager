@@ -1033,6 +1033,7 @@ class InstalledProjectService
         }
 
         $deferredDescriptors = [];
+        $descriptorFailures = [];
         if ($type === ProjectType::Plugin && $remainingFilenames !== []) {
             if (!$pulseHeartbeat()) {
                 return InstalledScanResult::failed('scan_ownership_lost');
@@ -1058,6 +1059,7 @@ class InstalledProjectService
                     $archiveHadFailure,
                     $pulseHeartbeat,
                     $deferredDescriptors,
+                    $descriptorFailures,
                 );
             } catch (Exception $exception) {
                 report($exception);
@@ -1098,7 +1100,7 @@ class InstalledProjectService
 
         $resolvedUnmatched = $this->resolveUnmatchedScanFiles(
             $remainingFilenames,
-            $hashFailures,
+            [...$hashFailures, ...$descriptorFailures],
             $lookupFailures,
             $filesToResolve,
             $hashesByFilename,
@@ -1146,7 +1148,7 @@ class InstalledProjectService
             ? 'metadata_write_failed'
             : ($hashFailures !== []
                 ? 'hash_computation_partial_failure'
-                : ($lookupFailures !== [] ? 'hash_lookup_partial_failure' : null));
+                : ($lookupFailures !== [] || $descriptorFailures !== [] ? 'hash_lookup_partial_failure' : null));
 
         if ($this->debugTimingEnabled) {
             $this->logModManagerTiming('hash_resolution', $hashResolutionStartedAt, [
@@ -1797,6 +1799,7 @@ class InstalledProjectService
      * @param  array<string, BukkitPluginDescriptor|null>  $preextractedDescriptors
      * @param  (Closure(bool=): bool)|null  $pulseHeartbeat
      * @param  array<string, array<string, mixed>>  $deferredDescriptors
+     * @param  array<int, string>  $descriptorFailures
      * @return array<string, array<string, mixed>>
      */
     protected function identifyRemainingFromArchiveMetadata(
@@ -1812,6 +1815,7 @@ class InstalledProjectService
         bool &$hadFailure = false,
         ?Closure $pulseHeartbeat = null,
         array &$deferredDescriptors = [],
+        array &$descriptorFailures = [],
     ): array {
         $source = $this->sourceRegistry->get(ProjectSourceKey::Spigot);
         if (!$source instanceof ArchiveMetadataIdentificationInterface
@@ -1872,14 +1876,21 @@ class InstalledProjectService
             }
 
             $examined++;
-            $descriptor = array_key_exists($filename, $preextractedDescriptors)
-                ? $preextractedDescriptors[$filename]
-                : $this->extractBukkitPluginDescriptor(
-                    $fileRepository,
-                    $server,
-                    "{$folder}/{$filename}",
-                    $filename,
-                );
+            try {
+                $descriptor = array_key_exists($filename, $preextractedDescriptors)
+                    ? $preextractedDescriptors[$filename]
+                    : $this->extractBukkitPluginDescriptor(
+                        $fileRepository,
+                        $server,
+                        "{$folder}/{$filename}",
+                        $filename,
+                    );
+            } catch (Throwable $exception) {
+                report($exception);
+                $descriptorFailures[] = $filename;
+
+                continue;
+            }
             if ($descriptor === null) {
                 continue;
             }
@@ -1979,7 +1990,7 @@ class InstalledProjectService
     ): ?BukkitPluginDescriptor {
         $tmp = tempnam(sys_get_temp_dir(), 'pmm-plugin-');
         if ($tmp === false) {
-            return null;
+            throw new Exception('Unable to create a temporary plugin descriptor file.');
         }
 
         $jar = $tmp.'.jar';
@@ -1987,29 +1998,35 @@ class InstalledProjectService
 
         try {
             $body = $this->openDaemonFileStream($fileRepository, $server, $path);
-            $out = fopen($jar, 'wb');
-            if ($out === false) {
-                return null;
-            }
-
             try {
-                while (!$body->eof()) {
-                    $chunk = $body->read(65536);
-                    if ($chunk === '') {
-                        break;
-                    }
+                $out = fopen($jar, 'wb');
+                if ($out === false) {
+                    throw new Exception('Unable to open the temporary plugin descriptor file.');
+                }
 
-                    fwrite($out, $chunk);
+                try {
+                    while (!$body->eof()) {
+                        $chunk = $body->read(65536);
+                        if ($chunk === '') {
+                            if (!$body->eof()) {
+                                throw new Exception('Wings plugin descriptor stream made no progress.');
+                            }
+
+                            break;
+                        }
+
+                        if (fwrite($out, $chunk) !== strlen($chunk)) {
+                            throw new Exception('Unable to write the temporary plugin descriptor file.');
+                        }
+                    }
+                } finally {
+                    fclose($out);
                 }
             } finally {
-                fclose($out);
+                $body->close();
             }
 
             return BukkitPluginDescriptor::fromJar($jar, $filename);
-        } catch (Throwable $exception) {
-            report($exception);
-
-            return null;
         } finally {
             @unlink($jar);
         }
