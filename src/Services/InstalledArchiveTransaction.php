@@ -111,7 +111,7 @@ class InstalledArchiveTransaction
         // A bulk update should pay for one later reconciliation, not two
         // listings for every project just to advance the watcher baseline.
         $verifyFingerprint = $oldFilename === null || $metadataSession !== null ? null
-            : $this->projects->captureManagedArchiveUpdate($server, $fileRepository, $type, $folder);
+            : $this->projects->captureManagedArchiveChange($server, $fileRepository, $type, $folder);
         $tempFilename = $this->uniqueHiddenName('pull');
         $backupFilename = null;
         $activated = false;

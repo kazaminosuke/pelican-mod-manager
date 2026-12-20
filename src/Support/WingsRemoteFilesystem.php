@@ -146,10 +146,19 @@ class WingsRemoteFilesystem
         string $directory,
         string $filename,
     ): ?array {
+        return self::findFileInListing($this->listDirectory($fileRepository, $server, $directory), $filename);
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $listing
+     * @return array<string, mixed>|null
+     */
+    public static function findFileInListing(array $listing, string $filename): ?array
+    {
         $target = strtolower($filename);
         $foldedMatch = null;
 
-        foreach ($this->listDirectory($fileRepository, $server, $directory) as $item) {
+        foreach ($listing as $item) {
             if (!is_array($item) || !is_string($item['name'] ?? null)) {
                 continue;
             }

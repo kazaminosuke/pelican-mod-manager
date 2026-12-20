@@ -2505,11 +2505,16 @@ class ModManagerPage extends Page implements HasTable
         // Wings treats an absent exact filename as a successful deletion.
         // If the archive was renamed externally, do not discard its metadata
         // or silently delete a differently named file.
-        $listed = app(WingsRemoteFilesystem::class)->findListedFile($fileRepository, $server, $folder, $safeFilename);
+        $listing = app(WingsRemoteFilesystem::class)->listDirectory($fileRepository, $server, $folder);
+        $listed = WingsRemoteFilesystem::findFileInListing($listing, $safeFilename);
         if ($listed !== null && ($listed['name'] ?? null) !== $safeFilename) {
             throw new Exception('The installed archive filename has changed. Rescan installed files before uninstalling.');
         }
 
+        $projects = app(InstalledProjectService::class);
+        $verifyRemoval = $listed === null ? null : $projects->captureManagedArchiveChange(
+            $server, $fileRepository, $type, $folder, $listing,
+        );
         $fileRepository->setServer($server)
             ->deleteFiles('/', [$folder.'/'.$safeFilename])
             ->throw();
@@ -2525,7 +2530,7 @@ class ModManagerPage extends Page implements HasTable
         }
 
         // Reflect only the removed file; this runs under the operation lease.
-        ModManager::applyFileChangeToScanResult($server, $type, null, $safeFilename);
+        $projects->applyFileChangeToScanResult($server, $type, null, $safeFilename, false, $metadataRemoved ? $verifyRemoval : null);
         $this->refreshInstalledScanDataReady();
         $this->unknownFiles = array_values(
             array_filter($this->unknownFiles, fn (string $filename) => strtolower($filename) !== strtolower($safeFilename))

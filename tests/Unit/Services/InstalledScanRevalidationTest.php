@@ -453,7 +453,7 @@ final class InstalledScanRevalidationTest extends TestCase
             $checkedAt = time() - ($case === 'stale' ? InstalledScanResult::FRESH_SECONDS + 1 : 30);
             $cached = InstalledScanResult::success(['outside.jar'], 2, checkedAt: $checkedAt, directoryFingerprint: $fingerprint);
             $this->cache->put($cacheKey, $cached->toCachePayload(), 60);
-            $verify = $service->captureManagedArchiveUpdate($server, $files, ProjectType::Mod, 'mods');
+            $verify = $service->captureManagedArchiveChange($server, $files, ProjectType::Mod, 'mods');
 
             $service->applyFileChangeToScanResult(
                 $server, ProjectType::Mod, 'new.jar', 'old.jar', false, $verify, ['size' => 74, 'modified_at' => 'v2'],
@@ -475,6 +475,51 @@ final class InstalledScanRevalidationTest extends TestCase
             );
             self::assertSame($case !== 'only-operation', $operation?->isActive() ?? false, $case);
             self::assertCount($case === 'only-operation' ? 0 : 1, $runner->spawned, $case);
+        }
+    }
+
+    public function test_managed_removal_skips_a_scan_only_when_nothing_else_changed(): void
+    {
+        foreach (['only-removal', 'outside-added', 'outside-replaced', 'target-present', 'ambiguous-before', 'incomplete-before', 'outside-changed-before'] as $case) {
+            $service = $this->scriptedService([]);
+            $server = $this->server();
+            $files = Mockery::mock(DaemonFileRepository::class);
+            $files->shouldReceive('setServer')->andReturnSelf();
+            $removed = ['name' => 'old.jar', 'size' => 42, 'modified' => 'v1'];
+            $outside = ['name' => 'outside.jar', 'size' => 29, 'modified' => 'before', 'created' => 'before'];
+            $replacement = [...$outside, 'created' => 'after'];
+            $before = match ($case) {
+                'ambiguous-before' => [$removed, [...$removed, 'name' => 'Old.jar'], $outside],
+                'incomplete-before' => [$removed, ['name' => 'outside.jar']],
+                default => [$removed, $outside],
+            };
+            $after = match ($case) {
+                'outside-added' => [$outside, ['name' => 'extra.jar', 'size' => 12, 'modified' => 'new']],
+                'outside-replaced', 'outside-changed-before' => [$replacement],
+                'target-present' => $before,
+                'incomplete-before' => [['name' => 'outside.jar']],
+                default => [$outside],
+            };
+            $files->shouldReceive('getDirectory')->with('mods')->andReturn($before, $after);
+            $cacheKey = $service->getHashScanCacheKey($server, ProjectType::Mod);
+            $fingerprint = $service->probeDirectory($server, $files, ProjectType::Mod);
+            $this->cache->put($cacheKey, InstalledScanResult::success(
+                ['old.jar', 'outside.jar'], 2, directoryFingerprint: $fingerprint,
+            )->toCachePayload(), 60);
+
+            $observed = $case === 'outside-changed-before' ? [$removed, $replacement] : $before;
+            $verify = $service->captureManagedArchiveChange($server, $files, ProjectType::Mod, 'mods', $observed);
+            $service->applyFileChangeToScanResult($server, ProjectType::Mod, null, 'old.jar', false, $verify);
+
+            $updated = InstalledScanResult::fromCache($this->cache->get($cacheKey));
+            self::assertSame(1, $updated?->diskFileCount, $case);
+            self::assertSame(['outside.jar'], $updated?->unknownFiles, $case);
+            $runner = PluginBackgroundRunner::fake();
+            $operations = new InstalledOperationManager(new CacheRepository(new ArrayStore()), app('config'), runner: $runner);
+            $operations->watchInstalledDirectory(
+                $server, ProjectType::Mod, $updated, 7, fn (): ?string => $service->probeDirectory($server, $files, ProjectType::Mod),
+            );
+            self::assertCount($case === 'only-removal' ? 0 : 1, $runner->spawned, $case);
         }
     }
 

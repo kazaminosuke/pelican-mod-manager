@@ -421,7 +421,9 @@ class ModManagerPagePayloadTest extends TestCase
         $files->shouldReceive('getDirectory')->with('plugins')->andReturn([['name' => 'example.jar', 'file' => true]]);
         $files->shouldReceive('deleteFiles')->once()->with('/', ['plugins/example.jar'])->andReturn(new \Illuminate\Http\Client\Response(new Response(204)));
         $service->shouldReceive('removeModMetadata')->once()->with($server, $files, 'example', ProjectType::Plugin, ProjectSourceKey::Modrinth)->andReturn(true);
-        $service->shouldReceive('applyFileChangeToScanResult')->once()->with($server, ProjectType::Plugin, null, 'example.jar');
+        $verify = static fn (): ?string => 'verified';
+        $service->shouldReceive('captureManagedArchiveChange')->once()->with($server, $files, ProjectType::Plugin, 'plugins', [['name' => 'example.jar', 'file' => true]])->andReturn($verify);
+        $service->shouldReceive('applyFileChangeToScanResult')->once()->with($server, ProjectType::Plugin, null, 'example.jar', false, $verify);
         $service->shouldReceive('getProjectFolder')->andReturn('plugins');
         $installed = ['source' => 'modrinth', 'project_id' => 'example', 'project_slug' => 'example',
             'project_title' => 'Example', 'filename' => 'example.jar', 'version_id' => 'v1',
@@ -470,7 +472,9 @@ class ModManagerPagePayloadTest extends TestCase
             $files->shouldReceive('deleteFiles')->once()->with('/', ['plugins/example.jar'])
                 ->andReturn(new \Illuminate\Http\Client\Response(new Response(204)));
             $service->shouldReceive('removeModMetadata')->twice()->andReturn(false, $retrySucceeded);
-            $service->shouldReceive('applyFileChangeToScanResult')->once();
+            $verify = static fn (): ?string => 'verified';
+            $service->shouldReceive('captureManagedArchiveChange')->once()->andReturn($verify);
+            $service->shouldReceive('applyFileChangeToScanResult')->once()->with($server, ProjectType::Plugin, null, 'example.jar', false, $retrySucceeded ? $verify : null);
             $logger = Mockery::mock(LoggerInterface::class);
             $logger->shouldReceive('warning')->times($retrySucceeded ? 0 : 1);
             $container->instance('log', $logger);
