@@ -166,9 +166,13 @@ final class InstallModpack
         $resume = $this->selection['manual_token'] ?? null;
         $archiveHash = null;
         $file = null;
+        $reviewArchive = null;
 
         try {
-            if ($resume !== null && ($operations->waitingCurseForgeModpack($server)['token'] ?? null) !== $resume) {
+            $waiting = $resume === null ? null : $operations->waitingCurseForgeModpack($server);
+            if ($resume !== null && (($waiting['token'] ?? null) !== $resume
+                || ($waiting['project_id'] ?? null) !== $this->projectId
+                || ($waiting['version_id'] ?? null) !== $this->versionId)) {
                 throw new ModpackException('This pending modpack has expired or was cancelled.');
             }
             if ($provisioning !== null || $isCurseForge || $isFtb) {
@@ -192,7 +196,7 @@ final class InstallModpack
             }
 
             $reviewArchive = app(ModpackReviewArchive::class);
-            $cached = isset($review['artifact'], $review['release']['archive_sha256'])
+            $cached = $resume === null && isset($review['artifact'], $review['release']['archive_sha256'])
                 && $reviewArchive->restore($review['release']['archive_sha256'], $temp);
             $archiveHash = $cached ? $review['release']['archive_sha256'] : null;
             $file = $cached ? $review['artifact'] : $catalog->file($server, $this->source, $this->projectId, $this->versionId !== '' ? $this->versionId : null);
@@ -206,6 +210,16 @@ final class InstallModpack
                 || (isset($this->selection['artifact_id']) && ($file['artifact_id'] ?? $file['version_id']) !== $this->selection['artifact_id'])
             )) {
                 throw new ModpackException('The selected modpack file or its runtime requirements changed after server creation.');
+            }
+
+            // A manual pause already verified the outer archive. Still resolve
+            // the exact release from the provider before using those cached bytes.
+            $pendingHash = $waiting['selection']['archive_sha256'] ?? null;
+            if ($isCurseForge && $resume !== null && !($file['server_pack'] ?? false) && is_string($pendingHash)
+                && $pendingHash === ($this->selection['archive_sha256'] ?? null)
+                && $reviewArchive->restore($pendingHash, $temp)) {
+                $cached = true;
+                $archiveHash = $pendingHash;
             }
 
             if (!$cached) {
@@ -441,6 +455,7 @@ final class InstallModpack
             if (isset($review['token']) && is_string($review['token'])) {
                 app(ModpackUpdateWorkflow::class)->extendTtl($server, $review['token'], 7 * 86400);
             }
+            $reviewArchive?->remember($temp, $archiveHash);
             $operations->pauseCurseForgeModpack($this->serverId, $this->leaseToken, $this->projectId, $file['version_id'], $selection, $pending->files, $this->claimEpoch);
         } catch (Throwable $exception) {
             report($exception);
