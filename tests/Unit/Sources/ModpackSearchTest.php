@@ -35,6 +35,7 @@ use Kazaminosuke\ModManager\Support\SourceCache;
 use Kazaminosuke\ModManager\Support\SourceFetchSpec;
 use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 final class ModpackSearchTest extends TestCase
@@ -135,6 +136,54 @@ final class ModpackSearchTest extends TestCase
 
         $source = new ModrinthSource($this->cache(new CapturingExecutor()));
         self::assertNull($source->modpackDownloadById('project', 'requested'));
+    }
+
+    #[TestWith([503])]
+    #[TestWith([206])]
+    public function test_modrinth_runtime_preview_uses_only_complete_successful_archive_responses(int $status): void
+    {
+        Cache::swap(new LaravelCacheRepository(new ArrayStore()));
+        $temp = tempnam(sys_get_temp_dir(), 'mr-preview');
+        try {
+            $archive = function (string $loader) use ($temp): string {
+                $zip = new \ZipArchive();
+                self::assertTrue($zip->open($temp, \ZipArchive::OVERWRITE));
+                $zip->addFromString('modrinth.index.json', json_encode([
+                    'formatVersion' => 1, 'game' => 'minecraft', 'files' => [],
+                    'dependencies' => ['minecraft' => '1.21.1', 'fabric-loader' => $loader],
+                ], JSON_THROW_ON_ERROR));
+                $zip->close();
+
+                return file_get_contents($temp);
+            };
+            $url = 'https://cdn.modrinth.com/runtime.mrpack';
+            Http::fake([
+                'api.modrinth.com/v2/version/selected' => Http::response([
+                    'id' => 'selected', 'project_id' => 'project', 'version_number' => '2',
+                    'game_versions' => ['1.21.1'], 'loaders' => ['fabric'],
+                    'files' => [['filename' => 'runtime.mrpack', 'url' => $url]],
+                ]),
+                'api.modrinth.com/v2/project/project' => Http::response(['id' => 'project', 'title' => 'Example']),
+                $url => Http::sequence()->push($archive('0.14.12'), $status)->push($archive('0.16.0')),
+            ]);
+            $catalog = new ModpackCatalog(
+                new ModrinthSource($this->cache(new CapturingExecutor())),
+                new CurseForgeSource($this->cache(new CapturingExecutor())),
+                new FtbModpackSource(), new TechnicModpackSource(), new AtlauncherModpackSource(),
+            );
+            $describe = fn () => $catalog->describe(new Server(), 'modrinth', 'project', 'selected');
+
+            $initial = $describe();
+            self::assertNotNull($initial);
+            self::assertSame('1.21.1', $initial->minecraftVersion);
+            self::assertNull($initial->loaderVersion);
+            self::assertSame('0.16.0', $describe()?->loaderVersion);
+            self::assertSame('0.16.0', $describe()?->loaderVersion);
+            self::assertCount(2, Http::recorded(fn ($request) => $request->url() === $url));
+        } finally {
+            unlink($temp);
+            Facade::clearResolvedInstance('cache');
+        }
     }
 
     public function test_curseforge_build_is_read_from_a_bounded_range_of_the_client_zip(): void

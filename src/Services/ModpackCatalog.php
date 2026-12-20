@@ -503,7 +503,7 @@ final class ModpackCatalog
             return null;
         }
 
-        $key = 'mod-manager:mrpack-runtime:'.hash('sha256', $url);
+        $key = 'mod-manager:mrpack-runtime:v2:'.hash('sha256', $url);
 
         return Cache::remember($key, 600, static function () use ($url): ?array {
             $temp = tempnam(sys_get_temp_dir(), 'mrpack-index');
@@ -512,12 +512,16 @@ final class ModpackCatalog
             }
 
             try {
-                $body = Http::timeout(5)->connectTimeout(2)
+                $response = Http::timeout(5)->connectTimeout(2)
                     ->withOptions(['stream' => true, 'allow_redirects' => false])
-                    ->get($url)->toPsrResponse()->getBody();
+                    ->get($url)->toPsrResponse();
+                $body = $response->getBody();
                 $limit = 8 * 1024 * 1024;
                 $remaining = $limit;
                 try {
+                    if ($response->getStatusCode() !== 200) {
+                        return null;
+                    }
                     while (!$body->eof() && $remaining > 0) {
                         $chunk = $body->read(min($remaining, 65536));
                         if ($chunk === '' || file_put_contents($temp, $chunk, FILE_APPEND) !== strlen($chunk)) {
