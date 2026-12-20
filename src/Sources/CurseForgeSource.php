@@ -684,11 +684,7 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
         // empty page with a zero range.
         $page = min(max(1, $page), intdiv(self::MAX_SEARCH_RESULTS, self::SEARCH_PAGE_SIZE));
 
-        $hasVersionList = array_key_exists('versions', $filters);
-        $rawVersions = $hasVersionList ? $filters['versions'] : ($filters['version'] ?? []);
-        $disableVersionFilter = CatalogFields::disablesVersionFilter($rawVersions);
-        $requestedVersions = $disableVersionFilter ? [] : $this->versionFilterValues($rawVersions);
-        $automaticVersion = MinecraftVersionResolver::resolve($server);
+        $rawVersions = $filters['versions'] ?? $filters['version'] ?? [];
         $params = [
             'gameId' => self::GAME_ID,
             'classId' => $classId,
@@ -696,21 +692,21 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
             'pageSize' => self::SEARCH_PAGE_SIZE,
         ];
 
-        if ($disableVersionFilter) {
-            // Explicit "All" selected: omit gameVersion/gameVersions completely.
-        } elseif ($hasVersionList) {
-            if ($requestedVersions !== []) {
-                // CurseForge's official API accepts up to four game versions
-                // in the gameVersions list, with OR semantics.
-                $params['gameVersions'] = json_encode(array_slice($requestedVersions, 0, 4), JSON_THROW_ON_ERROR);
-            } elseif ($automaticVersion !== null) {
-                $params['gameVersion'] = $automaticVersion;
+        if (!CatalogFields::disablesVersionFilter($rawVersions)) {
+            $versions = $this->versionFilterValues($rawVersions);
+            if ($versions === []) {
+                $automaticVersion = MinecraftVersionResolver::resolve($server);
+                $versions = $automaticVersion !== null ? [$automaticVersion] : [];
             }
-        } else {
-            // Keep the pre-multi-select input contract for callers outside
-            // the table page (and for older queued cache entries).
-            $requestedVersion = $requestedVersions[0] ?? null;
-            $params['gameVersion'] = $requestedVersion ?? $automaticVersion;
+            if (count($versions) === 1) {
+                // The scalar loader filter is documented with gameVersion.
+                // Use the same request for an explicit singleton and Auto.
+                $params['gameVersion'] = $versions[0];
+            } elseif ($versions !== []) {
+                $versions = array_slice($versions, 0, 4);
+                sort($versions, SORT_STRING);
+                $params['gameVersions'] = json_encode($versions, JSON_THROW_ON_ERROR);
+            }
         }
 
         $sortField = match ($filters['sort'] ?? 'downloads') {
@@ -726,19 +722,18 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
         }
 
         if ($type === ProjectType::Mod) {
-            $selectedLoaders = array_values(array_filter(array_map(
-                static fn (mixed $value): ?int => is_numeric($value) ? (int) $value : null,
+            $selectedLoaders = array_values(array_unique(array_filter(array_map(
+                static fn (mixed $value): ?int => in_array($value, [1, 2, 3, 4, 5, 6, '1', '2', '3', '4', '5', '6'], true) ? (int) $value : null,
                 (array) ($filters['loaders'] ?? []),
-            ), static fn (?int $value): bool => $value !== null && in_array($value, [1, 2, 3, 4, 5, 6], true)));
-            $modLoaderType = $selectedLoaders === [] ? $this->modLoaderTypeFor($server) : null;
-            if ($selectedLoaders === [] && $modLoaderType === null) {
-                return null;
+            ))));
+            if ($selectedLoaders === []) {
+                $modLoaderType = $this->modLoaderTypeFor($server);
+                if ($modLoaderType === null) {
+                    return null;
+                }
+                $selectedLoaders = [$modLoaderType];
             }
-            if ($selectedLoaders !== []) {
-                $params['modLoaderTypes'] = json_encode(array_values(array_unique($selectedLoaders)), JSON_THROW_ON_ERROR);
-            } else {
-                $params['modLoaderType'] = $modLoaderType;
-            }
+            $params += $this->searchLoaderParams($selectedLoaders, isset($params['gameVersion']));
         }
 
         if ($type === ProjectType::Datapack) {
@@ -793,7 +788,7 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
             default => $constrainToServer ? $this->modLoaderTypeFor($server) : null,
         };
         if ($loaderType !== null) {
-            $params['modLoaderType'] = $loaderType;
+            $params += $this->searchLoaderParams([$loaderType], isset($params['gameVersion']));
         }
         $search = trim((string) $search);
         if ($search !== '') {
@@ -811,6 +806,24 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
                 'project_type' => ProjectType::Mod->value,
             ],
         );
+    }
+
+    /**
+     * CurseForge requires gameVersion alongside a scalar modLoaderType.
+     *
+     * @param  non-empty-list<int>  $loaders
+     * @return array{modLoaderType: int}|array{modLoaderTypes: string}
+     */
+    private function searchLoaderParams(array $loaders, bool $hasSingleVersion): array
+    {
+        if ($hasSingleVersion && count($loaders) === 1) {
+            return ['modLoaderType' => $loaders[0]];
+        }
+
+        $loaders = array_slice($loaders, 0, 5);
+        sort($loaders, SORT_NUMERIC);
+
+        return ['modLoaderTypes' => json_encode($loaders, JSON_THROW_ON_ERROR)];
     }
 
     /** @return array<string, mixed>|null */
