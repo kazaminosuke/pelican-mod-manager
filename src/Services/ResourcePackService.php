@@ -135,11 +135,7 @@ final class ResourcePackService
             );
             $this->writeContents($repository, self::METADATA_FILENAME, $content);
         } catch (Throwable $exception) {
-            try {
-                $this->assertSuccessful($repository->putContent('server.properties', $oldProperties), 'server.properties rollback');
-            } catch (Throwable $rollbackException) {
-                report($rollbackException);
-            }
+            $this->restorePropertiesIfUnchanged($repository, $oldProperties, $newProperties);
 
             throw $exception;
         }
@@ -172,11 +168,7 @@ final class ResourcePackService
         try {
             $this->deleteMetadata($repository);
         } catch (Throwable $exception) {
-            try {
-                $this->assertSuccessful($repository->putContent('server.properties', $oldProperties), 'server.properties rollback');
-            } catch (Throwable $rollbackException) {
-                report($rollbackException);
-            }
+            $this->restorePropertiesIfUnchanged($repository, $oldProperties, $newProperties);
 
             throw $exception;
         }
@@ -341,6 +333,18 @@ final class ResourcePackService
         $metadata['sha1'] = strtolower($metadata['sha1']);
 
         return $metadata;
+    }
+
+    private function restorePropertiesIfUnchanged(DaemonFileRepository $repository, string $original, string $written): void
+    {
+        try {
+            // Do not overwrite an edit made after this operation wrote the file.
+            if ($repository->getContent('server.properties') === $written) {
+                $this->writeContents($repository, 'server.properties', $original);
+            }
+        } catch (Throwable $rollbackException) {
+            report($rollbackException);
+        }
     }
 
     private function writeContents(DaemonFileRepository $repository, string $path, string $contents): void
