@@ -7,6 +7,7 @@ use App\Repositories\Daemon\DaemonFileRepository;
 use GuzzleHttp\Psr7\FnStream;
 use GuzzleHttp\Psr7\Utils;
 use Illuminate\Container\Container;
+use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Translation\ArrayLoader;
 use Illuminate\Translation\Translator;
@@ -196,6 +197,46 @@ final class ModpackDeploymentTest extends TestCase
         $plan = $service->run($server, $repo, $this->release('2'), [], null, true, null, static fn () => null);
         self::assertSame(['mods/same.bin'], $plan['mod_conflicts']);
         self::assertSame(0, $plan['mods']['delete']);
+    }
+
+    #[TestWith([true])]
+    #[TestWith([false])]
+    public function test_rollback_restore_needs_confirmed_original_after_lost_reply(bool $applied): void
+    {
+        $wings = new DeploymentWings();
+        $store = new DeploymentInventory();
+        $service = new ModpackDeployment($wings, $store);
+        $server = new Server();
+        $repo = $this->createStub(DaemonFileRepository::class);
+        $service->run($server, $repo, $this->release('1'), ['mods/a.bin' => $this->file('old')], null, false, null, static fn () => null);
+        $wings->failMove = 'z.bin';
+        $wings->loseRestoreReply = $applied;
+        $previousContainer = Container::getInstance();
+        $container = new Container();
+        $container->instance(ExceptionHandler::class, $this->createStub(ExceptionHandler::class));
+        Container::setInstance($container);
+        try {
+            $service->run($server, $repo, $this->release('2'), ['mods/z.bin' => $this->file('new')], null, false, 'test backup', static fn () => null);
+            self::fail('The original Wings activation failure must reach the caller.');
+        } catch (ModpackException $error) {
+            if ($applied) {
+                self::assertSame('simulated move failure', $error->getMessage());
+            } else {
+                self::assertStringContainsString('Rollback could not be verified', $error->getMessage());
+            }
+        } finally {
+            Container::setInstance($previousContainer);
+        }
+
+        self::assertSame(1, $wings->restoreAttempts);
+        self::assertSame('1', $store->data['inventory']['version_id']);
+        if ($applied) {
+            self::assertSame(['mods/a.bin' => 'old'], $wings->files);
+            self::assertNull($store->data['recovery']);
+        } else {
+            self::assertArrayNotHasKey('mods/a.bin', $wings->files);
+            self::assertNotNull($store->data['recovery']);
+        }
     }
 
     public function test_later_activation_failure_rolls_back_staged_removals(): void
@@ -784,6 +825,10 @@ final class DeploymentWings extends WingsRemoteFilesystem
 
     public ?string $failMove = null;
 
+    public ?bool $loseRestoreReply = null;
+
+    public int $restoreAttempts = 0;
+
     public ?string $vanishBeforeMove = null;
 
     public function listDirectory(DaemonFileRepository $fileRepository, Server $server, string $directory): array
@@ -854,8 +899,18 @@ final class DeploymentWings extends WingsRemoteFilesystem
 
             return;
         }
+        $loseReply = $this->loseRestoreReply !== null && str_starts_with($from, '.mod-manager-prev-');
+        if ($loseReply) {
+            $this->restoreAttempts++;
+            if ($this->loseRestoreReply === false) {
+                throw new ConnectionException('simulated lost restore before applying');
+            }
+        }
         $this->files[$directory.'/'.$to] = $this->files[$directory.'/'.$from];
         unset($this->files[$directory.'/'.$from]);
+        if ($loseReply) {
+            throw new ConnectionException('simulated lost restore after applying');
+        }
     }
 
     public function delete(DaemonFileRepository $fileRepository, Server $server, string $directory, string $filename): void
