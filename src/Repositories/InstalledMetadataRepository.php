@@ -7,6 +7,7 @@ use App\Repositories\Daemon\DaemonFileRepository;
 use Closure;
 use Exception;
 use Illuminate\Contracts\Filesystem\FileNotFoundException;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Cache;
 use Kazaminosuke\ModManager\Support\CacheVersion;
 use Kazaminosuke\ModManager\Support\InstalledMetadataDocument;
@@ -181,13 +182,23 @@ class InstalledMetadataRepository
             JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR,
         );
 
-        $response = $fileRepository->setServer($server)->putContent(
-            $this->metadataPath($folder, self::CURRENT_FILENAME),
-            $content,
-        );
-
-        if ($response->failed()) {
-            return false;
+        $path = $this->metadataPath($folder, self::CURRENT_FILENAME);
+        $files = $fileRepository->setServer($server);
+        try {
+            if ($files->putContent($path, $content)->failed()) {
+                return false;
+            }
+        } catch (ConnectionException $error) {
+            // Confirm the exact serialized bytes under the same lock;
+            // the original write may have completed, so never replay it.
+            try {
+                $saved = $files->getContent($path);
+            } catch (Exception) {
+                throw $error;
+            }
+            if ($saved !== $content) {
+                throw $error;
+            }
         }
 
         $this->invalidateCommittedHydration($server);
