@@ -186,6 +186,60 @@ final class ModpackSearchTest extends TestCase
         }
     }
 
+    #[TestWith([65536, '0.16.0'])]
+    #[TestWith([8388608, '0.16.0'])]
+    #[TestWith([8388609, null])]
+    public function test_modrinth_runtime_preview_checks_eof_without_increasing_the_size_cap(int $targetBytes, ?string $expected): void
+    {
+        Cache::swap(new LaravelCacheRepository(new ArrayStore()));
+        $temp = tempnam(sys_get_temp_dir(), 'mr-preview-size');
+        try {
+            $createArchive = static function (int $padding) use ($temp): void {
+                $zip = new \ZipArchive();
+                self::assertTrue($zip->open($temp, \ZipArchive::OVERWRITE));
+                $zip->addFromString('modrinth.index.json', json_encode([
+                    'formatVersion' => 1, 'game' => 'minecraft', 'files' => [],
+                    'dependencies' => ['minecraft' => '1.21.1', 'fabric-loader' => '0.16.0'],
+                ], JSON_THROW_ON_ERROR));
+                $zip->addFromString('overrides/data.txt', str_repeat('a', $padding));
+                self::assertTrue($zip->setCompressionName('overrides/data.txt', \ZipArchive::CM_STORE));
+                self::assertTrue($zip->close());
+                clearstatcache(true, $temp);
+            };
+            $createArchive(1);
+            $createArchive($targetBytes - filesize($temp) + 1);
+            self::assertSame($targetBytes, filesize($temp));
+
+            $body = fopen($temp, 'rb');
+            self::assertIsResource($body);
+            $url = 'https://cdn.modrinth.com/runtime-size.mrpack';
+            Http::fake([
+                'api.modrinth.com/v2/version/selected' => Http::response([
+                    'id' => 'selected', 'project_id' => 'project', 'version_number' => '2',
+                    'game_versions' => ['1.21.1'], 'loaders' => ['fabric'],
+                    'files' => [['filename' => 'runtime-size.mrpack', 'url' => $url]],
+                ]),
+                'api.modrinth.com/v2/project/project' => Http::response(['id' => 'project', 'title' => 'Example']),
+                $url => Http::response($body),
+            ]);
+            $catalog = new ModpackCatalog(
+                new ModrinthSource($this->cache(new CapturingExecutor())),
+                new CurseForgeSource($this->cache(new CapturingExecutor())),
+                new FtbModpackSource(), new TechnicModpackSource(), new AtlauncherModpackSource(),
+            );
+            $description = $catalog->describe(new Server(), 'modrinth', 'project', 'selected');
+            self::assertNotNull($description);
+            self::assertSame($expected, $description->loaderVersion);
+            self::assertFalse(is_resource($body), 'The response must close on either result.');
+        } finally {
+            if (isset($body) && is_resource($body)) {
+                fclose($body);
+            }
+            unlink($temp);
+            Facade::clearResolvedInstance('cache');
+        }
+    }
+
     public function test_curseforge_build_is_read_from_a_bounded_range_of_the_client_zip(): void
     {
         $metadata = '{"manifestType":"minecraftModpack","minecraft":{"version":"1.21.1","modLoaders":[{"id":"neoforge-21.1.266","primary":true}]}}';

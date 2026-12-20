@@ -524,12 +524,16 @@ final class ModpackCatalog
                     }
                     while (!$body->eof() && $remaining > 0) {
                         $chunk = $body->read(min($remaining, 65536));
-                        if ($chunk === '' || file_put_contents($temp, $chunk, FILE_APPEND) !== strlen($chunk)) {
+                        if ($chunk === '') {
+                            break;
+                        }
+                        if (file_put_contents($temp, $chunk, FILE_APPEND) !== strlen($chunk)) {
                             return null;
                         }
                         $remaining -= strlen($chunk);
                     }
-                    if (!$body->eof()) {
+                    // PHP streams may only report EOF after a read beyond the final byte.
+                    if (!$body->eof() && ($remaining > 0 || $body->read(1) !== '' || !$body->eof())) {
                         return null;
                     }
                 } finally {
