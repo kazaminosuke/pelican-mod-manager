@@ -374,6 +374,27 @@ class InstalledProjectService
     }
 
     /**
+     * A known conflicting field proves a replacement; a missing timestamp
+     * from older Wings alone does not prove a change.
+     *
+     * @param array<string, mixed> $item
+     */
+    public static function listingConflictsWithRecordedSignature(array $item, mixed $recorded): bool
+    {
+        if (!is_array($recorded)) {
+            return false;
+        }
+
+        foreach (self::listingObservation($item) as $field => $observed) {
+            if ($observed !== null && isset($recorded[$field]) && $recorded[$field] !== $observed) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * A partial observation is insufficient to reuse hashes, but sufficient
      * to notice a change to the one field the listing actually supplied.
      *
