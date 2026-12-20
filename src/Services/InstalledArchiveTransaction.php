@@ -135,7 +135,7 @@ class InstalledArchiveTransaction
                     } catch (ConnectionException|RequestException $error) {
                         // Keep the full second pull inside the existing operation lease.
                         if ($attempt > 0 || hrtime(true) - $startedAt > 60_000_000_000
-                            || !WingsRemoteFilesystem::isTransientTransferFailure($error)) {
+                            || !WingsRemoteFilesystem::isTransientTransferFailure($error, foregroundPull: true)) {
                             throw new ProjectDownloadFailedException($url, $error);
                         }
 

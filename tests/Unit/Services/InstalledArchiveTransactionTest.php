@@ -541,6 +541,29 @@ class InstalledArchiveTransactionTest extends TestCase
         }
     }
 
+    public function test_wings_generic_upstream_error_retries_but_invalid_destination_does_not(): void
+    {
+        $cases = [
+            'An error was encountered while trying to download this file. Please try again later.' => 2,
+            'The URL or IP address provided could not be resolved to a valid destination.' => 1,
+        ];
+        foreach ($cases as $message => $attempts) {
+            $wings = new RecordingWingsRemoteFilesystem();
+            $wings->pullFailures = [new RequestException(new Response(new \GuzzleHttp\Psr7\Response(
+                400, ['Content-Type' => 'application/json'], json_encode(['message' => $message], JSON_THROW_ON_ERROR),
+            )))];
+            $transaction = new InstalledArchiveTransaction($this->projects($wings, saved: true), $wings);
+            try {
+                $transaction->installOrUpdate($this->server(), Mockery::mock(DaemonFileRepository::class),
+                    ProjectType::Mod, $this->record(), $this->version(), $this->primaryFile());
+                self::assertSame(2, $attempts);
+            } catch (ProjectDownloadFailedException) {
+                self::assertSame(1, $attempts);
+            }
+            self::assertCount($attempts, $wings->pullUrls);
+        }
+    }
+
     #[TestWith([false])]
     #[TestWith([true])]
     public function test_verification_read_failure_never_redownloads_the_archive(bool $persistent): void

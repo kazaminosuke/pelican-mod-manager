@@ -59,11 +59,22 @@ class WingsRemoteFilesystem
         return is_array($stat) ? $stat : [];
     }
 
-    public static function isTransientTransferFailure(ConnectionException|RequestException $error): bool
+    public static function isTransientTransferFailure(ConnectionException|RequestException $error, bool $foregroundPull = false): bool
     {
-        // Do not immediately retry a rate limit or a permanent rejection.
-        return $error instanceof ConnectionException
-            || in_array($error->response->status(), [408, 500, 502, 503, 504], true);
+        if ($error instanceof ConnectionException) {
+            return true;
+        }
+
+        $status = $error->response->status();
+        if (in_array($status, [408, 500, 502, 503, 504], true)) {
+            return true;
+        }
+
+        // Stock Wings returns a single generic 400 for upstream transfer
+        // failures, including transient upstream errors. Its invalid
+        // destination, validation and download-limit errors are distinct.
+        return $foregroundPull && $status === 400 && $error->response->json('message')
+            === 'An error was encountered while trying to download this file. Please try again later.';
     }
 
     public function move(
