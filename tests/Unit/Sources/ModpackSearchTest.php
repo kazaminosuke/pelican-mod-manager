@@ -784,6 +784,37 @@ final class ModpackSearchTest extends TestCase
         self::assertSame([], $technicPage['hits'][0]['loaders']);
     }
 
+    public function test_technic_search_distinguishes_invalid_responses_from_no_matches(): void
+    {
+        $handler = Mockery::mock(ExceptionHandler::class);
+        $handler->shouldReceive('report')->times(3)->with(Mockery::type(ModpackException::class));
+        app()->instance(ExceptionHandler::class, $handler);
+        Http::fakeSequence('api.technicpack.net/search*')
+            ->push(['error' => 'Service busy'])
+            ->push(['modpacks' => (object) []])
+            ->push(['modpacks' => null])
+            ->push(['modpacks' => []])
+            ->push(['modpacks' => [['slug' => 'tekkit-2', 'name' => 'Tekkit 2']]]);
+        $catalog = new ModpackCatalog(
+            new ModrinthSource($this->cache(new CapturingExecutor())),
+            new CurseForgeSource($this->cache(new CapturingExecutor())),
+            new FtbModpackSource(), new TechnicModpackSource(), new AtlauncherModpackSource(),
+        );
+
+        for ($attempt = 0; $attempt < 3; $attempt++) {
+            $page = $catalog->searchPage(new Server(), ModpackProvider::Technic, 'tekkit', 1);
+            self::assertTrue($page['error'] ?? false);
+            self::assertSame([], $page['hits']);
+        }
+
+        $empty = $catalog->searchPage(new Server(), ModpackProvider::Technic, 'tekkit', 1);
+        self::assertFalse($empty['error'] ?? false);
+        self::assertSame([], $empty['hits']);
+        $recovered = $catalog->searchPage(new Server(), ModpackProvider::Technic, 'tekkit', 1);
+        self::assertFalse($recovered['error'] ?? false);
+        self::assertSame('tekkit-2', $recovered['hits'][0]['project_id']);
+    }
+
     public function test_curseforge_uses_the_official_endpoint_for_a_missing_archive_url(): void
     {
         Http::fake([
