@@ -261,6 +261,31 @@ class HangarSourceSearchCacheTest extends TestCase
         Http::assertSent(fn ($request): bool => $request->url() === 'https://hangar.papermc.io/api/v1/platforms/PAPER/versions');
     }
 
+    #[TestWith(['search', '/projects', false])]
+    #[TestWith(['versions', '/projects/Test/versions', false])]
+    #[TestWith(['search', '/projects', true])]
+    #[TestWith(['versions', '/projects/Test/versions', true])]
+    public function test_list_endpoints_do_not_treat_object_as_empty_list(string $operation, string $path, bool $malformed): void
+    {
+        Http::swap($factory = new Factory());
+        $factory->preventStrayRequests();
+        $factory->fake([
+            'https://hangar.papermc.io/api/v1'.$path.'?*' => $factory->response([
+                'result' => $malformed ? (object) [] : [],
+                'pagination' => ['count' => 0],
+            ]),
+        ]);
+        $cache = new LaravelCacheRepository(new ArrayStore());
+        $source = new HangarSource(new SourceCache($cache, new InstalledOperationManager($cache, app('config')),
+            Mockery::mock(SourceFetchExecutorInterface::class)));
+        $args = ['params' => ['limit' => 20], 'project_id' => 'Test', 'platform' => 'PAPER'];
+        if ($malformed) {
+            $this->expectExceptionMessage('Invalid Hangar');
+        }
+        $actual = $source->fetchSourceData(new SourceFetchSpec('hangar', $operation, $args), 5.0);
+        self::assertSame($operation === 'search' ? ['hits' => [], 'total_hits' => 0] : [], $actual);
+    }
+
     public function test_search_passes_supported_platform_version_category_tag_and_sort_filters(): void
     {
         $server = Mockery::mock(Server::class);
