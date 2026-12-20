@@ -398,6 +398,7 @@ return [
         'choose_egg_helper' => 'More than one egg could run this pack. Choose one of these compatible eggs.',
         'plan' => 'Provisioning plan',
         'plan_unavailable' => 'The modpack details could not be loaded.',
+        'no_releases' => 'No releases are listed for this modpack.',
         'catalog_search' => 'Search modpacks',
         'pack_selected' => 'Selected',
         'catalog_empty' => 'No modpacks match this search.',

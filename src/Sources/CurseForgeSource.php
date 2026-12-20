@@ -248,8 +248,15 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
             return [];
         }
 
-        $response = $this->getJson('/mods/'.$projectId.'/files', ['pageSize' => 30]);
-        $files = is_array($response['data'] ?? null) ? $response['data'] : [];
+        $response = $this->http(10.0)
+            ->throw()
+            ->get(self::BASE_URL.'/mods/'.$projectId.'/files', ['pageSize' => 30]);
+        $files = $response->json('data');
+        if (!is_array($files) || !array_is_list($files)
+            || ($files === [] && !is_array($response->object()->data ?? null))) {
+            throw new Exception('Invalid CurseForge modpack version list.');
+        }
+
         $choices = [];
         foreach (ModpackFileSelector::curseForgeZips($files) as $file) {
             if (ModpackFileSelector::isCurseForgeAdditionalFile($file)) {

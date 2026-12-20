@@ -10,6 +10,7 @@ use Kazaminosuke\ModManager\Enums\MinecraftLoader;
 use Kazaminosuke\ModManager\Enums\ModpackProvider;
 use Kazaminosuke\ModManager\Enums\ProjectSourceKey;
 use Kazaminosuke\ModManager\Exceptions\ModpackException;
+use Kazaminosuke\ModManager\Exceptions\VersionSelectionException;
 use Kazaminosuke\ModManager\Sources\AtlauncherModpackSource;
 use Kazaminosuke\ModManager\Sources\CurseForgeSource;
 use Kazaminosuke\ModManager\Sources\FtbModpackSource;
@@ -36,6 +37,10 @@ final class ModpackCatalog
     public const PAGE_SIZE = 20;
 
     public const CATALOG_PAGE_LIMIT = 500;
+
+    // Actual release and install-plan resolution are separate; this only
+    // smooths quick reopens without hiding newly published versions for long.
+    private const VERSION_LIST_TTL_SECONDS = 60;
 
     /** @return array<string, string> */
     public function providers(): array
@@ -312,16 +317,31 @@ final class ModpackCatalog
     public function versionList(string $selection): array
     {
         [$source, $projectId] = $this->splitSelection($selection);
-        if ($source === null) {
+        if ($source === null || ($source === ProjectSourceKey::CurseForge->value && !$this->curseForge->isConfigured())) {
             return [];
+        }
+
+        // Modrinth and CurseForge version selectors also render repeatedly
+        // across Livewire requests. Cache only short-lived public list data;
+        // the selected release and download are resolved again during planning.
+        $cacheKey = in_array($source, [ProjectSourceKey::Modrinth->value, ProjectSourceKey::CurseForge->value], true)
+            ? 'mod-manager:modpack-versions:v1:'.hash('sha256', $source.':'.$projectId)
+            : null;
+        if ($cacheKey !== null) {
+            try {
+                $cached = Cache::get($cacheKey);
+                if (is_array($cached) && $cached !== []) {
+                    return $cached;
+                }
+            } catch (Throwable $exception) {
+                report($exception);
+            }
         }
 
         try {
             $versions = match ($source) {
                 ProjectSourceKey::Modrinth->value => $this->modrinth->listModpackVersions($projectId),
-                ProjectSourceKey::CurseForge->value => $this->curseForge->isConfigured()
-                    ? $this->curseForge->listModpackVersions($projectId)
-                    : [],
+                ProjectSourceKey::CurseForge->value => $this->curseForge->listModpackVersions($projectId),
                 ModpackProvider::Ftb->value => $this->ftb->versions($projectId),
                 ModpackProvider::Technic->value => $this->technicVersions($projectId),
                 ModpackProvider::Atlauncher->value => $this->atlauncher->versions($projectId),
@@ -330,7 +350,7 @@ final class ModpackCatalog
         } catch (Throwable $exception) {
             report($exception);
 
-            return [];
+            throw new VersionSelectionException(VersionSelectionException::UNAVAILABLE, $exception);
         }
 
         $normalized = [];
@@ -364,6 +384,16 @@ final class ModpackCatalog
                     : null,
                 'featured' => (bool) ($version['featured'] ?? ($index === 0)),
             ];
+        }
+
+        // A provider failure or empty response must not evict or stand in
+        // for a useful recent list, and an empty list can be retried at once.
+        if ($cacheKey !== null && $normalized !== []) {
+            try {
+                Cache::put($cacheKey, $normalized, self::VERSION_LIST_TTL_SECONDS);
+            } catch (Throwable $exception) {
+                report($exception);
+            }
         }
 
         return $normalized;
