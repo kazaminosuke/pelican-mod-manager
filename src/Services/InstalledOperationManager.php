@@ -694,6 +694,42 @@ final class InstalledOperationManager
         }
     }
 
+    private function terminalAckKey(InstalledOperationState $state): string
+    {
+        return $this->cacheKey($state->serverId, $state->projectType, $state->operation).':ack:'.$state->terminalReceipt();
+    }
+
+    public function acknowledgeTerminal(InstalledOperationState $state): bool
+    {
+        // The browser may have read an older completion. Never delete the
+        // operation slot, which could already contain a newer queued job.
+        return $state->isFinished()
+            && $this->cache->add($this->terminalAckKey($state), true, self::CACHE_TTL_MINUTES * 60);
+    }
+
+    /**
+     * @param  list<InstalledOperationState|null>  $states
+     * @return list<InstalledOperationState|null>
+     */
+    public function withoutAcknowledgedTerminals(array $states): array
+    {
+        $keys = [];
+        foreach ($states as $index => $state) {
+            if ($state?->isFinished()) {
+                $keys[$index] = $this->terminalAckKey($state);
+            }
+        }
+
+        $handled = $keys === [] ? [] : $this->cache->many(array_values($keys));
+        foreach ($keys as $index => $key) {
+            if (($handled[$key] ?? false) === true) {
+                $states[$index] = null;
+            }
+        }
+
+        return $states;
+    }
+
     public function forget(
         Server|int $server,
         ProjectType $projectType,
