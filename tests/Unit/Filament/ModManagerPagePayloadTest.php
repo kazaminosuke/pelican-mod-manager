@@ -197,6 +197,12 @@ final class TestableModManagerPage extends ModManagerPage
 
     public ?string $peekedEnrichmentSignatureForTest = null;
 
+    /** @param array<string, mixed> $record */
+    public function uninstallFilenameForTest(Server $server, DaemonFileRepository $files, array $record): string
+    {
+        return $this->getUninstallFilename($server, $files, ProjectType::Plugin, ProjectSourceKey::GitHubReleases, $record);
+    }
+
     public function currentInstalledModForOperationForTest(Server $server, DaemonFileRepository $files, ProjectType $type, string $projectId, ProjectSourceKey $source): ?array
     {
         return $this->getCurrentInstalledModForOperation($server, $files, $type, $projectId, $source);
@@ -653,6 +659,50 @@ class ModManagerPagePayloadTest extends TestCase
             );
 
             self::assertSame('old.jar', $installed['filename']);
+        } finally {
+            Facade::clearResolvedInstance(InstalledProjectService::class);
+            Container::setInstance($previousContainer);
+            Facade::setFacadeApplication($previousFacadeApplication);
+        }
+    }
+
+    public function test_uninstall_resolves_current_archive_and_protects_newly_tracked_files(): void
+    {
+        $previousContainer = Container::getInstance();
+        $previousFacadeApplication = Facade::getFacadeApplication();
+        $container = new Container();
+        $service = Mockery::mock(InstalledProjectService::class);
+        $server = new Server();
+        $files = Mockery::mock(DaemonFileRepository::class);
+        $document = InstalledMetadataDocument::fromArray(['schema_version' => 2, 'installed_mods' => [[
+            'project_id' => 'project',
+            'project_slug' => 'project',
+            'project_title' => 'Project',
+            'version_id' => 'new',
+            'version_number' => '2.0.0',
+            'filename' => 'New.jar',
+            'installed_at' => '2026-08-01T00:00:00Z',
+            'source' => ProjectSourceKey::GitHubReleases->value,
+        ]]]);
+        self::assertNotNull($document);
+        $service->shouldReceive('getInstalledMetadataReadResult')
+            ->times(3)
+            ->with($server, $files, ProjectType::Plugin)
+            ->andReturn(new InstalledMetadataReadResult($document, InstalledMetadataReadStatus::Current));
+        $container->instance(InstalledProjectService::class, $service);
+        Container::setInstance($container);
+        Facade::setFacadeApplication($container);
+
+        try {
+            $page = new TestableModManagerPage();
+            self::assertSame('New.jar', $page->uninstallFilenameForTest($server, $files, [
+                'project_id' => 'project', 'filename' => 'old.jar',
+            ]));
+            self::assertSame('Custom.jar', $page->uninstallFilenameForTest($server, $files, [
+                'title' => 'Custom.jar', 'untracked' => true,
+            ]));
+            $this->expectExceptionMessage('This file is now tracked.');
+            $page->uninstallFilenameForTest($server, $files, ['title' => 'New.jar', 'untracked' => true]);
         } finally {
             Facade::clearResolvedInstance(InstalledProjectService::class);
             Container::setInstance($previousContainer);
