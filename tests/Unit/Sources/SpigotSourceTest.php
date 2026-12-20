@@ -30,6 +30,7 @@ use Kazaminosuke\ModManager\Support\SourceCache;
 use Kazaminosuke\ModManager\Support\SourceFetchSpec;
 use Kazaminosuke\ModManager\Support\SpigotFileIndex;
 use Mockery;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 class SpigotSourceTest extends TestCase
@@ -252,6 +253,63 @@ class SpigotSourceTest extends TestCase
         self::assertSame('https://www.spigotmc.org/data/resource_icons/vault.jpg', $cached['hits'][0]['icon_url']);
         self::assertSame(14, $cached['hits'][0]['downloads']);
         Http::assertSentCount(2);
+    }
+
+    #[TestWith([true])]
+    #[TestWith([false])]
+    public function test_stale_spiget_details_are_rechecked_without_hiding_unconfirmed_rows(bool $wasExternal): void
+    {
+        $cache = new LaravelCacheRepository(new ArrayStore());
+        $source = $this->sourceWithExecutor($cache);
+        $server = Mockery::mock(Server::class);
+
+        $hosted = $this->spigetResource(42, 'Changing Plugin', ['1.21']);
+        $external = [
+            ...$hosted,
+            'external' => true,
+            'file' => ['type' => 'external', 'externalUrl' => 'https://example.test/releases'],
+        ];
+        Http::fake([
+            'api.spiget.org/v2/resources/for/*' => Http::response([
+                'match' => [
+                    ['id' => 42, 'name' => 'Changing Plugin', 'testedVersions' => ['1.21']],
+                    ['id' => 43, 'name' => 'Stable Plugin', 'testedVersions' => ['1.21']],
+                ],
+            ], 200, ['X-Total' => '2']),
+            'api.spiget.org/v2/resources/42?*' => Http::sequence()
+                ->push($wasExternal ? $external : $hosted)
+                ->push(null, 503)
+                ->push($wasExternal ? $hosted : $external),
+            'api.spiget.org/v2/resources/43?*' => Http::sequence()
+                ->push($this->spigetResource(43, 'Stable Plugin', ['1.21'])),
+        ]);
+
+        $filters = ['versions' => ['1.21']];
+        $first = $source->search($server, ProjectType::Plugin, filters: $filters);
+        self::assertSame($wasExternal ? ['43'] : ['42', '43'], array_column($first['hits'], 'project_id'));
+        Http::assertSentCount(3);
+
+        // A different sort misses the catalog cache, but still shares
+        // detail entries. Age only ID 42 so ID 43 must never be refetched.
+        $detail = new SourceFetchSpec('spigot', 'spiget_detail', ['project_id' => '42', 'schema' => 6]);
+        $stored = $cache->get($detail->cacheKey());
+        self::assertIsArray($stored);
+        $stored['fresh_until'] = time() - 1;
+        $cache->put($detail->cacheKey(), $stored, 3600);
+
+        $otherSort = $filters + ['sort' => 'newest'];
+        $retryable = $source->search($server, ProjectType::Plugin, filters: $otherSort);
+        self::assertSame(['42', '43'], array_column($retryable['hits'], 'project_id'));
+        self::assertSame($wasExternal ? null : $hosted['downloads'], $retryable['hits'][0]['downloads']);
+        self::assertFalse($source->hasFreshCachedSearch($server, ProjectType::Plugin, 1, filters: $otherSort));
+        Http::assertSentCount(5);
+
+        self::assertTrue($source->warmSearch($server, ProjectType::Plugin, 1, filters: $otherSort));
+        $refreshed = $source->search($server, ProjectType::Plugin, filters: $otherSort);
+        self::assertSame($wasExternal ? ['42', '43'] : ['43'], array_column($refreshed['hits'], 'project_id'));
+        self::assertSame(2, $refreshed['total_hits']);
+        self::assertTrue($source->hasFreshCachedSearch($server, ProjectType::Plugin, 1, filters: $otherSort));
+        Http::assertSentCount(7);
     }
 
     public function test_version_without_any_tested_resource_is_an_empty_catalog(): void

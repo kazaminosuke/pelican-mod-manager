@@ -742,11 +742,19 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
         $resolved = [];
         $missingIds = [];
         foreach ($this->sourceCache->peekMany($detailSpecs) as $projectId => $peeked) {
-            if (is_array($peeked['data'])) {
-                $resolved[(string) $projectId] = $peeked['data'];
-            } else {
-                $missingIds[] = (string) $projectId;
+            $detail = $peeked['data'];
+            if (is_array($detail) && $peeked['fresh']) {
+                $resolved[(string) $projectId] = $detail;
+
+                continue;
             }
+
+            // Old statistics can be shown during an outage, but an expired
+            // exclusion must not hide an otherwise matching compact row.
+            if (is_array($detail) && ($detail['excluded'] ?? false) !== true) {
+                $resolved[(string) $projectId] = $detail;
+            }
+            $missingIds[] = (string) $projectId;
         }
 
         $hadFailure = false;
@@ -807,6 +815,9 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
                     }
 
                     if ($response instanceof Response && $response->status() === 404) {
+                        // Keep the compact result, but not its outdated detail.
+                        unset($resolved[$projectId]);
+
                         continue;
                     }
 
