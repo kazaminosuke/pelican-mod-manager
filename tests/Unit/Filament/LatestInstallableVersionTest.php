@@ -9,6 +9,7 @@ use Kazaminosuke\ModManager\Contracts\SourceFetchAuthoritativeInterface;
 use Kazaminosuke\ModManager\Enums\ProjectType;
 use Kazaminosuke\ModManager\Exceptions\DownloadUnavailableException;
 use Kazaminosuke\ModManager\Filament\Server\Pages\ModManagerPage;
+use Kazaminosuke\ModManager\Sources\SpigotSource;
 use Mockery;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
@@ -59,6 +60,27 @@ final class LatestInstallableVersionTest extends TestCase
         $version = (new LatestInstallableVersionPage())->latestInstallableVersionForTest($source, '50');
 
         self::assertSame('3', $version['id']);
+    }
+
+    public function test_latest_spigot_failure_keeps_the_exact_manual_download_link(): void
+    {
+        $source = Mockery::mock(SpigotSource::class);
+        $url = 'https://www.spigotmc.org/resources/50/download?version=3';
+        $source->shouldReceive('getVersionsAuthoritatively')->once()->andReturn([[
+            'id' => '3',
+            'version_number' => '1.2.0',
+            'files' => [],
+            'download_unavailable' => DownloadUnavailableException::UPDATE_REQUESTED,
+            'manual_download_url' => $url,
+        ]]);
+
+        try {
+            (new LatestInstallableVersionPage())->latestInstallableVersionForTest($source, '50');
+            self::fail('The automatically unavailable file must not be installed.');
+        } catch (DownloadUnavailableException $exception) {
+            self::assertSame(DownloadUnavailableException::UPDATE_REQUESTED, $exception->reason());
+            self::assertSame($url, $exception->manualDownloadUrl);
+        }
     }
 
     public function test_source_failure_is_not_reported_as_no_compatible_versions(): void

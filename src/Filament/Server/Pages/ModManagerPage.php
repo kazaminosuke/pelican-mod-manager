@@ -2226,7 +2226,13 @@ class ModManagerPage extends Page implements HasTable
         }
 
         if (count($blocked) === 1) {
-            throw new DownloadUnavailableException((string) array_key_first($blocked));
+            $manualDownloadUrl = $source instanceof SpigotSource && count($versions) === 1
+                ? ($versions[0]['manual_download_url'] ?? null)
+                : null;
+            throw new DownloadUnavailableException(
+                (string) array_key_first($blocked),
+                is_string($manualDownloadUrl) ? $manualDownloadUrl : null,
+            );
         }
 
         throw new VersionSelectionException(VersionSelectionException::NO_FILE);

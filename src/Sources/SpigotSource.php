@@ -1595,6 +1595,10 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
             return $version;
         }
 
+        // Automatic CDN delivery is unavailable, but the browser can still
+        // open the official page for the exact, already resolved release.
+        $officialUrl = $this->officialDownloadUrl($resourceId, (string) ($version['id'] ?? ''));
+        $manualVersion = $officialUrl === null ? $version : $version + ['manual_download_url' => $officialUrl];
         if ($probe === 'not_found') {
             $updateResult = $this->requestSpigetUpdate($resourceId, $deadline);
             if ($updateResult === 'updated') {
@@ -1606,25 +1610,25 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
                     return $version;
                 }
 
-                return $this->withoutDownloadUrl($version, DownloadUnavailableException::UPDATE_REQUESTED);
+                return $this->withoutDownloadUrl($manualVersion, DownloadUnavailableException::UPDATE_REQUESTED);
             }
 
             if ($updateResult === 'queued') {
-                return $this->withoutDownloadUrl($version, DownloadUnavailableException::UPDATE_REQUESTED);
+                return $this->withoutDownloadUrl($manualVersion, DownloadUnavailableException::UPDATE_REQUESTED);
             }
 
             if ($updateResult === 'rate_limited') {
-                return $this->withoutDownloadUrl($version, DownloadUnavailableException::RATE_LIMITED);
+                return $this->withoutDownloadUrl($manualVersion, DownloadUnavailableException::RATE_LIMITED);
             }
 
-            return $this->withoutDownloadUrl($version, DownloadUnavailableException::FETCH_FAILED);
+            return $this->withoutDownloadUrl($manualVersion, DownloadUnavailableException::FETCH_FAILED);
         }
 
         if ($probe === 'rate_limited') {
-            return $this->withoutDownloadUrl($version, DownloadUnavailableException::RATE_LIMITED);
+            return $this->withoutDownloadUrl($manualVersion, DownloadUnavailableException::RATE_LIMITED);
         }
 
-        return $this->withoutDownloadUrl($version, DownloadUnavailableException::FETCH_FAILED);
+        return $this->withoutDownloadUrl($manualVersion, DownloadUnavailableException::FETCH_FAILED);
     }
 
     /**
