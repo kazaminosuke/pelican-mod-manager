@@ -126,17 +126,14 @@ final class ResourcePackService
             $metadata['sha1'],
         );
 
-        $this->writeProperties($repository, $newProperties);
+        $this->writeContents($repository, 'server.properties', $newProperties);
 
         try {
             $content = json_encode(
                 $metadata,
                 JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR,
             );
-            $this->assertSuccessful(
-                $repository->putContent(self::METADATA_FILENAME, $content),
-                self::METADATA_FILENAME,
-            );
+            $this->writeContents($repository, self::METADATA_FILENAME, $content);
         } catch (Throwable $exception) {
             try {
                 $this->assertSuccessful($repository->putContent('server.properties', $oldProperties), 'server.properties rollback');
@@ -170,13 +167,10 @@ final class ResourcePackService
         }
         $newProperties = ServerProperties::withResourcePack($oldProperties, null, null);
 
-        $this->writeProperties($repository, $newProperties);
+        $this->writeContents($repository, 'server.properties', $newProperties);
 
         try {
-            $this->assertSuccessful(
-                $repository->deleteFiles('/', [self::METADATA_FILENAME]),
-                self::METADATA_FILENAME,
-            );
+            $this->deleteMetadata($repository);
         } catch (Throwable $exception) {
             try {
                 $this->assertSuccessful($repository->putContent('server.properties', $oldProperties), 'server.properties rollback');
@@ -349,21 +343,42 @@ final class ResourcePackService
         return $metadata;
     }
 
-    private function writeProperties(DaemonFileRepository $repository, string $properties): void
+    private function writeContents(DaemonFileRepository $repository, string $path, string $contents): void
     {
         try {
-            $this->assertSuccessful($repository->putContent('server.properties', $properties), 'server.properties');
+            $this->assertSuccessful($repository->putContent($path, $contents), $path);
         } catch (ConnectionException $error) {
-            // Wings may have written the file before the response was lost.
-            // Do not repeat the write or commit metadata for unknown settings.
+            // A lost response does not say whether Wings applied the write.
+            // Read back the exact bytes once, never repeat the PUT blindly.
             try {
-                $saved = $repository->getContent('server.properties');
+                $saved = $repository->getContent($path);
             } catch (Exception) {
                 throw $error;
             }
-            if ($saved !== $properties) {
+            if ($saved !== $contents) {
                 throw $error;
             }
+        }
+    }
+
+    private function deleteMetadata(DaemonFileRepository $repository): void
+    {
+        try {
+            $this->assertSuccessful(
+                $repository->deleteFiles('/', [self::METADATA_FILENAME]),
+                self::METADATA_FILENAME,
+            );
+        } catch (ConnectionException $error) {
+            try {
+                $repository->getContent(self::METADATA_FILENAME);
+            } catch (FileNotFoundException) {
+                // Deletion completed; do not restore an active pack without
+                // its metadata just because the acknowledgement was lost.
+                return;
+            } catch (Exception) {
+                throw $error;
+            }
+            throw $error;
         }
     }
 

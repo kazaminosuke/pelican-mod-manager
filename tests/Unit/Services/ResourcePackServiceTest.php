@@ -113,6 +113,80 @@ final class ResourcePackServiceTest extends TestCase
         self::assertSame('pack-id', $metadata['project_id']);
     }
 
+    public function test_lost_metadata_write_acknowledgement_does_not_undo_a_completed_install(): void
+    {
+        $server = new Server();
+        $repository = Mockery::mock(DaemonFileRepository::class);
+        $ok = new Response(new PsrResponse(204));
+        $metadataBytes = null;
+        $repository->shouldReceive('setServer')->twice()->with($server)->andReturnSelf();
+        $repository->shouldReceive('getContent')->twice()->with(ResourcePackService::METADATA_FILENAME)
+            ->andReturnUsing(static function () use (&$metadataBytes): string {
+                return $metadataBytes ?? throw new FileNotFoundException('missing');
+            });
+        $repository->shouldReceive('getContent')->once()->with('server.properties')->andReturn('motd=Example
+');
+        $repository->shouldReceive('putContent')->once()->with('server.properties', Mockery::type('string'))->andReturn($ok);
+        $repository->shouldReceive('putContent')->once()->with(ResourcePackService::METADATA_FILENAME, Mockery::type('string'))
+            ->andReturnUsing(static function (string $path, string $content) use (&$metadataBytes): never {
+                $metadataBytes = $content;
+                throw new ConnectionException('lost metadata write acknowledgement');
+            });
+
+        $installed = (new ResourcePackService())->installOrUpdate(
+            $server, $repository,
+            ['source' => 'modrinth', 'project_id' => 'pack-id', 'slug' => 'pack', 'title' => 'Pack'],
+            ['id' => 'selected', 'version_number' => '2.0'],
+            ['filename' => 'pack.zip', 'url' => 'https://example.test/pack.zip', 'hashes' => ['sha1' => str_repeat('a', 40)]],
+            null,
+        );
+
+        self::assertSame('selected', $installed['version_id']);
+    }
+
+    #[TestWith([true])]
+    #[TestWith([false])]
+    public function test_lost_delete_acknowledgement_does_not_reenable_a_removed_resource_pack(bool $removed): void
+    {
+        $server = new Server();
+        $repository = Mockery::mock(DaemonFileRepository::class);
+        $ok = new Response(new PsrResponse(204));
+        $sha1 = str_repeat('a', 40);
+        $old = "motd=Keep
+resource-pack=https://example.test/pack.zip
+resource-pack-sha1=$sha1
+";
+        $metadataBytes = json_encode([
+            'schema_version' => 1, 'source' => 'modrinth', 'project_id' => 'id', 'project_slug' => 'pack',
+            'project_title' => 'Test', 'version_id' => 'v1', 'version_number' => '1',
+            'filename' => 'pack.zip', 'url' => 'https://example.test/pack.zip', 'sha1' => $sha1,
+            'installed_at' => '2026-07-01T00:00:00Z',
+        ], JSON_THROW_ON_ERROR);
+        $repository->shouldReceive('setServer')->twice()->with($server)->andReturnSelf();
+        $repository->shouldReceive('getContent')->twice()->with(ResourcePackService::METADATA_FILENAME)
+            ->andReturnUsing(static function () use (&$metadataBytes): string {
+                return $metadataBytes ?? throw new FileNotFoundException('missing');
+            });
+        $repository->shouldReceive('getContent')->once()->with('server.properties')->andReturn($old);
+        $repository->shouldReceive('putContent')->once()->ordered()->with('server.properties', Mockery::on(
+            static fn (string $content): bool => str_contains($content, 'motd=Keep') && !str_contains($content, 'example.test'),
+        ))->andReturn($ok);
+        $repository->shouldReceive('deleteFiles')->once()->ordered()->with('/', [ResourcePackService::METADATA_FILENAME])
+            ->andReturnUsing(static function () use ($removed, &$metadataBytes): never {
+                if ($removed) {
+                    $metadataBytes = null;
+                }
+                throw new ConnectionException('lost delete acknowledgement');
+            });
+        if (!$removed) {
+            $repository->shouldReceive('putContent')->once()->ordered()->with('server.properties', $old)->andReturn($ok);
+            $this->expectException(ConnectionException::class);
+        }
+
+        (new ResourcePackService())->uninstall($server, $repository, 'modrinth', 'id');
+        self::assertNull($metadataBytes);
+    }
+
     public function test_active_pack_tracks_external_server_properties_changes_without_fetching_a_url(): void
     {
         $server = new Server();
