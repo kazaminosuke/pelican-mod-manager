@@ -376,6 +376,44 @@ final class ModpackRegressionTest extends TestCase
         $runtime->assertInstalled($server, $repo, 'fabric', '1.21.11', '0.18.4', []);
     }
 
+    #[DataProvider('startupJarCommands')]
+    public function test_runtime_checks_the_actual_startup_jar_argument(string $startup, bool $matches): void
+    {
+        $wings = new DeploymentWings();
+        $library = 'libraries/net/fabricmc/fabric-loader/0.18.4/fabric-loader-0.18.4.jar';
+        $launcher = $this->zip(['META-INF/MANIFEST.MF' => "Main-Class: net.fabricmc.loader.impl.launch.server.FabricServerLauncher\r\nClass-Path: $library\r\n",
+        ]);
+        try {
+            $wings->files = ['server.jar' => (string) file_get_contents($launcher),
+                $library => "PK\x03\x04", 'minecraft-server.jar' => "PK\x03\x04"];
+        } finally {
+            unlink($launcher);
+        }
+
+        $server = (new Server())->forceFill(['startup' => $startup]);
+        if (!$matches) {
+            $this->expectException(ModpackException::class);
+            $this->expectExceptionMessage('does not expose a verifiable startup JAR');
+        }
+
+        (new ModpackRuntime($wings))->assertInstalled(
+            $server, $this->createStub(DaemonFileRepository::class), 'fabric', '26.1', '0.18.4', [],
+        );
+        self::assertTrue($matches);
+    }
+
+    public static function startupJarCommands(): array
+    {
+        return [
+            ['java -jar server.jar nogui', true],
+            ['java -Xmx2G -jar "server.jar" nogui', true],
+            ["java -jar './server.jar' nogui", true],
+            ['java -jar "./{{SERVER_JARFILE}}" nogui', true],
+            ['java -jar server.jar.backup nogui', false],
+            ['java -jar other.jar --log={{SERVER_JARFILE}}', false],
+        ];
+    }
+
     public function test_quilt_launcher_mappings_must_match_minecraft(): void
     {
         $wings = new DeploymentWings();

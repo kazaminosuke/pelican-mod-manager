@@ -39,7 +39,7 @@ final class ModpackRuntime
         }
 
         if (!is_string($jar) || ModpackPaths::safeRelative($jar) !== $jar || str_contains($jar, '/')
-            || ($startup !== '' && !str_contains($startup, '{{SERVER_JARFILE}}') && !str_contains($startup, '-jar '.$jar))) {
+            || ($startup !== '' && !$this->matchesStartupJar($startup, $jar))) {
             throw new ModpackException('The Egg does not expose a verifiable startup JAR for this release.');
         }
         $entry = match ($loader) {
@@ -94,6 +94,25 @@ final class ModpackRuntime
             $this->requireJar($repo, $server, $intermediary);
         }
         $this->requireJar($repo, $server, 'minecraft-server.jar');
+    }
+
+    private function matchesStartupJar(string $startup, string $jar): bool
+    {
+        // Compare an entire -jar argument, not a filename prefix or a
+        // SERVER_JARFILE placeholder appearing in an unrelated option.
+        $pattern = <<<'REGEX'
+            ~(?:^|\s)-jar\s+(?:"([^"]*)"|'([^']*)'|([^\s"';&|<>]+))(?=\s|[;&|<>]|$)~
+            REGEX;
+        if (preg_match($pattern, $startup, $operand, PREG_UNMATCHED_AS_NULL) !== 1) {
+            return false;
+        }
+
+        $path = $operand[1] ?? $operand[2] ?? $operand[3] ?? '';
+        if (str_starts_with($path, './')) {
+            $path = substr($path, 2);
+        }
+
+        return in_array($path, [$jar, '{{SERVER_JARFILE}}'], true);
     }
 
     private function assertForgeArgumentFile(Server $server, DaemonFileRepository $repo, string $loader, string $minecraft, ?string $build, string $startup): void
