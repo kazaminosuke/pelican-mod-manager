@@ -3736,9 +3736,24 @@ class ModManagerPage extends Page implements HasTable
                                 $sectionIconColor = null;
                             }
 
+                            $headerActions = [$headerAction];
+                            if ($blockMessage !== null && ($versionData['id'] ?? null) !== $installedVersionId) {
+                                $officialPage = $this->getExternalProjectUrl($record);
+                                $id = (string) ($versionData['id'] ?? '');
+                                if ($officialPage !== null && $sourceKey === ProjectSourceKey::CurseForge->value
+                                    && preg_match('/^[1-9][0-9]{0,9}$/D', $id) === 1) {
+                                    $officialPage .= '/files/'.$id;
+                                }
+                                if ($officialPage !== null) {
+                                    $headerActions[] = Action::make('manual_download_'.$versionIndex)
+                                        ->label(trans('pelican-mod-manager::strings.notifications.open_download_source'))
+                                        ->url($officialPage)->openUrlInNewTab();
+                                }
+                            }
+
                             $section = Section::make($versionData['version_number'] ?? '')
                                 ->description($blockMessage)
-                                ->headerActions([$headerAction])
+                                ->headerActions($headerActions)
                                 ->schema($sectionComponents)
                                 ->collapsible()
                                 ->collapsed(!($versionData['featured'] ?? false));

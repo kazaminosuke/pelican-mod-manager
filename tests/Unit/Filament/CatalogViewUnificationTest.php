@@ -3,6 +3,7 @@
 namespace Kazaminosuke\ModManager\Tests\Unit\Filament;
 
 use App\Enums\ServerState;
+use App\Filament\Server\Resources\Files\Pages\ListFiles;
 use App\Models\Egg;
 use App\Models\Server;
 use App\Models\User;
@@ -11,6 +12,7 @@ use BladeUI\Icons\Factory as BladeIconsFactory;
 use DOMDocument;
 use DOMElement;
 use DOMXPath;
+use Filament\Actions\Action;
 use Filament\Facades\Filament;
 use Filament\Notifications\Notification;
 use Filament\Support\Facades\FilamentView;
@@ -18,6 +20,7 @@ use Filament\Tables\Table;
 use Filament\Tables\View\TablesRenderHook;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Foundation\Testing\TestCase;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cookie;
@@ -29,6 +32,7 @@ use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Facades\View;
 use Kazaminosuke\ModManager\Enums\ModpackProvider;
 use Kazaminosuke\ModManager\Enums\ProjectType;
+use Kazaminosuke\ModManager\Exceptions\ProjectDownloadFailedException;
 use Kazaminosuke\ModManager\Filament\Components\ModpackCatalogTable;
 use Kazaminosuke\ModManager\Filament\Server\Pages\MinecraftDatapackPage;
 use Kazaminosuke\ModManager\Filament\Server\Pages\MinecraftResourcePackPage;
@@ -603,6 +607,38 @@ final class CatalogViewUnificationTest extends TestCase
         self::assertStringContainsString($selectedUrl, $contents['server.properties']);
     }
 
+    public function test_a_failed_catalog_install_offers_selected_direct_download_before_provider_page(): void
+    {
+        config(['pelican-mod-manager.latest_minecraft_version' => '1.21.4']);
+        $this->fakeCatalogSources();
+        $direct = 'https://example.test/selected.jar';
+        Http::fake(['api.modrinth.com/v2/project/AANobbMI/version*' => Http::response([[
+            'id' => 'selected', 'version_number' => '0.6.0', 'loaders' => ['fabric'], 'game_versions' => ['1.21.4'],
+            'files' => [['filename' => 'sodium.jar', 'url' => $direct]],
+        ]])]);
+        $this->bindStubDaemonFileRepository();
+        $this->configureServerPanelFor(ProjectType::Mod);
+
+        $archive = $this->createMock(InstalledArchiveTransaction::class);
+        $archive->expects(self::once())->method('installOrUpdate')->willThrowException(
+            new ProjectDownloadFailedException($direct, new ConnectionException('Wings unavailable')),
+        );
+        $this->app->instance(InstalledArchiveTransaction::class, $archive);
+
+        Livewire::test(ModManagerPage::class)->set('activeTab', 'modrinth')->call('loadTable')
+            ->callTableAction('install_latest', '0')->assertNotified(Notification::make()
+            ->title(trans('pelican-mod-manager::strings.notifications.install_failed'))
+            ->body(trans('pelican-mod-manager::strings.notifications.download_unavailable_fetch_failed'))
+            ->warning()->persistent()->actions([
+                    Action::make('download_selected_file')->label(trans('pelican-mod-manager::strings.notifications.download_selected_file'))
+                        ->url($direct)->openUrlInNewTab(),
+                    Action::make('open_download_source')->label(trans('pelican-mod-manager::strings.notifications.open_download_source'))
+                        ->url('https://modrinth.com/mod/sodium')->openUrlInNewTab(),
+                    Action::make('open_files')->label(trans('pelican-mod-manager::strings.curseforge_manual.open_files'))
+                        ->url(ListFiles::getUrl()),
+                ]));
+    }
+
     public function test_version_dialog_preserves_curseforge_distribution_restrictions_and_rejects_non_jars(): void
     {
         config(['pelican-mod-manager.latest_minecraft_version' => '1.21.4']);
@@ -623,6 +659,10 @@ final class CatalogViewUnificationTest extends TestCase
         self::assertStringContainsString(trans('pelican-mod-manager::strings.notifications.download_unavailable_distribution'), $html);
         self::assertStringContainsString(trans('pelican-mod-manager::strings.notifications.download_unavailable_unsupported_file'), $html);
         self::assertSame(2, $this->xpathFor($html)->query('//button[@aria-label="Install" and @disabled]')?->length);
+        $manualLinks = $this->xpathFor($html)->query('//a[contains(@href, "curseforge.com/minecraft/bukkit-plugins/") and contains(@href, "/files/")]');
+        self::assertSame(2, $manualLinks?->length);
+        self::assertStringEndsWith('/files/1', $manualLinks?->item(0)?->attributes?->getNamedItem('href')?->nodeValue ?? '');
+        self::assertStringEndsWith('/files/2', $manualLinks?->item(1)?->attributes?->getNamedItem('href')?->nodeValue ?? '');
 
         $page->unmountAction();
         $page->callTableAction('install_latest', '0');
