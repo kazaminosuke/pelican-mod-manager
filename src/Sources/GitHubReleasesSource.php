@@ -485,6 +485,7 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
     protected function fetchProjectsByIdsWithPool(array $projectIds, ?float $timeoutSeconds = null): array
     {
         $repositories = [];
+        $keysByProject = [];
 
         foreach ($projectIds as $projectId) {
             $projectId = (string) $projectId;
@@ -495,7 +496,9 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
             }
 
             [$owner, $name] = array_map('strtolower', $repo);
-            $repositories[$projectId] = ['owner' => $owner, 'name' => $name];
+            $repositoryKey = $owner.'/'.$name;
+            $keysByProject[$projectId] = $repositoryKey;
+            $repositories[$repositoryKey] = ['owner' => $owner, 'name' => $name];
         }
 
         if ($repositories === []) {
@@ -573,7 +576,15 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
             }
         }
 
-        return $resolved;
+        // Callers index project metadata by the original requested ID.
+        $projects = [];
+        foreach ($keysByProject as $projectId => $repositoryKey) {
+            if (isset($resolved[$repositoryKey])) {
+                $projects[$projectId] = $resolved[$repositoryKey];
+            }
+        }
+
+        return $projects;
     }
 
     /**
