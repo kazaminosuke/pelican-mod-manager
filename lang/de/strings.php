@@ -174,6 +174,7 @@ return [
         'view_all' => 'Alle',
         'view_installed' => 'Installiert',
         'mod_unavailable' => 'Dieses Element ist bei seiner Quelle nicht mehr verfügbar',
+        'catalog_unavailable' => 'Der Projektkatalog konnte nicht geladen werden.',
         'source_not_configured_heading' => 'Nicht konfiguriert',
         'source_not_configured' => 'Diese Quelle muss zuerst in den Plugin-Einstellungen konfiguriert werden.',
         'github_repo_label' => 'GitHub-Repository',
