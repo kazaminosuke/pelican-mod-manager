@@ -6,6 +6,7 @@ use Closure;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Kazaminosuke\ModManager\Enums\ProjectType;
 use Kazaminosuke\ModManager\Exceptions\InstalledOperationBusyException;
+use Throwable;
 
 /**
  * Atomic exclusive lease for mutating installed-file operations on one
@@ -238,7 +239,14 @@ final class InstalledOperationLease
         try {
             return $callback();
         } finally {
-            $this->release($serverId, $type, $token);
+            try {
+                $this->release($serverId, $type, $token);
+            } catch (Throwable $releaseError) {
+                // A cache failure after the callback cannot change what was
+                // committed. Preserve the result (or its original exception);
+                // the lease TTL recovers the abandoned token.
+                report($releaseError);
+            }
         }
     }
 

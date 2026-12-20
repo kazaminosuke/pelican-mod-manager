@@ -5,9 +5,12 @@ namespace Kazaminosuke\ModManager\Tests\Unit\Support;
 use Exception;
 use Illuminate\Cache\ArrayStore;
 use Illuminate\Cache\Repository;
+use Illuminate\Container\Container;
+use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Support\Carbon;
 use Kazaminosuke\ModManager\Enums\ProjectType;
 use Kazaminosuke\ModManager\Support\InstalledOperationLease;
+use Mockery;
 use PHPUnit\Framework\TestCase;
 
 class InstalledOperationLeaseTest extends TestCase
@@ -43,6 +46,45 @@ class InstalledOperationLeaseTest extends TestCase
         }
 
         self::assertFalse($leases->isHeld(7, ProjectType::Mod));
+    }
+
+    public function test_release_failure_preserves_the_operation_result_and_original_error(): void
+    {
+        $releaseError = new Exception('The lease cache has gone offline');
+        $cache = new class(new ArrayStore(), $releaseError) extends Repository
+        {
+            public function __construct(ArrayStore $store, private readonly Exception $releaseError)
+            {
+                parent::__construct($store);
+            }
+
+            public function forget($key): bool
+            {
+                throw $this->releaseError;
+            }
+        };
+        $leases = new InstalledOperationLease($cache);
+        $previous = Container::getInstance();
+        $container = new Container();
+        $handler = Mockery::mock(ExceptionHandler::class);
+        $handler->shouldReceive('report')->with($releaseError)->twice();
+        $container->instance(ExceptionHandler::class, $handler);
+        Container::setInstance($container);
+
+        try {
+            self::assertSame('committed', $leases->run(7, ProjectType::Mod, InstalledOperationLease::OPERATION_INSTALL, fn (): string => 'committed'));
+
+            $operationError = new Exception('Wings file download error');
+            try {
+                $leases->run(8, ProjectType::Mod, InstalledOperationLease::OPERATION_UPDATE, fn () => throw $operationError);
+                self::fail('The operation error must propagate.');
+            } catch (Exception $caught) {
+                self::assertSame($operationError, $caught);
+            }
+        } finally {
+            Container::setInstance($previous);
+            Mockery::close();
+        }
     }
 
     public function test_multi_type_acquire_rolls_back_earlier_claims_when_a_later_type_is_busy(): void
