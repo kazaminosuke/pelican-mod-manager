@@ -713,7 +713,14 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
     protected function normalizeVersion(array $release): ?array
     {
         $assets = collect($release['assets'] ?? [])
-            ->filter(fn ($asset) => is_array($asset) && str_ends_with(strtolower($asset['name'] ?? ''), '.jar'))
+            ->filter(fn ($asset) => is_array($asset)
+                && is_string($asset['name'] ?? null)
+                && str_ends_with(strtolower($asset['name']), '.jar')
+                && is_string($asset['browser_download_url'] ?? null)
+                && $asset['browser_download_url'] !== ''
+                // GitHub can leave a zero-byte "starter" asset after a failed upload.
+                && ($asset['state'] ?? 'uploaded') === 'uploaded'
+                && (!is_int($asset['size'] ?? null) || $asset['size'] > 0))
             ->values();
 
         if ($assets->isEmpty()) {
@@ -731,7 +738,8 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
             return [
                 'primary' => $index === 0,
                 'filename' => $asset['name'] ?? '',
-                'url' => $asset['browser_download_url'] ?? null,
+                'url' => $asset['browser_download_url'],
+                'size' => $asset['size'] ?? null,
                 'hashes' => $hashes,
             ];
         })->values()->all();
@@ -1001,6 +1009,7 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
                                 name
                                 downloadUrl
                                 downloadCount
+                                size
                                 digest
                             }
                         }
@@ -1059,6 +1068,7 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
                     'name' => $asset['name'] ?? '',
                     'browser_download_url' => $asset['downloadUrl'] ?? null,
                     'download_count' => $asset['downloadCount'] ?? 0,
+                    'size' => $asset['size'] ?? null,
                     'digest' => $asset['digest'] ?? null,
                 ];
             }
