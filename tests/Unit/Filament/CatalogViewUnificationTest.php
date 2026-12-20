@@ -268,6 +268,25 @@ final class CatalogViewUnificationTest extends TestCase
         );
     }
 
+    public function test_catalog_distinguishes_an_unavailable_provider_from_a_successful_empty_search(): void
+    {
+        config(['pelican-mod-manager.warm_catalog_enabled' => false]);
+        $this->bindStubDaemonFileRepository();
+        $this->configureServerPanelFor(ProjectType::Mod);
+        Http::fake([
+            'api.modrinth.com/v2/tag/*' => Http::response([]),
+            'api.modrinth.com/v2/search*' => static fn ($request) => ($request['query'] ?? null) === 'offline-fixture'
+                ? Http::response(['error' => 'fixture unavailable'], 503)
+                : Http::response(['hits' => [], 'total_hits' => 0]),
+        ]);
+
+        $catalog = Livewire::test(ModManagerPage::class)->set('activeTab', 'modrinth');
+        $catalog->set('tableSearch', 'offline-fixture')->call('loadTable')
+            ->assertSee('The project catalog could not be loaded.');
+        $catalog->set('tableSearch', 'valid-empty-fixture')->call('loadTable')
+            ->assertDontSee('The project catalog could not be loaded.');
+    }
+
     public function test_selecting_one_other_catalog_version_does_not_include_the_server_version(): void
     {
         config([

@@ -25,8 +25,14 @@ final class CachedSearchOperations
         }
 
         $result = $this->cache->swr($spec, CacheProfile::Search, $inlineBudget);
+        $result = is_array($result) ? $result : $this->emptyResult();
 
-        return is_array($result) ? $result : $this->emptyResult();
+        if (($result['hits'] ?? []) === [] && (int) ($result['total_hits'] ?? 0) === 0
+            && $this->cache->peek($spec)['retry_delayed']) {
+            $result['error'] = true;
+        }
+
+        return $result;
     }
 
     /**
@@ -45,7 +51,7 @@ final class CachedSearchOperations
         return [
             'hits' => $hits,
             'total_hits' => $total,
-            'error' => $spec !== null && $hits === [] && $total === 0 && $this->cache->peek($spec)['retry_delayed'],
+            'error' => ($result['error'] ?? false) === true,
         ];
     }
 

@@ -138,7 +138,7 @@ class HangarSource implements BatchLatestVersionSourceInterface, PluginVersionHi
         };
     }
 
-    /** @return array{hits: array<int, array<string, mixed>>, total_hits: int} */
+    /** @return array{hits: array<int, array<string, mixed>>, total_hits: int, error?: bool} */
     public function search(Server $server, ProjectType $type, int $page = 1, ?string $search = null, array $filters = []): array
     {
         return $this->cachedSearch->search($this->buildSearchSpec($server, $type, $page, $search, $filters));
