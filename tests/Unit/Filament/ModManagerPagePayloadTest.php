@@ -8,6 +8,8 @@ use GuzzleHttp\Psr7\Response;
 use Illuminate\Config\Repository as LaravelConfigRepository;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Debug\ExceptionHandler;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\Factory;
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Facade;
@@ -429,6 +431,89 @@ class ModManagerPagePayloadTest extends TestCase
             Container::setInstance($previousContainer);
             Facade::setFacadeApplication($previousFacade);
         }
+    }
+
+    #[TestWith(['[]', true])]
+    #[TestWith(['[{"name":"Example.jar","file":true}]', false])]
+    #[TestWith(['[{"name":"example.jar","file":true,"size":99}]', false])]
+    #[TestWith(['[{"file":true}]', false])]
+    #[TestWith(['{}', false])]
+    #[TestWith(['{"result":[]}', false])]
+    #[TestWith(['[', false])]
+    #[TestWith(['[]', false, 500])]
+    #[TestWith([null, false])]
+    public function test_uninstall_reconciles_only_after_confirming_absence(?string $body, bool $absent, int $status = 200): void
+    {
+        $previousContainer = Container::getInstance();
+        $previousFacade = Facade::getFacadeApplication();
+        $container = new Container();
+        $service = Mockery::mock(InstalledProjectService::class);
+        $server = new Server();
+        $files = Mockery::mock(DaemonFileRepository::class);
+        $files->shouldReceive('setServer')->with($server)->andReturnSelf();
+        $lost = new ConnectionException('Lost deletion acknowledgement');
+        $listing = [['name' => 'example.jar', 'file' => true]];
+        $files->shouldReceive('getDirectory')->with('plugins')->once()->ordered()->andReturn($listing);
+        $files->shouldReceive('deleteFiles')->once()->ordered()->with('/', ['plugins/example.jar'])->andThrow($lost);
+        $server->uuid = 'server-test';
+        $recheck = $files->shouldReceive('getHttpClient')->withNoArgs()->once()->ordered();
+        if ($body === null) {
+            $recheck->andThrow(new \RuntimeException('Listing unavailable'));
+        } else {
+            $http = new Factory();
+            $http->preventStrayRequests();
+            $http->fake(['https://wings.invalid/api/servers/server-test/files/list-directory?directory=plugins' => $http->response($body, $status, ['Content-Type' => 'application/json'])]);
+            $recheck->andReturn($http->baseUrl('https://wings.invalid'));
+        }
+        $verify = static fn (): ?string => 'verified';
+        $service->shouldReceive('captureManagedArchiveChange')->once()->with($server, $files, ProjectType::Plugin, 'plugins', $listing)->andReturn($verify);
+        if ($absent) {
+            $service->shouldReceive('removeModMetadata')->once()->with($server, $files, 'example', ProjectType::Plugin, ProjectSourceKey::Modrinth)->andReturn(true);
+            $service->shouldReceive('applyFileChangeToScanResult')->once()->with($server, ProjectType::Plugin, null, 'example.jar', false, null);
+        } else {
+            $service->shouldNotReceive('removeModMetadata');
+            $service->shouldNotReceive('applyFileChangeToScanResult');
+        }
+        $service->shouldReceive('getProjectFolder')->andReturn('plugins');
+        $installed = ['source' => 'modrinth', 'project_id' => 'example', 'project_slug' => 'example',
+            'project_title' => 'Example', 'filename' => 'example.jar', 'version_id' => 'v1',
+            'version_number' => '1.0', 'installed_at' => '2026-07-01T00:00:00Z',
+            'file_signature' => ['size' => 10, 'modified_at' => 'old', 'changed_at' => 'old-change']];
+        $document = InstalledMetadataDocument::empty()->withInstalledMods([$installed]);
+        $service->shouldReceive('getInstalledMetadataReadResult')->andReturn(
+            new InstalledMetadataReadResult($document, InstalledMetadataReadStatus::Current),
+        );
+        $container->instance(InstalledProjectService::class, $service);
+        Container::setInstance($container);
+        Facade::setFacadeApplication($container);
+
+        try {
+            $page = new TestableModManagerPage();
+            $page->returnNullInstalledOperationForTest = true;
+            $statuses = new ReflectionProperty(ModManagerPage::class, 'updateStatusByKey');
+            $versions = new ReflectionProperty(ModManagerPage::class, 'latestVersionsCache');
+            $statuses->setValue($page, ['modrinth:example' => InstalledUpdateStatus::Checking, 'hangar:example' => InstalledUpdateStatus::Checking]);
+            $versions->setValue($page, ['modrinth:example' => ['id' => 'v2'], 'hangar:example' => ['id' => 'v3']]);
+
+            try {
+                (new \ReflectionMethod(ModManagerPage::class, 'performUninstall'))->invoke(
+                    $page, $server, $files, ['project_id' => 'example', 'source' => 'modrinth'], ProjectType::Plugin,
+                );
+            } catch (ConnectionException $failure) {
+                self::assertFalse($absent);
+                self::assertSame($lost, $failure);
+
+                return;
+            }
+            self::assertTrue($absent);
+            self::assertSame(['hangar:example' => InstalledUpdateStatus::Checking], $statuses->getValue($page));
+            self::assertSame(['hangar:example' => ['id' => 'v3']], $versions->getValue($page));
+        } finally {
+            Facade::clearResolvedInstance(InstalledProjectService::class);
+            Container::setInstance($previousContainer);
+            Facade::setFacadeApplication($previousFacade);
+        }
+
     }
 
     public function test_uninstall_forgets_only_the_deleted_projects_update_status(): void
