@@ -172,6 +172,13 @@ class InstalledProjectService
                             $onProgress,
                             $heartbeat,
                         );
+                        // The job checks ownership before publishing its
+                        // terminal state, but this result is a separate
+                        // cache write. A slow metadata read/write can lose
+                        // the reservation after the scan's last heartbeat.
+                        if ($result->failure !== 'scan_ownership_lost' && $heartbeat !== null && !$heartbeat()) {
+                            $result = InstalledScanResult::failed('scan_ownership_lost');
+                        }
                         $this->rememberScanResult($cacheKey, $result);
                     }
                 } finally {

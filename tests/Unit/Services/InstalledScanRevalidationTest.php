@@ -415,6 +415,32 @@ final class InstalledScanRevalidationTest extends TestCase
         self::assertFalse($cached->isFresh());
     }
 
+    public function test_completed_scan_does_not_publish_a_result_after_losing_its_lease(): void
+    {
+        $service = $this->scriptedService([
+            InstalledScanResult::success(['last-good.jar'], 1),
+            InstalledScanResult::success(['obsolete.jar'], 2),
+        ]);
+        $server = $this->server();
+        $files = Mockery::mock(DaemonFileRepository::class);
+        $service->scanAndImportModsResult($server, $files, ProjectType::Mod);
+
+        $result = $service->scanAndImportModsResult(
+            $server,
+            $files,
+            ProjectType::Mod,
+            heartbeat: static fn (): bool => false,
+            revalidate: true,
+        );
+        $cached = InstalledScanResult::fromCache($this->cache->get($service->getHashScanCacheKey($server, ProjectType::Mod)));
+
+        self::assertSame(2, $service->scanExecutions);
+        self::assertFalse($result->successful);
+        self::assertSame('scan_ownership_lost', $result->failure);
+        self::assertSame(['last-good.jar'], $cached?->unknownFiles);
+        self::assertSame(1, $cached?->diskFileCount);
+    }
+
     public function test_transport_failure_keeps_the_previous_result(): void
     {
         $service = $this->scriptedService([
