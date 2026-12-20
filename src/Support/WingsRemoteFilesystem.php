@@ -236,9 +236,17 @@ class WingsRemoteFilesystem
             ->getHttpClient()
             ->withOptions(['stream' => true])
             ->get("/api/servers/{$server->uuid}/files/contents", ['file' => $path]);
-        $response->throw();
+        $body = $response->toPsrResponse()->getBody();
+        if ($response->status() === 200) {
+            return $body;
+        }
 
-        return $response->toPsrResponse()->getBody();
+        try {
+            $response->throw();
+            throw new \RuntimeException("Wings did not return a complete file for [{$path}] (HTTP {$response->status()}).");
+        } finally {
+            $body->close();
+        }
     }
 
     public function put(
