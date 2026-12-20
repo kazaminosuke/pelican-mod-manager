@@ -109,14 +109,22 @@ final class ModManagerBrowserAssetsTest extends TestCase
         }
     }
 
-    public function test_version_buttons_show_loading_on_the_clicked_row_without_expanding_markup(): void
+    public function test_only_interactive_row_actions_show_loading_on_the_clicked_button(): void
     {
         $css = $this->asset('mod-manager.css');
-
-        // Livewire 4 marks only the request's origin element while it is pending.
-        self::assertStringContainsString('[data-mmr-swr-row-action="versions"][data-loading] .mmr-row-action-icon', $css);
+        $selector = '.mmr-table-scroll-ctn .mmr-row-action[data-loading]:not(:disabled)';
+        self::assertStringContainsString($selector.' .mmr-row-action-icon::before', $css);
         self::assertStringContainsString('animation:mmr-version-loading', $css);
-        self::assertStringContainsString('@media (prefers-reduced-motion:reduce)', $css);
+        self::assertStringContainsString('@media (prefers-reduced-motion:reduce){'.$selector, $css);
+    }
+
+    public function test_row_action_duplicate_guard_uses_livewire_pending_state_only(): void
+    {
+        $runtime = $this->asset('mod-manager-runtime.js');
+        self::assertStringContainsString("event.target.closest('.mmr-table-scroll-ctn button.mmr-row-action[data-loading]')", $runtime);
+        self::assertStringContainsString("['install_latest', 'update', 'uninstall'].includes(button?.dataset.mmrSwrRowAction)", $runtime);
+        self::assertStringContainsString('event.preventDefault()', $runtime);
+        self::assertStringContainsString('event.stopImmediatePropagation()', $runtime);
     }
 
     public function test_catalog_toolbar_uses_column_manager_and_single_view_toggle(): void
