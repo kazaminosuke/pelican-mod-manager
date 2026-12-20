@@ -9,9 +9,18 @@ final class CurseForgeManifestReader
 {
     private const LIMIT = 1048576;
 
+    private bool $unavailable = false;
+
+    /** Whether the last read was inconclusive because the CDN could not be read. */
+    public function wasUnavailable(): bool
+    {
+        return $this->unavailable;
+    }
+
     /** Read one root metadata file from the authorized download URL. */
     public function read(string $url, string $entryName = 'manifest.json', bool $allowWrapper = false): ?string
     {
+        $this->unavailable = false;
         if (!ModpackPaths::isSafeHttpsDownloadUrl($url)
             || !in_array(parse_url($url, PHP_URL_HOST), ['edge.forgecdn.net', 'mediafilez.forgecdn.net', 'media.forgecdn.net'], true)
             || parse_url($url, PHP_URL_PORT) !== null) {
@@ -89,7 +98,9 @@ final class CurseForgeManifestReader
             return is_string($json) && strlen($json) === $manifest['uncompressed'] && crc32($json) === $manifest['crc']
                 ? $json : null;
         } catch (Throwable) {
-            // Metadata discovery is optional. The operator can set the build.
+            // Metadata discovery is optional; keep infrastructure failures out of the negative cache.
+            $this->unavailable = true;
+
             return null;
         }
     }
@@ -114,7 +125,11 @@ final class CurseForgeManifestReader
             ->withOptions(['stream' => true, 'read_timeout' => 3, 'allow_redirects' => false])->get($url);
         $stream = $response->toPsrResponse()->getBody();
         try {
-            if ($response->status() !== 206
+            $status = $response->status();
+            if (in_array($status, [408, 429], true) || $status >= 500) {
+                $this->unavailable = true;
+            }
+            if ($status !== 206
                 || preg_match('/^bytes (\d{1,10})-(\d{1,10})\/(\d{1,10})$/D', $response->header('Content-Range'), $match) !== 1) {
                 return null;
             }
@@ -129,6 +144,8 @@ final class CurseForgeManifestReader
             while (strlen($body) < $length) {
                 $chunk = $stream->read(min(65536, $length - strlen($body)));
                 if ($chunk === '') {
+                    $this->unavailable = true;
+
                     return null;
                 }
                 $body .= $chunk;
