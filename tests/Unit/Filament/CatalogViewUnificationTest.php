@@ -16,6 +16,7 @@ use Filament\Notifications\Notification;
 use Filament\Support\Facades\FilamentView;
 use Filament\Tables\Table;
 use Filament\Tables\View\TablesRenderHook;
+use GuzzleHttp\Psr7\Response;
 use Illuminate\Foundation\Testing\TestCase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
@@ -34,6 +35,7 @@ use Kazaminosuke\ModManager\Filament\Server\Pages\MinecraftResourcePackPage;
 use Kazaminosuke\ModManager\Filament\Server\Pages\ModManagerPage;
 use Kazaminosuke\ModManager\Jobs\BackgroundJob;
 use Kazaminosuke\ModManager\Providers\ModManagerServiceProvider;
+use Kazaminosuke\ModManager\Services\InstalledArchiveTransaction;
 use Kazaminosuke\ModManager\Services\InstalledOperationManager;
 use Kazaminosuke\ModManager\Services\InstalledProjectService;
 use Kazaminosuke\ModManager\Services\ModpackProvisioning;
@@ -436,6 +438,158 @@ final class CatalogViewUnificationTest extends TestCase
 
         Http::assertSent(fn ($request): bool => str_contains($request->url(), '/project/AANobbMI/version')
             && !isset($request['game_versions']) && $request['loaders'] === '["paper"]');
+    }
+
+    #[TestWith([true, false, false])]
+    #[TestWith([true, true, false])]
+    #[TestWith([true, false, true])]
+    #[TestWith([false, false, false])]
+    public function test_manual_version_dialog_confirms_replacement_without_changing_first_install(
+        bool $installed,
+        bool $unverified,
+        bool $stale,
+    ): void {
+        app()->setLocale('ja');
+        config(['pelican-mod-manager.latest_minecraft_version' => '1.21.4']);
+        $this->fakeCatalogSources();
+        Http::fake(['api.modrinth.com/v2/project/AANobbMI/version*' => static function ($request) use ($unverified) {
+            if ($unverified && isset($request['game_versions'])) {
+                return Http::response([]);
+            }
+
+            $loaders = [$unverified ? 'paper' : 'fabric'];
+            $gameVersions = [$unverified ? '1.20.6' : '1.21.4'];
+
+            return Http::response([
+                [
+                    'id' => 'v1', 'version_number' => '0.6.0', 'loaders' => $loaders, 'game_versions' => $gameVersions,
+                    'files' => [['filename' => 'sodium-0.6.0.jar', 'url' => 'https://example.test/current.jar']],
+                ],
+                [
+                    'id' => 'v0', 'version_number' => '0.5.0', 'loaders' => $loaders, 'game_versions' => $gameVersions,
+                    'files' => [['filename' => 'sodium-0.5.0.jar', 'url' => 'https://example.test/selected.jar']],
+                ],
+            ]);
+        }]);
+        $installedVersion = 'v1';
+        $this->bindStubDaemonFileRepository(
+            includeInstalledMetadata: $installed,
+            transformMetadata: static function (string $metadata) use (&$installedVersion): string {
+                if ($metadata === '') {
+                    return json_encode(InstalledMetadataDocument::empty()->toArray(), JSON_THROW_ON_ERROR);
+                }
+
+                return str_replace('"version_id":"v1"', '"version_id":"'.$installedVersion.'"', $metadata);
+            },
+        );
+        $this->configureServerPanelFor($unverified ? ProjectType::Plugin : ProjectType::Mod);
+
+        $archive = $this->createMock(InstalledArchiveTransaction::class);
+        $mutated = false;
+        $archive->expects($stale ? self::never() : self::once())->method('installOrUpdate')
+            ->willReturnCallback(static function ($server, $repo, $type, $record, $selected, $file, $current) use ($installed, &$mutated): void {
+                self::assertSame('v0', $selected['id']);
+                self::assertSame($installed ? 'v1' : null, $current['version_id'] ?? null);
+                $mutated = true;
+            });
+        $this->app->instance(InstalledArchiveTransaction::class, $archive);
+
+        $page = Livewire::test(ModManagerPage::class)->set('activeTab', 'modrinth')->call('loadTable');
+        $page->mountTableAction('versions', '0');
+        $html = $page->getMountedActionModalHtml();
+        $label = $installed ? 'この版に変更' : trans('pelican-mod-manager::strings.actions.install');
+        $buttons = $this->xpathFor($html)->query('//button[@aria-label="'.$label.'"]');
+        self::assertSame($installed ? 1 : 2, $buttons?->length);
+        if ($installed) {
+            $installedLabel = trans('pelican-mod-manager::strings.actions.installed');
+            self::assertSame(1, $this->xpathFor($html)->query('//button[@aria-label="'.$installedLabel.'" and @disabled]')?->length);
+        }
+        $button = $buttons?->item($installed ? 0 : 1);
+        self::assertInstanceOf(DOMElement::class, $button);
+        self::assertSame(1, preg_match('/install_version_[a-z0-9]+/', $button->getAttribute('wire:click'), $match));
+        $page->call('mountAction', $match[0], [], ['recordKey' => '0', 'schemaComponent' => 'mountedActionSchema0']);
+
+        if (!$installed) {
+            self::assertTrue($mutated);
+            self::assertSame('versions', $page->instance()->getMountedAction()?->getName());
+
+            return;
+        }
+
+        self::assertFalse($mutated);
+        self::assertTrue($page->instance()->getMountedAction()?->isConfirmationRequired());
+        $confirmation = $page->instance()->getMountedAction()?->getModalDescription();
+        self::assertStringContainsString('0.6.0 → 0.5.0', (string) $confirmation);
+        self::assertSame($unverified, str_contains((string) $confirmation, '互換性は未確認'));
+        self::assertStringContainsString('0.6.0 → 0.5.0', $page->getMountedActionModalHtml());
+        if ($stale) {
+            $installedVersion = 'concurrent-v2';
+        }
+
+        $page->callMountedAction();
+        if ($stale) {
+            $page->assertNotified(trans('pelican-mod-manager::strings.notifications.update_changed'));
+            self::assertFalse($mutated);
+        } else {
+            $page->assertNotified(trans('pelican-mod-manager::strings.notifications.install_success'));
+            self::assertTrue($mutated);
+        }
+    }
+
+    #[TestWith([true])]
+    #[TestWith([false])]
+    public function test_manual_resource_pack_version_confirms_only_when_the_pack_is_active(bool $active): void
+    {
+        config(['pelican-mod-manager.latest_minecraft_version' => '1.21.4']);
+        $this->fakeCatalogSources();
+        $this->configureServerPanelFor(ProjectType::ResourcePack);
+        $oldUrl = 'https://example.test/current.zip';
+        $oldHash = str_repeat('a', 40);
+        $selectedUrl = 'https://example.test/selected.zip';
+        Http::fake(['api.modrinth.com/v2/project/AANobbMI/version*' => Http::response([[
+            'id' => 'v0', 'version_number' => '0.5.0', 'game_versions' => ['1.21.4'],
+            'files' => [['filename' => 'selected.zip', 'url' => $selectedUrl, 'hashes' => ['sha1' => str_repeat('b', 40)]]],
+        ]])]);
+
+        $repo = $this->createMock(DaemonFileRepository::class);
+        $repo->method('setServer')->willReturnSelf();
+        $contents = [
+            'server.properties' => $active ? "resource-pack=$oldUrl\nresource-pack-sha1=$oldHash\n" : "resource-pack=\n",
+            ResourcePackService::METADATA_FILENAME => json_encode([
+                'schema_version' => 1, 'source' => 'modrinth', 'project_id' => 'AANobbMI', 'project_slug' => 'sodium',
+                'project_title' => 'Sodium', 'version_id' => 'v1', 'version_number' => '0.6.0',
+                'filename' => 'current.zip', 'url' => $oldUrl, 'sha1' => $oldHash,
+                'installed_at' => '2026-07-01T00:00:00Z',
+            ], JSON_THROW_ON_ERROR),
+        ];
+        $repo->method('getContent')->willReturnCallback(static function (string $path) use (&$contents): string {
+            return $contents[$path] ?? '';
+        });
+        $repo->expects(self::exactly(2))->method('putContent')
+            ->willReturnCallback(static function (string $path, string $body) use (&$contents): \Illuminate\Http\Client\Response {
+                $contents[$path] = $body;
+
+                return new \Illuminate\Http\Client\Response(new Response(200));
+            });
+        $this->app->instance(DaemonFileRepository::class, $repo);
+
+        $page = Livewire::test(MinecraftResourcePackPage::class)->set('activeTab', 'modrinth')->call('loadTable')->assertSee('Sodium');
+        $page->mountTableAction('versions', '0');
+        $html = $page->getMountedActionModalHtml();
+        self::assertSame(1, preg_match('/install_version_[a-z0-9]+/', $html, $match), trim(preg_replace('/\s+/', ' ', strip_tags($html))));
+        $page->call('mountAction', $match[0], [], ['recordKey' => '0', 'schemaComponent' => 'mountedActionSchema0']);
+
+        if ($active) {
+            self::assertTrue($page->instance()->getMountedAction()?->isConfirmationRequired());
+            self::assertStringNotContainsString($selectedUrl, $contents['server.properties']);
+            self::assertStringContainsString('0.6.0 → 0.5.0', $page->getMountedActionModalHtml());
+            $page->callMountedAction();
+        } else {
+            self::assertSame('versions', $page->instance()->getMountedAction()?->getName());
+        }
+
+        $page->assertNotified(trans('pelican-mod-manager::strings.notifications.install_success'));
+        self::assertStringContainsString($selectedUrl, $contents['server.properties']);
     }
 
     public function test_version_dialog_preserves_curseforge_distribution_restrictions_and_rejects_non_jars(): void
@@ -1528,7 +1682,7 @@ final class CatalogViewUnificationTest extends TestCase
         URL::defaults(['tenant' => 'abcd1234']);
     }
 
-    private function bindStubDaemonFileRepository(bool $includeInstalledMetadata = false): void
+    private function bindStubDaemonFileRepository(bool $includeInstalledMetadata = false, ?\Closure $transformMetadata = null): void
     {
         $metadataJson = $includeInstalledMetadata
             ? json_encode((new InstalledMetadataDocument([
@@ -1584,9 +1738,9 @@ final class CatalogViewUnificationTest extends TestCase
             },
         );
         $repo->method('getContent')->willReturnCallback(
-            static function (string $path) use ($includeInstalledMetadata, $metadataJson): string {
-                if ($includeInstalledMetadata && str_ends_with($path, '.pelican-mod-manager.json')) {
-                    return $metadataJson;
+            static function (string $path) use ($includeInstalledMetadata, $metadataJson, $transformMetadata): string {
+                if (($includeInstalledMetadata || $transformMetadata !== null) && str_ends_with($path, '.pelican-mod-manager.json')) {
+                    return $transformMetadata !== null ? $transformMetadata($metadataJson) : $metadataJson;
                 }
 
                 return '';
