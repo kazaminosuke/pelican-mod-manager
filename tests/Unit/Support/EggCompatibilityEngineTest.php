@@ -344,6 +344,19 @@ final class EggCompatibilityEngineTest extends TestCase
         ));
     }
 
+    public function test_java_image_label_cannot_override_a_known_incompatible_runtime(): void
+    {
+        self::assertSame('ghcr.io/example/java_8', JavaRuntimeImage::fromEggImages(
+            ['Java 8' => 'ghcr.io/example/java_17', 'Legacy runtime' => 'ghcr.io/example/java_8'], '1.12.2', loader: 'forge',
+        ));
+        self::assertNull(JavaRuntimeImage::fromEggImages(
+            ['Java 8' => 'ghcr.io/example/java_17'], '1.12.2', loader: 'forge',
+        ));
+        self::assertSame('ghcr.io/example/custom:stable', JavaRuntimeImage::fromEggImages(
+            ['Java 25' => 'ghcr.io/example/custom:stable', 'Stock runtime' => 'ghcr.io/example/java_25'], '26.1',
+        ));
+    }
+
     public function test_technic_bindings_read_the_version_token_from_the_server_archive_url(): void
     {
         $matched = TechnicEggBinding::match('https://servers.technicpack.net/Technic/servers/tekkitmain/Tekkit_Server_v1.2.9g-2.zip');

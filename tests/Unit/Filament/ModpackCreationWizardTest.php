@@ -946,7 +946,13 @@ final class ModpackCreationWizardTest extends TestCase
         $this->addEgg(9, 'Fabric', '78b02ebb-fec8-49c5-943c-ca4aa117b693', [
             'MC_VERSION' => 'latest', 'LOADER_VERSION' => 'latest', 'FABRIC_VERSION' => 'latest',
         ]);
-        DB::table('eggs')->where('id', 9)->update(['tags' => '["minecraft","fabric"]']);
+        DB::table('eggs')->where('id', 9)->update([
+            'tags' => '["minecraft","fabric"]',
+            'docker_images' => json_encode([
+                'Java 17' => 'ghcr.io/pelican-eggs/yolks:java_8',
+                'Compatible runtime' => 'ghcr.io/pelican-eggs/yolks:java_17',
+            ], JSON_THROW_ON_ERROR),
+        ]);
         $archive = tempnam(sys_get_temp_dir(), 'modrinth-fixture');
         $zip = new ZipArchive();
         self::assertTrue($zip->open($archive, ZipArchive::OVERWRITE));
@@ -991,6 +997,7 @@ final class ModpackCreationWizardTest extends TestCase
             ->set('data.mm_project', 'modrinth:YkG1DyHE')
             ->set('data.mm_version', 'vtGmZsbn')
             ->assertSet('data.egg_id', 9)
+            ->assertSet('data.image', 'ghcr.io/pelican-eggs/yolks:java_17')
             ->call('create')
             ->assertHasNoErrors();
     }
