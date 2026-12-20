@@ -147,6 +147,36 @@ class VersionLookupCoordinatorTest extends TestCase
         self::assertTrue($result->isPending('modrinth:abc'));
     }
 
+    public function test_invalid_stored_hashes_do_not_stop_installed_version_lookups(): void
+    {
+        $server = $this->server();
+        $source = $this->source();
+        $source->shouldReceive('isConfigured')->once()->andReturnTrue();
+        $source->shouldReceive('peekLatestVersions')
+            ->once()
+            ->withArgs(fn (array $requests): bool => count($requests) === 2
+                && $requests[0]->key() === 'modrinth:abc' && $requests[0]->hash('sha512') === null
+                && $requests[1]->key() === 'modrinth:def' && $requests[1]->hash('sha512') === 'aabb')
+            ->andReturn(new LatestVersionLookupResult(pendingKeys: ['modrinth:abc', 'modrinth:def']));
+
+        $registry = Mockery::mock(ProjectSourceRegistry::class);
+        $registry->shouldReceive('getByValue')->once()->with('modrinth')->andReturn($source);
+        set_error_handler(static function (int $severity, string $message): never {
+            throw new \ErrorException($message, 0, $severity);
+        }, E_WARNING);
+        try {
+            $result = (new VersionLookupCoordinator($registry))->peekInstalled([
+                ['source' => 'modrinth', 'project_id' => 'abc', 'version_id' => 'v1', 'hashes' => 'old metadata'],
+                ['source' => 'modrinth', 'project_id' => 'def', 'version_id' => 'v2', 'hashes' => ['SHA512' => 'AABB']],
+            ], $server, ProjectType::Mod);
+        } finally {
+            restore_error_handler();
+        }
+
+        self::assertTrue($result->isPending('modrinth:abc'));
+        self::assertTrue($result->isPending('modrinth:def'));
+    }
+
     protected function source(): ProjectSourceInterface&BatchLatestVersionSourceInterface
     {
         return Mockery::mock(ProjectSourceInterface::class, BatchLatestVersionSourceInterface::class);
