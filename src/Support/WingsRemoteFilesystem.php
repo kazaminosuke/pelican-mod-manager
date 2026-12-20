@@ -131,6 +131,40 @@ class WingsRemoteFilesystem
         $repo->setServer($server)->deleteFiles($directory === '' ? '/' : $directory, $filenames)->throw();
     }
 
+    public function confirmsExactAbsence(
+        DaemonFileRepository $repo,
+        Server $server,
+        string $directory,
+        string $filename,
+        ?string $requiredFile = null,
+    ): bool {
+        // Panel's getDirectory() collapses JSON [] and {} into the same PHP array.
+        $response = $repo->setServer($server)->getHttpClient()
+            ->get("/api/servers/{$server->uuid}/files/list-directory", ['directory' => $directory === '' ? '/' : $directory]);
+        $listing = $response->status() === 200 ? json_decode($response->body()) : null;
+        if (!is_array($listing)) {
+            return false;
+        }
+        $names = [];
+        $hasRequiredFile = $requiredFile === null;
+        foreach ($listing as $entry) {
+            $name = $entry instanceof \stdClass ? ($entry->name ?? null) : null;
+            if (!is_string($name) || $name === '') {
+                return false;
+            }
+            $key = strtolower($name);
+            if (isset($names[$key]) || $key === strtolower($filename)) {
+                return false;
+            }
+            $names[$key] = true;
+            if ($name === $requiredFile && ($entry->file ?? false) === true && ($entry->symlink ?? true) === false) {
+                $hasRequiredFile = true;
+            }
+        }
+
+        return $hasRequiredFile;
+    }
+
     /**
      * @return array<int, array<string, mixed>>
      */

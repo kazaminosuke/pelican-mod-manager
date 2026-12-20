@@ -743,7 +743,14 @@ final class ModpackDeployment
                     if ($current !== $change['new']) {
                         throw new ModpackException("File [$path] changed during rollback.");
                     }
-                    $this->wings->delete($repo, $server, $directory, $filename);
+                    try {
+                        $this->wings->delete($repo, $server, $directory, $filename);
+                    } catch (ConnectionException $error) {
+                        // Never replay the DELETE; require a fresh, valid listing.
+                        if (!$this->wings->confirmsExactAbsence($repo, $server, $directory, $filename, $change['previous'])) {
+                            throw $error;
+                        }
+                    }
                 }
                 if ($change['previous'] === null) {
                     $this->listings = [];
