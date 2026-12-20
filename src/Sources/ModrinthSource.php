@@ -605,22 +605,25 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
     {
         $values = is_array($value) ? $value : [$value];
 
-        return array_values(array_unique(array_filter(array_map(
+        $values = array_values(array_unique(array_filter(array_map(
             static fn (mixed $item): string => is_scalar($item) ? trim((string) $item) : '',
             $values,
         ))));
+
+        // These selections are sets: clicking the same checkboxes in a
+        // different order must build the same search specification.
+        sort($values, SORT_STRING);
+
+        return $values;
     }
 
     /** @return array<int, string> */
     private function versionFilterValues(mixed $value): array
     {
-        $versions = array_values(array_filter(
+        return array_values(array_filter(
             $this->stringFilterValues($value),
             static fn (string $version): bool => preg_match('/^[0-9A-Za-z._+\-]{1,32}$/', $version) === 1,
         ));
-        sort($versions, SORT_STRING);
-
-        return $versions;
     }
 
     /** @param array<int, string> $allowed

@@ -352,7 +352,7 @@ final class CatalogViewUnificationTest extends TestCase
         self::assertSame(['versions:1.21.4'], end($seen));
 
         $page->set($loaders, ['quilt', 'forge'])->call('applyTableFilters')->call('loadTable');
-        self::assertSame([['categories:quilt', 'categories:forge']], end($loaderGroups));
+        self::assertSame([['categories:forge', 'categories:quilt']], end($loaderGroups));
         self::assertSame(['versions:1.21.4'], end($seen));
     }
 
