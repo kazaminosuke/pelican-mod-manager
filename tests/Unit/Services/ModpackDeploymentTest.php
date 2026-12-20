@@ -4,6 +4,7 @@ namespace Kazaminosuke\ModManager\Tests\Unit\Services;
 
 use App\Models\Server;
 use App\Repositories\Daemon\DaemonFileRepository;
+use GuzzleHttp\Psr7\FnStream;
 use GuzzleHttp\Psr7\Utils;
 use Illuminate\Container\Container;
 use Illuminate\Http\Client\ConnectionException;
@@ -641,6 +642,48 @@ final class ModpackDeploymentTest extends TestCase
         self::assertSame('cfg-one', $wings->files['config/app.toml']);
     }
 
+    #[TestWith(['valid'])]
+    #[TestWith(['short'])]
+    #[TestWith(['non-archive'])]
+    public function test_staged_archive_signature_can_span_stream_chunks(string $kind): void
+    {
+        $zip = $this->zip(['example.txt' => 'a normal test archive']);
+        try {
+            $bytes = match ($kind) {
+                'valid' => file_get_contents($zip),
+                'short' => "PK\x03",
+                'non-archive' => '<html>Download unavailable</html>',
+            };
+        } finally {
+            unlink($zip);
+        }
+
+        $wings = new DeploymentWings();
+        $wings->chunkedReads = true;
+        $store = new DeploymentInventory();
+        $service = new ModpackDeployment($wings, $store);
+        $target = ['mods/example.jar' => $this->file($bytes)];
+
+        if ($kind !== 'valid') {
+            try {
+                $service->run(new Server(), $this->createStub(DaemonFileRepository::class), $this->release('1'), $target,
+                    null, false, null, static fn () => null);
+                self::fail('An invalid archive must not be activated.');
+            } catch (ModpackException) {
+                self::assertSame([], $wings->files);
+                self::assertNull($store->data['inventory']);
+            }
+
+            return;
+        }
+
+        $service->run(new Server(), $this->createStub(DaemonFileRepository::class), $this->release('1'), $target,
+            null, false, null, static fn () => null);
+        self::assertSame(['mods/example.jar' => $bytes], $wings->files);
+        self::assertSame(hash('sha256', $bytes), $store->data['inventory']['files']['mods/example.jar']['sha256']);
+        self::assertSame(1, $wings->reads);
+    }
+
     private function zip(array $files): string
     {
         $path = tempnam(sys_get_temp_dir(), 'managed-modpack-test');
@@ -737,6 +780,8 @@ final class DeploymentWings extends WingsRemoteFilesystem
 
     public int $reads = 0;
 
+    public bool $chunkedReads = false;
+
     public ?string $failMove = null;
 
     public ?string $vanishBeforeMove = null;
@@ -771,7 +816,16 @@ final class DeploymentWings extends WingsRemoteFilesystem
             throw new ConnectionException('simulated Wings read timeout while verifying a staged download');
         }
 
-        return Utils::streamFor($this->files[$path]);
+        $stream = Utils::streamFor($this->files[$path]);
+        if (!$this->chunkedReads) {
+            return $stream;
+        }
+
+        return new FnStream([
+            'read' => static fn (int $length) => $stream->read(min(2, $length)),
+            'eof' => $stream->eof(...),
+            'close' => $stream->close(...),
+        ]);
     }
 
     public function put(DaemonFileRepository $fileRepository, Server $server, string $path, string $contents): void
