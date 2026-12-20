@@ -96,6 +96,46 @@ class SpigotSourceTest extends TestCase
         self::assertStringNotContainsStringIgnoringCase('spiget', $source->getLabel());
     }
 
+    public function test_explicit_spigot_versions_are_or_filtered_from_name_search_results_and_share_the_cache(): void
+    {
+        Http::fake([
+            'api.spiget.org/v2/search/resources/WorldGuard*' => Http::response([
+                $this->spigetResource(11431, 'WorldGuard Latest', ['26.4']),
+                $this->spigetResource(680, 'WorldGuard Previous', ['26.2']),
+                $this->spigetResource(500, 'WorldGuard Legacy', ['26.3']),
+            ], 200, ['X-Total' => '3']),
+        ]);
+        $server = new Server();
+        CatalogCompatibilityOverride::set($server, '26.3', 'paper');
+        $source = $this->sourceWithExecutor();
+
+        $first = $source->search($server, ProjectType::Plugin, search: 'WorldGuard', filters: ['versions' => ['26.4', '26.2']]);
+        self::assertSame(['11431', '680'], array_column($first['hits'], 'project_id'));
+        self::assertSame($first, $source->search($server, ProjectType::Plugin, search: 'WorldGuard', filters: ['versions' => ['26.2', '26.4', '26.4']]));
+        self::assertSame(['11431'], array_column($source->search($server, ProjectType::Plugin, search: 'WorldGuard', filters: ['versions' => ['26.4']])['hits'], 'project_id'));
+        Http::assertSentCount(2);
+    }
+
+    public function test_explicit_spigot_versions_without_search_use_the_provider_any_filter(): void
+    {
+        Http::fake([
+            'api.spiget.org/v2/resources/for/26.2,26.4?*' => Http::response([
+                'match' => [
+                    $this->spigetResource(11431, 'WorldGuard Latest', ['26.4']),
+                    $this->spigetResource(680, 'WorldGuard Previous', ['26.2']),
+                ],
+            ], 200, ['X-Total' => '2']),
+        ]);
+        $server = new Server();
+        CatalogCompatibilityOverride::set($server, '26.3', 'paper');
+        $source = $this->sourceWithExecutor();
+
+        $result = $source->search($server, ProjectType::Plugin, filters: ['versions' => ['26.4', '26.2']]);
+        self::assertSame(['11431', '680'], array_column($result['hits'], 'project_id'));
+        Http::assertSentCount(1);
+        Http::assertSent(static fn ($request): bool => $request['method'] === 'any');
+    }
+
     public function test_catalog_search_uses_spiget_and_keeps_the_spigot_source_key(): void
     {
         Http::fake([
