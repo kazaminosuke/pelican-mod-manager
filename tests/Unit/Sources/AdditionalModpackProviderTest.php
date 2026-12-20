@@ -5,8 +5,10 @@ namespace Kazaminosuke\ModManager\Tests\Unit\Sources;
 use Illuminate\Cache\ArrayStore;
 use Illuminate\Cache\Repository;
 use Illuminate\Container\Container;
+use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Http\Client\RequestException;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Facade;
 use Illuminate\Support\Facades\Http;
@@ -16,6 +18,7 @@ use Kazaminosuke\ModManager\Sources\FtbModpackSource;
 use Kazaminosuke\ModManager\Sources\TechnicModpackSource;
 use Kazaminosuke\ModManager\Support\Modpacks\FtbReleaseManifest;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 
 final class AdditionalModpackProviderTest extends TestCase
 {
@@ -291,6 +294,75 @@ final class AdditionalModpackProviderTest extends TestCase
         self::assertNull($source->describe('tekkit-legends'));
         $this->expectException(RequestException::class);
         $source->describe('tekkit-legends');
+    }
+
+    public function test_atlauncher_reuses_the_same_public_listing_across_search_terms(): void
+    {
+        Http::fake([
+            'api.atlauncher.com/v1/packs/simple' => Http::response(['data' => [
+                ['safeName' => 'SevTechAges', 'name' => 'SevTech: Ages', 'type' => 'public'],
+                ['safeName' => 'SkyFactory4', 'name' => 'Sky Factory 4', 'type' => 'public'],
+                ['safeName' => 'HiddenSky', 'name' => 'Sky internal', 'type' => 'private'],
+            ]]),
+        ]);
+
+        self::assertSame([], (new AtlauncherModpackSource())->search('s'));
+        Http::assertNothingSent();
+        self::assertSame(['SevTechAges'], array_column((new AtlauncherModpackSource())->search('ages'), 'id'));
+        self::assertSame(['SkyFactory4'], array_column((new AtlauncherModpackSource())->search('sky'), 'id'));
+        Http::assertSentCount(1);
+    }
+
+    public function test_atlauncher_refreshes_its_public_listing_after_expiry(): void
+    {
+        Http::fakeSequence('api.atlauncher.com/v1/packs/simple')
+            ->push(['data' => [['safeName' => 'OldPack', 'type' => 'public']]])
+            ->push(['data' => [['safeName' => 'NewPack', 'type' => 'public']]]);
+        $oldTime = Carbon::getTestNow();
+
+        try {
+            Carbon::setTestNow('2026-12-20 00:00:00 UTC');
+            self::assertSame(['OldPack'], array_column((new AtlauncherModpackSource())->search('pack'), 'id'));
+            Carbon::setTestNow('2026-12-20 00:01:01 UTC');
+            self::assertSame(['NewPack'], array_column((new AtlauncherModpackSource())->search('pack'), 'id'));
+            Http::assertSentCount(2);
+        } finally {
+            Carbon::setTestNow($oldTime);
+        }
+    }
+
+    public function test_atlauncher_search_still_works_if_the_cache_is_unavailable(): void
+    {
+        $cache = $this->createMock(Repository::class);
+        $cache->expects(self::once())->method('get')->willThrowException(new RuntimeException('cache read failed'));
+        $cache->expects(self::once())->method('put')->willThrowException(new RuntimeException('cache write failed'));
+        Cache::swap($cache);
+        $reporter = $this->createMock(ExceptionHandler::class);
+        $reporter->expects(self::exactly(2))->method('report')->with(self::isInstanceOf(RuntimeException::class));
+        Container::getInstance()->instance(ExceptionHandler::class, $reporter);
+        Http::fake(['api.atlauncher.com/v1/packs/simple' => Http::response(['data' => [
+            ['safeName' => 'SkyFactory4', 'type' => 'public'],
+        ]])]);
+
+        self::assertSame(['SkyFactory4'], array_column((new AtlauncherModpackSource())->search('sky'), 'id'));
+        Http::assertSentCount(1);
+    }
+
+    public function test_atlauncher_invalid_catalog_is_not_an_empty_or_cached_search(): void
+    {
+        Http::fakeSequence('api.atlauncher.com/v1/packs/simple')
+            ->push(['data' => (object) []])
+            ->push(['data' => []]);
+
+        try {
+            (new AtlauncherModpackSource())->search('ages');
+            self::fail('An object was accepted as an ATLauncher pack list.');
+        } catch (ModpackException $exception) {
+            self::assertStringContainsString('invalid catalog', $exception->getMessage());
+        }
+
+        self::assertSame([], (new AtlauncherModpackSource())->search('ages'));
+        Http::assertSentCount(2);
     }
 
     public function test_atlauncher_versions_do_not_invent_a_loader_or_archive(): void

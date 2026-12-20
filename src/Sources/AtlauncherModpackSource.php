@@ -2,9 +2,12 @@
 
 namespace Kazaminosuke\ModManager\Sources;
 
+use Illuminate\Support\Facades\Cache;
 use Kazaminosuke\ModManager\Enums\ModpackProvider;
+use Kazaminosuke\ModManager\Exceptions\ModpackException;
 use Kazaminosuke\ModManager\Support\Modpacks\ModpackDescriptor;
 use Kazaminosuke\ModManager\Support\UpstreamHttp;
+use Throwable;
 
 /**
  * ATLauncher's public pack list. Versions expose a Minecraft version, but not
@@ -16,6 +19,10 @@ final class AtlauncherModpackSource
     public const UNSUPPORTED = 'ATLauncher has no Pelican egg, and the public version API does not include a loader or a server archive. The pack cannot be provisioned without guessing.';
 
     private const SIMPLE = 'https://api.atlauncher.com/v1/packs/simple';
+
+    private const PUBLIC_LIST_CACHE_KEY = 'mod-manager:atlauncher-public-list:v1';
+
+    private const PUBLIC_LIST_TTL_SECONDS = 60;
 
     private const PACK = 'https://api.atlauncher.com/v1/pack/';
 
@@ -29,26 +36,9 @@ final class AtlauncherModpackSource
             return [];
         }
 
-        $response = UpstreamHttp::json()
-            ->timeout(12)
-            ->connectTimeout(3)
-            ->get(self::SIMPLE)
-            ->throw()
-            ->json();
-
-        $packs = is_array($response['data'] ?? null) ? $response['data'] : [];
+        $packs = $this->publicList();
         $descriptors = [];
-        foreach ($packs as $pack) {
-            if (!is_array($pack) || ($pack['type'] ?? '') !== 'public') {
-                continue;
-            }
-
-            $name = (string) ($pack['name'] ?? '');
-            $safeName = trim((string) ($pack['safeName'] ?? ''));
-            if ($safeName === '' || !preg_match('/^[A-Za-z0-9]+$/', $safeName)) {
-                continue;
-            }
-
+        foreach ($packs as ['safeName' => $safeName, 'name' => $name]) {
             if (!str_contains(mb_strtolower($name), $query) && !str_contains(mb_strtolower($safeName), $query)) {
                 continue;
             }
@@ -60,6 +50,64 @@ final class AtlauncherModpackSource
         }
 
         return $descriptors;
+    }
+
+    /** @return list<array{safeName: string, name: string}> */
+    private function publicList(): array
+    {
+        try {
+            $cached = Cache::get(self::PUBLIC_LIST_CACHE_KEY);
+            if (is_array($cached)) {
+                return $cached;
+            }
+        } catch (Throwable $exception) {
+            report($exception);
+        }
+
+        $packs = $this->loadPublicList();
+        try {
+            Cache::put(self::PUBLIC_LIST_CACHE_KEY, $packs, self::PUBLIC_LIST_TTL_SECONDS);
+        } catch (Throwable $exception) {
+            report($exception);
+        }
+
+        return $packs;
+    }
+
+    /**
+     * The API serves the whole list regardless of search term. Keep only
+     * public search fields, and never cache upstream failures as an empty list.
+     *
+     * @return list<array{safeName: string, name: string}>
+     */
+    private function loadPublicList(): array
+    {
+        $response = UpstreamHttp::json()
+            ->timeout(12)
+            ->connectTimeout(3)
+            ->get(self::SIMPLE)
+            ->throw();
+        $payload = json_decode($response->body());
+
+        if (!is_array($payload->data ?? null)) {
+            throw new ModpackException('ATLauncher returned an invalid catalog response.');
+        }
+
+        $packs = [];
+        foreach ($payload->data as $pack) {
+            if (($pack->type ?? null) !== 'public' || !is_string($pack->safeName ?? null)) {
+                continue;
+            }
+
+            $safeName = trim($pack->safeName);
+            if (preg_match('/^[A-Za-z0-9]+$/D', $safeName) !== 1) {
+                continue;
+            }
+
+            $packs[] = ['safeName' => $safeName, 'name' => is_string($pack->name ?? null) ? $pack->name : ''];
+        }
+
+        return $packs;
     }
 
     /**
