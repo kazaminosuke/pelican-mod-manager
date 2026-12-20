@@ -878,7 +878,13 @@ final class InstalledOperationManager
 
         $current = $this->operationStateOrActive($serverId, $projectType, self::OPERATION_BULK_UPDATE);
 
-        if ($current?->isActive()) {
+        // Unclaimed automatic revalidation should not block an explicit
+        // update. The lease below still rejects a scan that already started
+        // (or wins the race to claim it); explicit scans retain priority.
+        $queuedRevalidation = $current?->operation === self::OPERATION_SCAN
+            && $current->status === InstalledOperationState::STATUS_QUEUED
+            && $current->isBackground();
+        if ($current?->isActive() && !$queuedRevalidation) {
             return [
                 'dispatched' => false,
                 'reason' => 'already_active',

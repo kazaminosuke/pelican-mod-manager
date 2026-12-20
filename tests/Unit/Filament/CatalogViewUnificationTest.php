@@ -623,6 +623,30 @@ final class CatalogViewUnificationTest extends TestCase
             ->assertSet('pollInstalledOperations', true);
     }
 
+    public function test_bulk_update_progress_is_not_hidden_by_queued_automatic_scan(): void
+    {
+        $this->freezeTime();
+        $this->fakeCatalogSources();
+        $this->bindStubDaemonFileRepository();
+        $this->configureServerPanelFor(ProjectType::Mod);
+        $server = Filament::getTenant();
+        assert($server instanceof Server);
+        $operations = app(InstalledOperationManager::class);
+        $type = ProjectType::Mod;
+
+        self::assertTrue($operations->dispatchScan($server, $type, actorUserId: 7, background: true)['dispatched']);
+        // Seed a bulk lease independently so this also catches a UI-only regression.
+        $bulkToken = app(InstalledOperationLease::class)->tryAcquire($server->id, $type, InstalledOperationLease::OPERATION_BULK_UPDATE);
+        self::assertNotNull($bulkToken);
+        $operations->start($server, $type, InstalledOperationManager::OPERATION_BULK_UPDATE);
+
+        $page = Livewire::test(ModManagerPage::class)->set('activeTab', 'installed')->call('loadTable')
+            ->assertSet('installedOperation.operation', InstalledOperationManager::OPERATION_BULK_UPDATE);
+        $operations->complete($server, $type, InstalledOperationManager::OPERATION_BULK_UPDATE, leaseToken: $bulkToken);
+        $page->call('pollInstalledOperation')
+            ->assertSet('installedOperation.operation', InstalledOperationManager::OPERATION_SCAN);
+    }
+
     public function test_acknowledged_initial_scan_failure_stops_the_busy_spinner_for_both_tabs(): void
     {
         $this->freezeTime();
