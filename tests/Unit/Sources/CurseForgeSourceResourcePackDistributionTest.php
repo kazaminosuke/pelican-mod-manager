@@ -2,6 +2,7 @@
 
 namespace Kazaminosuke\ModManager\Tests\Unit\Sources;
 
+use App\Models\Server;
 use Illuminate\Cache\ArrayStore;
 use Illuminate\Cache\Repository as LaravelCacheRepository;
 use Illuminate\Config\Repository as LaravelConfigRepository;
@@ -15,6 +16,8 @@ use Kazaminosuke\ModManager\Enums\ProjectType;
 use Kazaminosuke\ModManager\Exceptions\PartialSourceFetchException;
 use Kazaminosuke\ModManager\Services\InstalledOperationManager;
 use Kazaminosuke\ModManager\Sources\CurseForgeSource;
+use Kazaminosuke\ModManager\Support\CatalogCompatibilityOverride;
+use Kazaminosuke\ModManager\Support\LatestVersionLookupRequest;
 use Kazaminosuke\ModManager\Support\SourceCache;
 use Kazaminosuke\ModManager\Support\SourceFetchSpec;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -88,6 +91,46 @@ class CurseForgeSourceResourcePackDistributionTest extends TestCase
         Http::assertSentCount(2);
         Http::assertSent(static fn ($request): bool => $request->method() === 'GET'
             && $request['gameVersion'] === '1.21.1' && (int) $request['modLoaderType'] === 4);
+    }
+
+    public function test_curseforge_bulk_file_rate_limit_does_not_hide_already_known_updates(): void
+    {
+        app()->instance(ExceptionHandler::class, $this->createStub(ExceptionHandler::class));
+        Http::preventStrayRequests();
+        Http::fake([
+            'https://api.curseforge.com/v1/mods' => Http::response(['data' => [
+                [
+                    'id' => 42,
+                    'latestFiles' => [[
+                        'id' => 3, 'modId' => 42, 'fileName' => 'known.jar',
+                        'downloadUrl' => 'https://edge.forgecdn.net/known.jar',
+                    ]],
+                    'latestFilesIndexes' => [['fileId' => 3, 'gameVersion' => '1.21.1', 'modLoader' => 4]],
+                ],
+                [
+                    'id' => 43,
+                    'latestFiles' => [],
+                    'latestFilesIndexes' => [['fileId' => 4, 'gameVersion' => '1.21.1', 'modLoader' => 4]],
+                ],
+            ]]),
+            'https://api.curseforge.com/v1/mods/files' => Http::response(null, 429),
+        ]);
+        $server = new Server();
+        CatalogCompatibilityOverride::set($server, '1.21.1', 'fabric');
+        try {
+            $requests = [
+                new LatestVersionLookupRequest('curseforge', '42', '2'),
+                new LatestVersionLookupRequest('curseforge', '43', '1'),
+            ];
+            $result = $this->source()->lookupLatestVersions($requests, $server, ProjectType::Mod);
+        } finally {
+            CatalogCompatibilityOverride::clear();
+        }
+
+        self::assertSame('3', $result->version('curseforge:42')['id'] ?? null);
+        self::assertSame(['curseforge:43'], array_keys($result->failures()));
+        self::assertSame([], $result->unresolvedKeys());
+        Http::assertSentCount(2);
     }
 
     #[DataProvider('failedFileHistories')]
@@ -379,18 +422,20 @@ class CurseForgeSourceResourcePackDistributionTest extends TestCase
         $operations = new InstalledOperationManager($cache, app('config'));
         $executor = new class implements SourceFetchExecutorInterface
         {
+            public CurseForgeSource $source;
+
             public function fetch(SourceFetchSpec $spec, float $timeoutSeconds): mixed
             {
-                return null;
+                return $this->source->fetchSourceData($spec, $timeoutSeconds);
             }
 
             public function emptyResult(SourceFetchSpec $spec): mixed
             {
-                return [];
+                return $this->source->emptySourceData($spec);
             }
         };
 
-        return new CurseForgeSource(new SourceCache($cache, $operations, $executor));
+        return $executor->source = new CurseForgeSource(new SourceCache($cache, $operations, $executor));
     }
 
     private function searchSpec(ProjectType $type): SourceFetchSpec

@@ -1219,6 +1219,16 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
             return $versionsByProjectId;
         }
 
+        if ($this->lastWarmVersionFailures !== []) {
+            // A failed bulk file request provides no evidence about other
+            // rows. Keep resolved updates without fanning out after a possible
+            // provider-wide failure or rate limit.
+            $message = reset($this->lastWarmVersionFailures);
+            $this->lastWarmVersionFailures += array_fill_keys(array_keys($pending), $message);
+
+            return $versionsByProjectId;
+        }
+
         try {
             $requestTimeout = $this->remainingTimeout($deadline);
             $responses = Http::pool(function (Pool $pool) use ($pending, $params, $requestTimeout) {
@@ -1518,14 +1528,21 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
         $requiredFileIds = array_values(array_unique(array_merge(...array_values($fileIdsByProjectId))));
         $missingFileIds = array_values(array_diff($requiredFileIds, array_keys($filesById)));
 
+        $fileLookupFailure = null;
         if ($missingFileIds !== []) {
             $bulkFilesStartedAt = (bool) config('pelican-mod-manager.debug_timing', false)
                 ? microtime(true)
                 : 0.0;
-            $bulkFilesResponse = $this->getBulkFiles(
-                $missingFileIds,
-                $this->remainingTimeout($deadline),
-            );
+            try {
+                $bulkFilesResponse = $this->getBulkFiles(
+                    $missingFileIds,
+                    $this->remainingTimeout($deadline),
+                );
+            } catch (Exception $exception) {
+                report($exception);
+                $fileLookupFailure = $exception->getMessage();
+                $bulkFilesResponse = [];
+            }
             $returnedFiles = is_array($bulkFilesResponse['data'] ?? null) ? $bulkFilesResponse['data'] : [];
 
             $this->logBulkFilesTiming(
@@ -1548,6 +1565,10 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
             $files = [];
             foreach ($fileIds as $fileId) {
                 if (!isset($filesById[$fileId])) {
+                    if ($fileLookupFailure !== null) {
+                        $this->lastWarmVersionFailures[$projectId] = $fileLookupFailure;
+                    }
+
                     continue 2;
                 }
 
