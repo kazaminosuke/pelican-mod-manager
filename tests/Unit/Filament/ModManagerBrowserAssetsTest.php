@@ -267,6 +267,22 @@ final class ModManagerBrowserAssetsTest extends TestCase
         self::assertLessThan(25_000, $gzip);
     }
 
+    public function test_installed_list_scroll_is_local_to_the_same_rendered_view(): void
+    {
+        $layout = $this->asset('table-layout.js');
+        $swr = $this->asset('table-swr-cache.js');
+
+        self::assertStringContainsString("target.querySelector(':scope > .fi-ta-content-ctn')", $layout);
+        self::assertStringContainsString("element.scrollTo({ top, left, behavior: 'instant' })", $layout);
+        self::assertStringContainsString("getWireValue(wire, 'activeTab') !== 'installed'", $swr);
+        self::assertStringContainsString('const sameView = key === controller.lastRenderedKey;', $swr);
+        self::assertStringContainsString("table: scrollOffset(wrapper.querySelector('.fi-ta-main'), sameView),", $swr);
+        self::assertStringContainsString('content: scrollOffset(content, sameView),', $swr);
+        self::assertStringContainsString("restoreScrollOffset(wrapper.querySelector('.fi-ta-main'), offset.table)", $swr);
+        self::assertStringContainsString('context.installedScrollPositions = null;', $swr);
+        self::assertStringNotContainsString('window.scrollTo(', $swr.$layout);
+    }
+
     public function test_header_scroll_payload_and_resource_pack_header_are_minimal(): void
     {
         $page = (string) file_get_contents(dirname(__DIR__, 3).'/src/Filament/Server/Pages/ModManagerPage.php');

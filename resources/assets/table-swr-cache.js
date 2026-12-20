@@ -514,6 +514,7 @@
                     heldTable: null,
                     clearAfterMorph: false,
                     scrollTimer: null,
+                    lastRenderedKey: null,
                     lastRenderedView: null,
                     pendingLoad: null,
                 };
@@ -1272,8 +1273,20 @@
 
         const isIncomingLoading = (toEl) => toEl?.querySelector?.('.fi-ta-table-loading-ctn') !== null;
 
+        const scrollOffset = (element, keep) => ({
+            top: keep ? (element?.scrollTop ?? 0) : 0,
+            left: keep ? (element?.scrollLeft ?? 0) : 0,
+        });
+
+        const restoreScrollOffset = (element, offset) => {
+            if (element && (element.scrollTop !== offset.top || element.scrollLeft !== offset.left)) {
+                element.scrollTo({ ...offset, behavior: 'instant' });
+            }
+        };
+
         const prepareMorph = (root, toEl) => {
             const loading = isIncomingLoading(toEl);
+            const scrollPositions = new Map();
 
             wrappersIn(root).forEach((wrapper) => {
                 const controller = getController(wrapper);
@@ -1285,15 +1298,34 @@
                     // through this synchronous morph avoids re-enabling stale
                     // row actions for even one paint.
                     stopHolding(controller, false);
+                } else if (controller.lastRenderedKey !== null) {
+                    const wire = findWire(wrapper);
+                    const content = getContent(wrapper);
+                    if (getWireValue(wire, 'activeTab') !== 'installed'
+                        || !content?.querySelector('tbody > tr.fi-ta-row')) {
+                        return;
+                    }
+
+                    // The wire state already describes the incoming view.
+                    // Keep the live position for the same view; a deliberate
+                    // search/pagination change starts at the top.
+                    const key = buildKey(wrapper, wire);
+                    const sameView = key === controller.lastRenderedKey;
+                    scrollPositions.set(key, {
+                        table: scrollOffset(wrapper.querySelector('.fi-ta-main'), sameView),
+                        content: scrollOffset(content, sameView),
+                    });
                 }
             });
+
+            return scrollPositions;
         };
 
         const skipHeldContentUpdate = (element) => heldContentControllers.get(element)?.holding === true;
 
         const skipHeldPaginationRemoval = (element) => heldPaginationControllers.get(element)?.holding === true;
 
-        const finishMorph = (root) => {
+        const finishMorph = (root, scrollPositions) => {
             wrappersIn(root).forEach((wrapper) => {
                 const controller = getController(wrapper);
 
@@ -1311,8 +1343,25 @@
                     setHeldState(controller, true);
                 }
 
-            });
+                if (!scrollPositions?.size) {
+                    return;
+                }
 
+                const wire = findWire(wrapper);
+                const content = getContent(wrapper);
+                if (getWireValue(wire, 'activeTab') !== 'installed'
+                    || !content?.querySelector('tbody > tr.fi-ta-row')) {
+                    return;
+                }
+
+                const key = buildKey(wrapper, wire);
+                const offset = scrollPositions.get(key);
+                controller.lastRenderedKey = key;
+                if (offset) {
+                    restoreScrollOffset(wrapper.querySelector('.fi-ta-main'), offset.table);
+                    restoreScrollOffset(content, offset.content);
+                }
+            });
         };
 
         const processWrapper = (wrapper) => {
@@ -1334,6 +1383,7 @@
             }
 
             const key = buildKey(wrapper, wire);
+            controller.lastRenderedKey = key;
             const pendingLoad = controller.pendingLoad;
 
             if (pendingLoad) {
@@ -1423,8 +1473,9 @@
             // Livewire merges the incoming snapshot before this hook, so
             // buildKey() reads the view being opened, not the one being left.
             register('morph', ({ component, el, toEl }) => {
-                if (activeComponents.has(component?.el)) {
-                    prepareMorph(el, toEl);
+                const context = contextByComponent.get(component?.el);
+                if (context && activeComponents.has(component?.el)) {
+                    context.installedScrollPositions = prepareMorph(el, toEl);
                 }
             });
 
@@ -1468,7 +1519,8 @@
                     return;
                 }
 
-                finishMorph(el);
+                finishMorph(el, context.installedScrollPositions);
+                context.installedScrollPositions = null;
                 scan(context);
             });
         };
