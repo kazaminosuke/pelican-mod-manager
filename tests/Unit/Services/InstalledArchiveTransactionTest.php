@@ -206,6 +206,85 @@ class InstalledArchiveTransactionTest extends TestCase
         self::assertSame([['added' => 'sodium.jar', 'removed' => null, 'existed' => true]], $wings->scanResultChanges);
     }
 
+    public function test_case_only_update_uses_the_original_spelling_for_the_backup(): void
+    {
+        $wings = new RecordingWingsRemoteFilesystem();
+        $wings->existingFilenames = ['Sodium.jar'];
+        $installed = $this->installed('Sodium.jar');
+        $transaction = new InstalledArchiveTransaction($this->projects($wings, saved: true, installedMods: [$installed]), $wings);
+
+        $transaction->installOrUpdate(
+            $this->server(),
+            Mockery::mock(DaemonFileRepository::class),
+            ProjectType::Mod,
+            $this->record(),
+            $this->version(),
+            $this->primaryFile(),
+            $installed,
+        );
+
+        self::assertSame('Sodium.jar', $wings->renames[0]['from']);
+        self::assertSame('sodium.jar', $wings->renames[1]['to']);
+        self::assertSame([], $wings->existingFilenames);
+        self::assertSame([], $wings->deletedFilenames);
+        self::assertSame([['added' => 'sodium.jar', 'removed' => null, 'existed' => true]], $wings->scanResultChanges);
+    }
+
+    public function test_case_only_update_restores_the_original_spelling_if_metadata_cannot_be_saved(): void
+    {
+        $wings = new RecordingWingsRemoteFilesystem();
+        $wings->existingFilenames = ['Sodium.jar'];
+        $installed = $this->installed('Sodium.jar');
+        $transaction = new InstalledArchiveTransaction($this->projects($wings, saved: false, installedMods: [$installed]), $wings);
+
+        try {
+            $transaction->installOrUpdate(
+                $this->server(),
+                Mockery::mock(DaemonFileRepository::class),
+                ProjectType::Mod,
+                $this->record(),
+                $this->version(),
+                $this->primaryFile(),
+                $installed,
+            );
+            self::fail('The update must fail when it cannot commit its metadata.');
+        } catch (Exception $exception) {
+            self::assertSame('Failed to save mod metadata', $exception->getMessage());
+        }
+
+        self::assertSame('Sodium.jar', $wings->renames[2]['to']);
+        self::assertSame($wings->renames[0]['to'], $wings->renames[2]['from']);
+        self::assertContains('sodium.jar', $wings->quietlyDeletedFilenames);
+        self::assertSame([], $wings->scanResultChanges);
+    }
+
+    public function test_case_only_update_does_not_overwrite_a_second_matching_archive(): void
+    {
+        $wings = new RecordingWingsRemoteFilesystem();
+        $wings->existingFilenames = ['Sodium.jar', 'sodium.jar'];
+        $installed = $this->installed('Sodium.jar');
+        $transaction = new InstalledArchiveTransaction($this->projects($wings, saved: true, installedMods: [$installed]), $wings);
+
+        try {
+            $transaction->installOrUpdate(
+                $this->server(),
+                Mockery::mock(DaemonFileRepository::class),
+                ProjectType::Mod,
+                $this->record(),
+                $this->version(),
+                $this->primaryFile(),
+                $installed,
+            );
+            self::fail('Both disk entries exist; the second one is not owned by this install.');
+        } catch (Exception $exception) {
+            self::assertSame('Filename already exists on disk.', $exception->getMessage());
+        }
+
+        self::assertSame(['Sodium.jar', 'sodium.jar'], $wings->existingFilenames);
+        self::assertSame([], $wings->renames);
+        self::assertSame([], $wings->committedFilenames);
+    }
+
     public function test_background_pull_does_not_commit_metadata_or_delete_old_archive(): void
     {
         $wings = new RecordingWingsRemoteFilesystem();
@@ -686,6 +765,12 @@ class RecordingWingsRemoteFilesystem extends WingsRemoteFilesystem
 
         if (in_array($filename, $this->existingFilenames, true)) {
             return ['name' => $filename, 'size' => 1024];
+        }
+
+        foreach ($this->existingFilenames as $existing) {
+            if (strcasecmp($filename, $existing) === 0) {
+                return ['name' => $existing, 'size' => 1024];
+            }
         }
 
         return null;

@@ -74,8 +74,26 @@ class InstalledArchiveTransaction
 
         $this->assertFilenameAvailable($document, $source, $projectId, $newFilename);
 
-        $destinationExists = $this->wings->findListedFile($fileRepository, $server, $folder, $newFilename) !== null;
+        $destination = $this->wings->findListedFile($fileRepository, $server, $folder, $newFilename);
+        $destinationExists = $destination !== null;
+        $backupOriginalFilename = $destinationExists
+            ? $this->safeFilename($this->requiredString($destination, 'name'))
+            : null;
         $this->assertDestinationNotOrphaned($destinationExists, $document, $newFilename, $source, $projectId, $oldFilename);
+        // File ownership in metadata folds case, but Wings operates on the
+        // precise listing name. A differently cased unrelated file is not
+        // the destination we have authorization to replace.
+        if ($backupOriginalFilename !== null && $backupOriginalFilename !== $newFilename && $backupOriginalFilename !== $oldFilename) {
+            throw new Exception('Filename already exists on disk.');
+        }
+        if ($backupOriginalFilename === $newFilename && $oldFilename !== null
+            && $oldFilename !== $newFilename && strcasecmp($oldFilename, $newFilename) === 0) {
+            $oldListed = $this->wings->findListedFile($fileRepository, $server, $folder, $oldFilename);
+            if (($oldListed['name'] ?? null) === $oldFilename) {
+                throw new Exception('Filename already exists on disk.');
+            }
+        }
+        $previousWasBackedUp = $oldFilename !== null && $oldFilename === $backupOriginalFilename;
 
         set_time_limit(WingsRemoteFilesystem::FOREGROUND_PULL_TIMEOUT_SECONDS);
 
@@ -99,22 +117,14 @@ class InstalledArchiveTransaction
                 $fileDetails['date_published'] = $versionData['date_published'];
             }
 
-            if ($destinationExists) {
+            if ($backupOriginalFilename !== null) {
+                // Remember the intended backup before making the request:
+                // Wings might complete the rename but lose its response.
                 $backupFilename = $this->uniqueHiddenName('prev');
-                $this->wings->move($fileRepository, $server, $folder, $newFilename, $backupFilename);
+                $this->wings->move($fileRepository, $server, $folder, $backupOriginalFilename, $backupFilename);
             }
 
-            try {
-                $this->wings->move($fileRepository, $server, $folder, $tempFilename, $newFilename);
-            } catch (Throwable $renameException) {
-                if ($backupFilename !== null) {
-                    $this->wings->move($fileRepository, $server, $folder, $backupFilename, $newFilename);
-                    $backupFilename = null;
-                }
-
-                throw $renameException;
-            }
-
+            $this->wings->move($fileRepository, $server, $folder, $tempFilename, $newFilename);
             $activated = true;
 
             $saved = $this->commitMetadataEntry(
@@ -140,13 +150,14 @@ class InstalledArchiveTransaction
                     $folder,
                     $newFilename,
                     $backupFilename,
+                    $backupOriginalFilename,
                 );
                 $backupFilename = null;
 
                 throw new Exception('Failed to save mod metadata');
             }
 
-            if ($oldFilename !== null && strtolower($oldFilename) !== strtolower($newFilename)) {
+            if ($oldFilename !== null && !$previousWasBackedUp && $oldFilename !== $newFilename) {
                 try {
                     $this->wings->delete($fileRepository, $server, $folder, $oldFilename);
                 } catch (Throwable $deleteException) {
@@ -154,7 +165,8 @@ class InstalledArchiveTransaction
                     // remove the new archive: there is nothing to roll back to.
                     // If the previous file is still listed, remove the new one
                     // so the server does not load both copies.
-                    if ($this->wings->findListedFile($fileRepository, $server, $folder, $oldFilename) === null) {
+                    $oldListed = $this->wings->findListedFile($fileRepository, $server, $folder, $oldFilename);
+                    if (($oldListed['name'] ?? null) !== $oldFilename) {
                         if (function_exists('report') && app()->bound(ExceptionHandler::class)) {
                             report($deleteException);
                         }
@@ -165,6 +177,7 @@ class InstalledArchiveTransaction
                             $folder,
                             $newFilename,
                             $backupFilename,
+                            $backupOriginalFilename,
                         );
                         $backupFilename = null;
 
@@ -184,15 +197,15 @@ class InstalledArchiveTransaction
                 $server,
                 $type,
                 $newFilename,
-                $oldFilename !== null && strtolower($oldFilename) !== strtolower($newFilename) ? $oldFilename : null,
+                !$previousWasBackedUp && $oldFilename !== $newFilename ? $oldFilename : null,
                 $destinationExists,
             );
         } catch (Throwable $exception) {
             $this->wings->deleteQuietly($fileRepository, $server, $folder, $tempFilename);
 
-            if (!$activated && $backupFilename !== null) {
+            if (!$activated && $backupFilename !== null && $backupOriginalFilename !== null) {
                 try {
-                    $this->wings->move($fileRepository, $server, $folder, $backupFilename, $newFilename);
+                    $this->wings->move($fileRepository, $server, $folder, $backupFilename, $backupOriginalFilename);
                 } catch (Throwable $restoreException) {
                     report($restoreException);
                 }
@@ -244,15 +257,16 @@ class InstalledArchiveTransaction
         string $folder,
         string $newFilename,
         ?string $backupFilename,
+        ?string $backupOriginalFilename,
     ): void {
         $this->wings->deleteQuietly($fileRepository, $server, $folder, $newFilename);
 
-        if ($backupFilename === null) {
+        if ($backupFilename === null || $backupOriginalFilename === null) {
             return;
         }
 
         try {
-            $this->wings->move($fileRepository, $server, $folder, $backupFilename, $newFilename);
+            $this->wings->move($fileRepository, $server, $folder, $backupFilename, $backupOriginalFilename);
         } catch (Throwable $exception) {
             report($exception);
         }

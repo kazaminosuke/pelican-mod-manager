@@ -147,18 +147,27 @@ class WingsRemoteFilesystem
         string $filename,
     ): ?array {
         $target = strtolower($filename);
+        $foldedMatch = null;
 
         foreach ($this->listDirectory($fileRepository, $server, $directory) as $item) {
             if (!is_array($item) || !is_string($item['name'] ?? null)) {
                 continue;
             }
 
-            if (strtolower($item['name']) === $target && ($item['directory'] ?? false) !== true) {
+            if (($item['directory'] ?? false) === true) {
+                continue;
+            }
+
+            if ($item['name'] === $filename) {
                 return $item;
+            }
+
+            if (strtolower($item['name']) === $target) {
+                $foldedMatch ??= $item;
             }
         }
 
-        return null;
+        return $foldedMatch;
     }
 
     /**
