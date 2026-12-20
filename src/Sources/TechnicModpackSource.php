@@ -3,6 +3,7 @@
 namespace Kazaminosuke\ModManager\Sources;
 
 use Kazaminosuke\ModManager\Enums\ModpackProvider;
+use Kazaminosuke\ModManager\Exceptions\ModpackException;
 use Kazaminosuke\ModManager\Support\Modpacks\ModpackDescriptor;
 use Kazaminosuke\ModManager\Support\Modpacks\TechnicEggBinding;
 use Kazaminosuke\ModManager\Support\UpstreamHttp;
@@ -35,16 +36,20 @@ final class TechnicModpackSource
             ->timeout(8)
             ->connectTimeout(3)
             ->get(self::SEARCH, ['q' => $query, 'build' => 'stable'])
-            ->throw()
-            ->json();
+            ->throw();
+        $payload = json_decode($response->body());
+
+        if (!is_array($payload->modpacks ?? null)) {
+            throw new ModpackException('Technic returned an invalid search response.');
+        }
 
         $descriptors = [];
-        foreach (array_slice(is_array($response['modpacks'] ?? null) ? $response['modpacks'] : [], 0, 12) as $hit) {
-            if (!is_array($hit)) {
+        foreach (array_slice($payload->modpacks, 0, 12) as $hit) {
+            if (!is_string($hit->slug ?? null)) {
                 continue;
             }
 
-            $slug = trim((string) ($hit['slug'] ?? ''));
+            $slug = trim($hit->slug);
             if ($slug === '' || !preg_match('/^[A-Za-z0-9._-]+$/', $slug)) {
                 continue;
             }
@@ -52,13 +57,13 @@ final class TechnicModpackSource
             $descriptors[] = new ModpackDescriptor(
                 provider: ModpackProvider::Technic->value,
                 id: $slug,
-                title: (string) ($hit['name'] ?? $slug),
+                title: is_string($hit->name ?? null) ? $hit->name : $slug,
                 versionId: null,
                 versionName: null,
                 minecraftVersion: null,
                 loader: null,
                 loaderVersion: null,
-                iconUrl: is_string($hit['iconUrl'] ?? null) && str_starts_with($hit['iconUrl'], 'https://') ? $hit['iconUrl'] : null,
+                iconUrl: is_string($hit->iconUrl ?? null) && str_starts_with($hit->iconUrl, 'https://') ? $hit->iconUrl : null,
                 provisioningProfileId: null,
                 variables: [],
                 archiveAllowed: false,
