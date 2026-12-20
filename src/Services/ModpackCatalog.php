@@ -130,7 +130,11 @@ final class ModpackCatalog
                 : null;
 
             if ($provider === ModpackProvider::CurseForge && $hit['title'] !== '' && app()->bound('cache')) {
-                Cache::put('mod-manager:cf-title:'.$hit['project_id'], $hit['title'], 600);
+                try {
+                    Cache::put('mod-manager:cf-title:'.$hit['project_id'], $hit['title'], 600);
+                } catch (Throwable) {
+                    // This display hint must not discard valid search results.
+                }
             }
             $hits[] = $hit;
         }
@@ -607,7 +611,11 @@ final class ModpackCatalog
             }) ?? [];
         }
 
-        $cachedTitle = Cache::get('mod-manager:cf-title:'.$projectId);
+        try {
+            $cachedTitle = Cache::get('mod-manager:cf-title:'.$projectId);
+        } catch (Throwable) {
+            $cachedTitle = null;
+        }
         $title = is_string($cachedTitle) && $cachedTitle !== '' ? $cachedTitle : null;
         if ($title === null) {
             try {
