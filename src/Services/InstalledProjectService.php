@@ -994,7 +994,11 @@ class InstalledProjectService
                 if (is_string($versionData['date_published'] ?? null)) {
                     $entry['date_published'] = $versionData['date_published'];
                 }
-                if (($installedByFilename[strtolower($filename)]['managed_by'] ?? null) === 'catalog') {
+                $previous = $installedByFilename[strtolower($filename)] ?? [];
+                // An external replacement at the same path may be another project.
+                if (($previous['managed_by'] ?? null) === 'catalog'
+                    && ($previous['source'] ?? null) === $entry['source']
+                    && ($previous['project_id'] ?? null) === $projectId) {
                     $entry['managed_by'] = 'catalog';
                 }
 
