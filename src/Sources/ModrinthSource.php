@@ -1454,11 +1454,12 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
             ->get(self::BASE_URL."/project/$projectId")
             ->json();
 
-        if (!is_array($project)) {
-            throw new Exception('Invalid Modrinth project response.');
+        if (!is_array($project) || !is_string($project['id'] ?? null) || trim($project['id']) === '') {
+            throw new Exception('Invalid Modrinth project response: missing project ID.');
         }
 
-        $project['project_id'] = (string) ($project['project_id'] ?? $project['id'] ?? $projectId);
+        // The lookup can be by slug, but the response must identify the project.
+        $project['project_id'] = $project['id'];
         if (!array_key_exists('date_modified', $project)) {
             $project['date_modified'] = $project['updated'] ?? null;
         }

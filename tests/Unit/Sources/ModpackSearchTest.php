@@ -360,6 +360,39 @@ final class ModpackSearchTest extends TestCase
         Http::assertSentCount(2);
     }
 
+    #[TestWith(['{"error":"temporarily_unavailable","description":"Please retry"}', null])]
+    #[TestWith(['{"project_id":"suggested","title":"Missing canonical ID"}', null])]
+    #[TestWith(['{"id":17}', null])]
+    #[TestWith(['{"id":"   "}', null])]
+    #[TestWith(['{"id":"AABBCCDD","slug":"pack-slug","title":"Pack"}', 'AABBCCDD'])]
+    public function test_modrinth_project_lookup_only_caches_a_valid_canonical_id(string $response, ?string $canonicalId): void
+    {
+        Http::preventStrayRequests();
+        Http::fake([
+            'https://api.modrinth.com/v2/project/pack-slug' => Http::response($response, 200, ['Content-Type' => 'application/json']),
+        ]);
+        $source = null;
+        $executor = Mockery::mock(SourceFetchExecutorInterface::class);
+        $executor->shouldReceive('fetch')->once()->andReturnUsing(static function (SourceFetchSpec $spec, float $timeout) use (&$source) {
+            return $source->fetchSourceData($spec, $timeout);
+        });
+        $executor->shouldReceive('emptyResult')->andReturn(null);
+        $source = new ModrinthSource($this->cache($executor));
+
+        $project = $source->getProject('pack-slug');
+        $cached = $source->peekProject('pack-slug', dispatchOnMiss: false);
+        if ($canonicalId === null) {
+            self::assertNull($project);
+            self::assertNull($cached['data']);
+            self::assertTrue($cached['retry_delayed']);
+        } else {
+            self::assertSame($canonicalId, $project['project_id'] ?? null);
+            self::assertSame($project, $cached['data']);
+            self::assertFalse($cached['retry_delayed']);
+        }
+        Http::assertSentCount(1);
+    }
+
     public function test_curseforge_modpack_search_uses_the_modpack_class(): void
     {
         $executor = new CapturingExecutor();
