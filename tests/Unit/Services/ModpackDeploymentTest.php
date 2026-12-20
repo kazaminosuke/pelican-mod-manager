@@ -308,6 +308,48 @@ final class ModpackDeploymentTest extends TestCase
         self::assertSame('1', $store->data['inventory']['files']['mods/optional.bin']['file_id']);
     }
 
+    public function test_a_failed_optional_rename_keeps_the_previous_release_until_retry(): void
+    {
+        $wings = new DeploymentWings();
+        $store = new DeploymentInventory();
+        $server = new Server();
+        $repo = $this->createStub(DaemonFileRepository::class);
+        $service = new ModpackDeployment($wings, $store);
+        $guard = static fn () => null;
+        $oldPath = 'mods/optional-old.jar';
+        $newPath = 'mods/optional-new.jar';
+        $old = "PK\x03\x04old-mod";
+        $new = "PK\x03\x04new-mod";
+        $url = 'https://cdn.example/optional-new.jar';
+        $service->run($server, $repo, $this->release('1'), [
+            $oldPath => array_replace($this->file($old), ['project_id' => '32', 'file_id' => '1']),
+        ], null, false, null, $guard);
+        $previousInventory = $store->data;
+        $target = [
+            $newPath => array_replace($this->file($new), [
+                'project_id' => '32', 'file_id' => '2', 'required' => false, 'open' => null, 'url' => $url,
+            ]),
+        ];
+
+        $wings->downloadFiles[$url] = $new;
+        $wings->missingDownload = $url;
+        try {
+            $service->run($server, $repo, $this->release('2'), $target, null, false, 'backup', $guard);
+            self::fail('A failed replacement must not remove the current mod or activate a partial update.');
+        } catch (ModpackException $exception) {
+            self::assertStringContainsString($newPath, $exception->getMessage());
+            self::assertSame([$oldPath => $old], $wings->files);
+            self::assertSame($previousInventory, $store->data);
+        }
+
+        $wings->missingDownload = null;
+        $result = $service->run($server, $repo, $this->release('2'), $target, null, false, 'backup', $guard);
+        self::assertSame(1, $result['mods']['delete']);
+        self::assertSame(1, $result['mods']['add']);
+        self::assertSame([$newPath => $new], $wings->files);
+        self::assertSame('2', $store->data['inventory']['files'][$newPath]['file_id']);
+    }
+
     public function test_mirror_fallback_recovers_from_wrong_primary_file_and_optional_failures_skip_cleanly(): void
     {
         $wings = new DeploymentWings();
