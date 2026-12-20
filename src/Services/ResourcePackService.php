@@ -7,6 +7,7 @@ use App\Repositories\Daemon\DaemonFileRepository;
 use Exception;
 use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Filesystem\FileNotFoundException;
+use Illuminate\Http\Client\ConnectionException;
 use JsonException;
 use Kazaminosuke\ModManager\Enums\ProjectSourceKey;
 use Kazaminosuke\ModManager\Support\CacheVersion;
@@ -125,7 +126,7 @@ final class ResourcePackService
             $metadata['sha1'],
         );
 
-        $this->assertSuccessful($repository->putContent('server.properties', $newProperties), 'server.properties');
+        $this->writeProperties($repository, $newProperties);
 
         try {
             $content = json_encode(
@@ -169,7 +170,7 @@ final class ResourcePackService
         }
         $newProperties = ServerProperties::withResourcePack($oldProperties, null, null);
 
-        $this->assertSuccessful($repository->putContent('server.properties', $newProperties), 'server.properties');
+        $this->writeProperties($repository, $newProperties);
 
         try {
             $this->assertSuccessful(
@@ -346,6 +347,24 @@ final class ResourcePackService
         $metadata['sha1'] = strtolower($metadata['sha1']);
 
         return $metadata;
+    }
+
+    private function writeProperties(DaemonFileRepository $repository, string $properties): void
+    {
+        try {
+            $this->assertSuccessful($repository->putContent('server.properties', $properties), 'server.properties');
+        } catch (ConnectionException $error) {
+            // Wings may have written the file before the response was lost.
+            // Do not repeat the write or commit metadata for unknown settings.
+            try {
+                $saved = $repository->getContent('server.properties');
+            } catch (Exception) {
+                throw $error;
+            }
+            if ($saved !== $properties) {
+                throw $error;
+            }
+        }
     }
 
     private function assertSuccessful(mixed $response, string $path): void

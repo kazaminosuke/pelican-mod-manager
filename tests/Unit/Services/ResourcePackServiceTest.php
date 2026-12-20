@@ -6,9 +6,11 @@ use App\Models\Server;
 use App\Repositories\Daemon\DaemonFileRepository;
 use GuzzleHttp\Psr7\Response as PsrResponse;
 use Illuminate\Contracts\Filesystem\FileNotFoundException;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Response;
 use Kazaminosuke\ModManager\Services\ResourcePackService;
 use Mockery;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 final class ResourcePackServiceTest extends TestCase
@@ -70,6 +72,45 @@ final class ResourcePackServiceTest extends TestCase
         self::assertSame('pack-id', $metadata['project_id']);
         self::assertSame('1.0.0', $metadata['version_number']);
         self::assertSame(str_repeat('a', 128), $metadata['hashes']['sha512']);
+    }
+
+    #[TestWith([true])]
+    #[TestWith([false])]
+    public function test_lost_properties_write_acknowledgement_requires_exact_readback(bool $saved): void
+    {
+        $server = new Server();
+        $repository = Mockery::mock(DaemonFileRepository::class);
+        $properties = "motd=Example\n";
+        $repository->shouldReceive('setServer')->twice()->with($server)->andReturnSelf();
+        $repository->shouldReceive('getContent')->once()->with(ResourcePackService::METADATA_FILENAME)
+            ->andThrow(new FileNotFoundException('missing'));
+        $repository->shouldReceive('getContent')->twice()->with('server.properties')
+            ->andReturnUsing(function () use (&$properties): string {
+                return $properties;
+            });
+        $repository->shouldReceive('putContent')->once()->with('server.properties', Mockery::type('string'))
+            ->andReturnUsing(function (string $path, string $content) use ($saved, &$properties): never {
+                if ($saved) {
+                    $properties = $content;
+                }
+                throw new ConnectionException('simulated lost Wings acknowledgement');
+            });
+        if ($saved) {
+            $repository->shouldReceive('putContent')->once()->with(ResourcePackService::METADATA_FILENAME, Mockery::type('string'))
+                ->andReturn(new Response(new PsrResponse(204)));
+        } else {
+            $repository->shouldNotReceive('putContent')->with(ResourcePackService::METADATA_FILENAME, Mockery::any());
+            $this->expectException(ConnectionException::class);
+        }
+
+        $metadata = (new ResourcePackService())->installOrUpdate(
+            $server, $repository,
+            ['source' => 'modrinth', 'project_id' => 'pack-id', 'slug' => 'pack-slug', 'title' => 'Pack'],
+            ['id' => 'version-id', 'version_number' => '2.0'],
+            ['filename' => 'new.zip', 'url' => 'https://example.test/new.zip', 'hashes' => ['sha1' => str_repeat('a', 40)]],
+            null,
+        );
+        self::assertSame('pack-id', $metadata['project_id']);
     }
 
     public function test_active_pack_tracks_external_server_properties_changes_without_fetching_a_url(): void
