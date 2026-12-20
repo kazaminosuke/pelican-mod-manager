@@ -180,6 +180,33 @@ class InstalledArchiveTransactionTest extends TestCase
         self::assertSame([['added' => 'sodium.jar', 'removed' => 'sodium-old.jar', 'existed' => false]], $wings->scanResultChanges);
     }
 
+    #[TestWith(['sodium.jar', ['size' => 2049, 'modified' => '2026-09-01T00:00:00Z']])]
+    #[TestWith(['sodium-old.jar', ['size' => 2048, 'modified' => '2026-09-01T00:00:00Z', 'created' => '2026-09-02T00:00:00Z']])]
+    public function test_update_preserves_an_externally_replaced_archive_with_the_same_name(string $previousName, array $observation): void
+    {
+        $wings = new RecordingWingsRemoteFilesystem();
+        $wings->existingFilenames = [$previousName];
+        $wings->existingObservation = $observation;
+        $installed = $this->installed($previousName) + ['file_signature' => [
+            'size' => 2048,
+            'modified_at' => '2026-09-01T00:00:00Z',
+            'changed_at' => '2026-09-01T00:00:00Z',
+        ]];
+        $transaction = new InstalledArchiveTransaction($this->projects($wings, saved: true, installedMods: [$installed]), $wings);
+
+        try {
+            $transaction->installOrUpdate($this->server(), Mockery::mock(DaemonFileRepository::class),
+                ProjectType::Mod, $this->record(), $this->version(), $this->primaryFile(), $installed);
+            self::fail('An archive replaced outside the manager must remain untouched.');
+        } catch (Exception $exception) {
+            self::assertStringContainsString('Rescan installed files', $exception->getMessage());
+        }
+        self::assertSame([], $wings->pullUrls);
+        self::assertSame([], $wings->renames);
+        self::assertSame([], $wings->deletedFilenames);
+        self::assertSame([], $wings->committedFilenames);
+    }
+
     public function test_same_name_update_swaps_via_backup_before_metadata_commit(): void
     {
         $wings = new RecordingWingsRemoteFilesystem();
@@ -989,6 +1016,9 @@ class RecordingWingsRemoteFilesystem extends WingsRemoteFilesystem
     /** @var array<int, string> */
     public array $existingFilenames = [];
 
+    /** @var array<string, mixed> */
+    public array $existingObservation = ['size' => 1024];
+
     /** @var array<int, array{from: string, to: string}> */
     public array $renames = [];
 
@@ -1176,7 +1206,7 @@ class RecordingWingsRemoteFilesystem extends WingsRemoteFilesystem
         }
 
         if (in_array($filename, $this->existingFilenames, true)) {
-            return ['name' => $filename, 'size' => 1024];
+            return ['name' => $filename, ...$this->existingObservation];
         }
 
         foreach ($this->existingFilenames as $existing) {
