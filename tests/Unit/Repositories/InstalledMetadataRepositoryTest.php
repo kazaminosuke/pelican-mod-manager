@@ -3,15 +3,24 @@
 namespace Kazaminosuke\ModManager\Tests\Unit\Repositories;
 
 use App\Models\Server;
+use App\Models\User;
 use App\Repositories\Daemon\DaemonFileRepository;
+use Illuminate\Cache\ArrayStore;
+use Illuminate\Cache\Repository;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Filesystem\FileNotFoundException;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Response;
+use Kazaminosuke\ModManager\Enums\ProjectType;
 use Kazaminosuke\ModManager\Repositories\InstalledMetadataRepository;
+use Kazaminosuke\ModManager\Services\InstalledMetadataResetService;
+use Kazaminosuke\ModManager\Services\InstalledProjectService;
 use Kazaminosuke\ModManager\Support\InstalledMetadataDocument;
 use Kazaminosuke\ModManager\Support\InstalledMetadataReadStatus;
+use Kazaminosuke\ModManager\Support\InstalledOperationLease;
+use Kazaminosuke\ModManager\Support\ProjectOperationAuthorizer;
+use Kazaminosuke\ModManager\Support\ProjectSourceRegistry;
 use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\TestWith;
@@ -263,6 +272,71 @@ class InstalledMetadataRepositoryTest extends TestCase
 
         self::assertFalse($repository->replace($server, $files, 'mods', InstalledMetadataDocument::empty()));
         self::assertSame(0, $repository->hydrationBumps);
+    }
+
+    public function test_admin_reset_evicts_cached_scan_when_wings_confirms_metadata_absence(): void
+    {
+        $server = $this->server();
+        $cache = new Repository(new ArrayStore());
+        $leases = new InstalledOperationLease($cache);
+        $repo = new SynchronousInstalledMetadataRepository();
+        $projects = new InstalledProjectService(Mockery::mock(ProjectSourceRegistry::class), $repo);
+        $scanKey = $projects->getHashScanCacheKey($server, ProjectType::Mod);
+        $cache->put($scanKey, 'previous scan', 60);
+        $resets = new InstalledMetadataResetService($projects, $leases, new ProjectOperationAuthorizer());
+        $actor = Mockery::mock(User::class);
+        $actor->shouldReceive('isRootAdmin')->once()->andReturnTrue();
+        $files = Mockery::mock(DaemonFileRepository::class);
+        $files->shouldReceive('setServer')->with($server)->once()->andReturnSelf();
+        $files->shouldReceive('deleteFiles')->with('mods', ['.pelican-mod-manager.json'])->once()->ordered()->andThrow(new ConnectionException('Reply lost'));
+        $files->shouldReceive('getContent')->with('mods/.pelican-mod-manager.json')->once()->ordered()
+            ->andReturnUsing(static function () use ($leases): never {
+                self::assertTrue($leases->isHeld(42, ProjectType::Mod));
+                throw new FileNotFoundException();
+            });
+        $previous = Container::getInstance();
+        $container = new Container();
+        $container->instance('cache', $cache);
+        Container::setInstance($container);
+        try {
+            self::assertSame(['status' => 'cleared', 'cleared_types' => ['mod']], $resets->clearWithoutScan($server, $files, [ProjectType::Mod], $actor));
+            self::assertNull($cache->get($scanKey));
+            self::assertFalse($leases->isHeld(42, ProjectType::Mod));
+        } finally {
+            Container::setInstance($previous);
+        }
+    }
+
+    #[TestWith(['absent', true])]
+    #[TestWith(['present', false])]
+    #[TestWith(['unavailable', false])]
+    public function test_reset_confirms_metadata_absence_after_lost_wings_reply(string $readback, bool $confirmed): void
+    {
+        $server = $this->server();
+        $lost = new ConnectionException('Wings reset reply was lost');
+        $files = Mockery::mock(DaemonFileRepository::class);
+        $files->shouldReceive('setServer')->with($server)->once()->andReturnSelf();
+        $files->shouldReceive('deleteFiles')->with('mods', ['.pelican-mod-manager.json'])->once()->ordered()->andThrow($lost);
+        $read = $files->shouldReceive('getContent')->with('mods/.pelican-mod-manager.json')->once()->ordered();
+        match ($readback) {
+            'absent' => $read->andThrow(new FileNotFoundException()),
+            'unavailable' => $read->andThrow(new ConnectionException('Read-back unavailable')),
+            default => $read->andReturn('{"schema_version":2,"installed_mods":[]}'),
+        };
+        $repo = new SynchronousInstalledMetadataRepository();
+        $previous = Container::getInstance();
+        $container = new Container();
+        $handler = $this->createMock(ExceptionHandler::class);
+        $handler->expects($confirmed ? self::never() : self::once())->method('report')->with($lost);
+        $container->instance(ExceptionHandler::class, $handler);
+        Container::setInstance($container);
+        try {
+            self::assertSame($confirmed, $repo->delete($server, $files, 'mods'));
+            self::assertSame((int) $confirmed, $repo->hydrationBumps);
+            self::assertSame(1, $repo->lockCalls);
+        } finally {
+            Container::setInstance($previous);
+        }
     }
 
     public function test_delete_runs_under_the_document_lock_and_bumps_hydration_after_success(): void

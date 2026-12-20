@@ -69,12 +69,22 @@ class InstalledMetadataRepository
         string $folder,
     ): bool {
         return $this->mutateUnderLock($server, $folder, function () use ($server, $fileRepository, $folder): bool {
-            $response = $fileRepository->setServer($server)->deleteFiles($folder, [
-                self::CURRENT_FILENAME,
-            ]);
-
-            if ($response->failed()) {
-                return false;
+            $files = $fileRepository->setServer($server);
+            try {
+                if ($files->deleteFiles($folder, [self::CURRENT_FILENAME])->failed()) {
+                    return false;
+                }
+            } catch (ConnectionException $error) {
+                // The reset may already have deleted the document. Never
+                // repeat DELETE; only a confirmed absence can recover it.
+                try {
+                    $files->getContent($this->metadataPath($folder, self::CURRENT_FILENAME));
+                    throw $error;
+                } catch (FileNotFoundException) {
+                    // Continue to invalidate caches like an acknowledged reset.
+                } catch (Exception) {
+                    throw $error;
+                }
             }
 
             $this->invalidateCommittedHydration($server);
