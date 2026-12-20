@@ -52,9 +52,15 @@
         // that is too large shrinks the table, which keeps the page fitting,
         // which keeps the reading too large. Forcing the table tall for the
         // duration of the read takes that clamp out of the picture. It happens
-        // within one task, so nothing is painted in between, and the document
-        // ends up the size it started at, so the scroll position is untouched.
+        // within one task so nothing is painted in between. The forced
+        // layout can still clamp the inner table's scroll range, however.
         const measureTrailingSpace = (target, viewport) => {
+            const content = target.querySelector(':scope > .fi-ta-content-ctn');
+            const scrollPositions = [target, content].filter(Boolean).map((element) => ({
+                element,
+                top: element.scrollTop,
+                left: element.scrollLeft,
+            }));
             const previousHeight = target.style.height;
             target.style.height = `${Math.max(viewport * 2, 2000)}px`;
 
@@ -63,6 +69,14 @@
             );
 
             target.style.height = previousHeight;
+
+            // Restore after putting the real height back. On a short table the
+            // measuring pass may have temporarily made every row fit.
+            for (const { element, top, left } of scrollPositions) {
+                if ((top || left) && (element.scrollTop !== top || element.scrollLeft !== left)) {
+                    element.scrollTo({ top, left, behavior: 'instant' });
+                }
+            }
 
             return Math.max(space, 0);
         };
