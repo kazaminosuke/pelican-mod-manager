@@ -24,10 +24,12 @@ use Filament\Forms\Components\ToggleButtons;
 use Filament\Notifications\Notification;
 use Filament\Schemas\Components\Wizard;
 use Filament\Schemas\Components\Wizard\Step;
+use Illuminate\Cache\ArrayStore;
 use Illuminate\Cache\Events\ForgettingKey;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\TestCase;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
@@ -270,6 +272,7 @@ final class ModpackCreationWizardTest extends TestCase
             'update without manual files' => [false],
             'legacy cache unavailable after update' => [false, false, false, true],
             'update after manual upload' => [true],
+            'manual dependency plan cache rejects write' => [true, false, false, false, true],
             'new server with loader' => [false, true],
             'new server with incomplete loader' => [false, true, true],
         ];
@@ -277,8 +280,18 @@ final class ModpackCreationWizardTest extends TestCase
 
     #[DataProvider('existingUpdateDependencies')]
     public function test_archive_job_verifies_runtime_and_updates_through_the_background_entry_point(
-        bool $manual, bool $initial = false, bool $missingRuntime = false, bool $legacyCacheFailure = false,
+        bool $manual, bool $initial = false, bool $missingRuntime = false, bool $legacyCacheFailure = false, bool $pauseCacheFailure = false,
     ): void {
+        if ($pauseCacheFailure) {
+            Cache::extend('pause-failure', static fn ($app) => $app['cache']->repository(new class extends ArrayStore
+            {
+                public function put($key, $value, $seconds)
+                {
+                    return str_ends_with($key, ':curseforge-plan') ? false : parent::put($key, $value, $seconds);
+                }
+            }));
+            config(['cache.default' => 'pause-failure', 'cache.stores.pause-failure.driver' => 'pause-failure']);
+        }
         [$server, $wings, $runner] = $this->archiveJobFixtures();
         $inventory = app(ModpackInventory::class);
         if ($missingRuntime) {
@@ -331,6 +344,17 @@ final class ModpackCreationWizardTest extends TestCase
             'minecraft' => '1.20.1', 'loader' => 'fabric', 'loader_version' => '0.15.0', 'server_pack' => false, 'artifact_id' => '4612979'];
         self::assertTrue($operations->dispatchModpackInstall($server, ProjectType::Mod, 'curseforge', '285109', '4612979', selection: $selection)['dispatched']);
         BackgroundJob::execute(BackgroundJob::MODPACK, $runner->spawned[0]['payload']);
+        if ($pauseCacheFailure) {
+            $state = $operations->state($server, ProjectType::Mod, InstalledOperationManager::OPERATION_MODPACK);
+            self::assertSame('failed', $state?->status);
+            self::assertNull($operations->waitingCurseForgeModpack($server));
+            self::assertNull($workflow->review($server));
+            self::assertSame('old', $inventory->read($server)['inventory']['version_id']);
+            self::assertArrayNotHasKey('mods/manual.jar', $wings->files);
+            self::assertTrue($operations->dispatchModpackInstall($server, ProjectType::Mod, 'curseforge', '285109', '4612979', selection: $selection)['dispatched']);
+
+            return;
+        }
         if ($initial) {
             $state = $operations->state($server, ProjectType::Mod, InstalledOperationManager::OPERATION_MODPACK);
             self::assertSame($missingRuntime ? 'failed' : 'completed', $state?->status, (string) ($state?->result['message'] ?? ''));
