@@ -168,7 +168,8 @@ final class InstalledOperationManager
                 return $this->withScanClaimGuard($serverId, $projectType, function () use ($serverId, $projectType, $force): array {
                     $queued = $this->operationStateOrActive($serverId, $projectType, self::OPERATION_SCAN);
                     if ($queued?->operation !== self::OPERATION_SCAN || !$queued->isBackground()
-                        || $queued->status !== InstalledOperationState::STATUS_QUEUED) {
+                        || $queued->status !== InstalledOperationState::STATUS_QUEUED
+                        || $this->leases->currentOperation($serverId, $projectType) === InstalledOperationLease::OPERATION_SCAN) {
                         return ['dispatched' => false, 'reason' => 'already_active', 'state' => $queued];
                     }
 
@@ -400,10 +401,8 @@ final class InstalledOperationManager
                 return ['status' => 'busy', 'lease_token' => null, 'state' => $state];
             }
 
-            // Freeze the accepted flags before the worker starts reading
-            // server or provider data. A later manual request is not a promotion.
-            $state = $this->put(($state ?? InstalledOperationState::queued(self::OPERATION_SCAN, $serverId, $projectType))->running());
-
+            // The acquired lease freezes the accepted flags before work
+            // starts. Keep the UI's queued state until its work actually begins.
             return ['status' => 'claimed', 'lease_token' => $leaseToken, 'state' => $state];
         });
     }

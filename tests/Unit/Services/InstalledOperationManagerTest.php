@@ -230,6 +230,7 @@ class InstalledOperationManagerTest extends TestCase
         // The worker now has its force setting, but has not begun database/I/O work.
         $claim = $manager->claimQueuedScan(42, ProjectType::Mod, $token);
         self::assertSame('claimed', $claim['status']);
+        self::assertSame(InstalledOperationState::STATUS_QUEUED, $claim['state']->status);
         self::assertFalse($claim['state']->result['force']);
 
         $request = $manager->dispatchScan(42, ProjectType::Mod, force: true, actorUserId: 7);
