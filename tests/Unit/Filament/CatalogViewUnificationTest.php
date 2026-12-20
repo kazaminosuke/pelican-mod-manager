@@ -819,7 +819,9 @@ final class CatalogViewUnificationTest extends TestCase
         $page->call('pollInstalledChanges')->assertSet('installedScanDataReady', true)->assertSee('Sodium')->assertDontSee($heading);
     }
 
-    public function test_installed_update_becomes_visible_while_another_provider_is_still_checking(): void
+    #[TestWith(['another-release'])]
+    #[TestWith(['new-release'])]
+    public function test_installed_update_becomes_visible_while_another_provider_is_still_checking(string $changedVersionId): void
     {
         $this->fakeCatalogSources();
         $this->bindStubDaemonFileRepository(includeInstalledMetadata: true);
@@ -851,7 +853,7 @@ final class CatalogViewUnificationTest extends TestCase
         self::assertNotNull($page->get('updateReview'));
         $result = new LatestVersionLookupResult(versionsByKey: [
             'modrinth:AANobbMI' => [
-                'id' => 'another-release', 'version_number' => '0.8.0',
+                'id' => $changedVersionId, 'version_number' => '0.8.0',
                 'files' => [['filename' => 'other.jar', 'url' => 'https://example.test/other.jar']],
             ],
         ]);
