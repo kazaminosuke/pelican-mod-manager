@@ -4,6 +4,7 @@ namespace Kazaminosuke\ModManager\Sources;
 
 use App\Models\Server;
 use Exception;
+use GuzzleHttp\Psr7\Query;
 use Illuminate\Http\Client\Pool;
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Http\Client\Response;
@@ -179,14 +180,13 @@ class HangarSource implements BatchLatestVersionSourceInterface, PluginVersionHi
         $requestedVersions = $disableVersionFilter ? [] : $this->versionFilterValues($rawVersions);
         $params = ['platform' => $platform];
 
-        // Hangar allows only one scalar version. Existing multi-select state
-        // can contain both the old preselected default and the user's choice.
-        // Keep the last selection rather than silently dropping the filter.
         if (!$disableVersionFilter) {
-            $version = $requestedVersions === []
-                ? $this->catalogAutomaticVersion($server, $selectedPlatform)
-                : $requestedVersions[array_key_last($requestedVersions)];
-            if ($version !== null) {
+            if (count($requestedVersions) > 1) {
+                // ProjectPlatformVersionFilter reads repeated version keys
+                // and performs an IN match for the selected platform.
+                sort($requestedVersions, SORT_STRING);
+                $params['version'] = $requestedVersions;
+            } elseif (($version = $requestedVersions[0] ?? $this->catalogAutomaticVersion($server, $selectedPlatform)) !== null) {
                 $params['version'] = $version;
             }
         }
@@ -1584,7 +1584,9 @@ class HangarSource implements BatchLatestVersionSourceInterface, PluginVersionHi
             ->timeout($timeoutSeconds)
             ->connectTimeout(min(3.0, $timeoutSeconds))
             ->throw()
-            ->get(self::BASE_URL.$path, $query)
+            // Query::build preserves repeated version keys rather than
+            // Laravel/Guzzle's default version[0] syntax for arrays.
+            ->get(self::BASE_URL.$path, is_array($query['version'] ?? null) ? Query::build($query) : $query)
             ->json();
 
         if (!is_array($response)) {

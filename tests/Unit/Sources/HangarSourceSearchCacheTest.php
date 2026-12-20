@@ -151,22 +151,34 @@ class HangarSourceSearchCacheTest extends TestCase
         );
     }
 
-    public function test_appended_version_from_legacy_filter_state_is_not_silently_ignored(): void
+    public function test_multiple_platform_versions_are_sent_as_repeated_or_parameters(): void
     {
         $server = Mockery::mock(Server::class);
-        CatalogCompatibilityOverride::set($server, '1.21.1', 'paper');
+        CatalogCompatibilityOverride::set($server, '26.3', 'paper');
+        Http::fake([
+            'hangar.papermc.io/api/v1/projects*' => Http::response([
+                'result' => [['id' => 1, 'name' => '26.4 Plugin'], ['id' => 2, 'name' => '26.2 Plugin']],
+                'pagination' => ['count' => 22],
+            ]),
+        ]);
         $executor = Mockery::mock(SourceFetchExecutorInterface::class);
-        $executor->shouldReceive('fetch')->once()->withArgs(function (SourceFetchSpec $spec): bool {
-            self::assertSame('PAPER', $spec->arguments['params']['platform']);
-            self::assertSame('1.21.4', $spec->arguments['params']['version']);
-            self::assertSame(20, $spec->arguments['params']['offset']);
-
-            return true;
-        })->andReturn(['hits' => [], 'total_hits' => 0]);
         $cache = new LaravelCacheRepository(new ArrayStore());
         $source = new HangarSource(new SourceCache($cache, new InstalledOperationManager($cache, app('config')), $executor));
+        $executor->shouldReceive('fetch')->once()->andReturnUsing(
+            static fn (SourceFetchSpec $spec, float $budget) => $source->fetchSourceData($spec, $budget),
+        );
 
-        $source->search($server, ProjectType::Plugin, 2, filters: ['versions' => ['1.21.1', '1.21.4']]);
+        $filters = ['versions' => ['26.4', '26.2', '26.4'], 'platform' => 'PAPER'];
+        $result = $source->search($server, ProjectType::Plugin, 2, 'test', $filters);
+        self::assertSame(['26.4 Plugin', '26.2 Plugin'], array_column($result['hits'], 'title'));
+        self::assertSame(22, $result['total_hits']);
+        self::assertTrue($source->hasFreshCachedSearch($server, ProjectType::Plugin, 2, 'test', [
+            ...$filters, 'versions' => ['26.2', '26.4'],
+        ]));
+        Http::assertSent(static fn ($request): bool => str_contains($request->url(), 'platform=PAPER&version=26.2&version=26.4')
+            && str_contains($request->url(), 'offset=20')
+            && str_contains($request->url(), 'query=test')
+            && !str_contains($request->url(), '26.3'));
     }
 
     public function test_explicit_platform_change_does_not_reuse_an_incompatible_automatic_version(): void

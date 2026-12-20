@@ -3149,11 +3149,9 @@ class ModManagerPage extends Page implements HasTable
                     // The server version is the placeholder and the source's
                     // fallback, not a selected chip that mixes with the next pick.
                     ->indicateUsing(fn (SelectFilter $filter, array $state): array => $this->catalogSelectionIndicators($filter, $state))
-                    ->modifyFormFieldUsing(fn (Select $field): Select => match (true) {
-                        $this->getCurrentSource() instanceof HangarSource => $field->maxItems(1),
-                        $this->getCurrentSource() instanceof CurseForgeSource => $field->maxItems(4),
-                        default => $field,
-                    })
+                    ->modifyFormFieldUsing(fn (Select $field): Select => $this->getCurrentSource() instanceof CurseForgeSource
+                        ? $field->maxItems(4)
+                        : $field)
                     ->searchable()
                     ->preload()
                     ->visible(fn () => $this->catalogFilterVisible() && $this->getCatalogVersionOptions() !== []),
