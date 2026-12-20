@@ -613,7 +613,11 @@ final class ModpackDeployment
                     throw new ModpackException(trans('pelican-mod-manager::strings.modpacks.file_download_failed', ['path' => $path]), previous: $error);
                 }
 
-                return $this->inspect($server, $repo, $directory.'/'.$temp, $expected, $item['size'], $jar);
+                try {
+                    return $this->inspect($server, $repo, $directory.'/'.$temp, $expected, $item['size'], $jar);
+                } catch (ConnectionException|RequestException $error) {
+                    throw new ModpackException("Failed to read [$path].", previous: $error);
+                }
             } catch (Throwable $error) {
                 $lastError = $error;
                 $this->wings->deleteQuietly($repo, $server, $directory, $temp);
