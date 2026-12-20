@@ -335,6 +335,72 @@ final class ModpackSearchTest extends TestCase
         self::assertTrue($download['server_pack']);
     }
 
+    #[DataProvider('curseForgeLinkedServerPackListings')]
+    public function test_curseforge_latest_reuses_a_complete_linked_server_file_from_the_fresh_list(?array $listedFields, int $requestCount): void
+    {
+        $release = [
+            'id' => 5,
+            'modId' => 10,
+            'fileName' => 'client.zip',
+            'displayName' => 'Client Release',
+            'gameVersions' => ['Fabric', '1.21.1'],
+            'downloadUrl' => 'https://edge.forgecdn.net/client.zip',
+            'serverPackFileId' => 9,
+        ];
+        $linked = [
+            'id' => 9,
+            'modId' => 10,
+            'parentProjectFileId' => 5,
+            'isServerPack' => true,
+            'isAvailable' => true,
+            'fileName' => 'server.zip',
+            'downloadUrl' => 'https://edge.forgecdn.net/server.zip',
+        ];
+        // A valid secondary match must not gain precedence over the explicit serverPackFileId.
+        $other = array_replace($linked, ['id' => 8, 'downloadUrl' => 'https://edge.forgecdn.net/other.zip']);
+        $files = [$release, $other];
+        if ($listedFields !== null) {
+            $files[] = array_replace($linked, $listedFields);
+        }
+
+        Http::preventStrayRequests();
+        Http::fake([
+            'api.curseforge.com/v1/mods/10/files?*' => Http::response(['data' => $files]),
+            'api.curseforge.com/v1/mods/10/files/9' => Http::response(['data' => $linked]),
+        ]);
+
+        $server = $this->server();
+        CatalogCompatibilityOverride::set($server, '1.21.1', 'fabric');
+        $catalog = new ModpackCatalog(
+            new ModrinthSource($this->cache(new CapturingExecutor())),
+            new CurseForgeSource($this->cache(new CapturingExecutor())),
+            new FtbModpackSource(), new TechnicModpackSource(), new AtlauncherModpackSource(),
+        );
+
+        $download = $catalog->latestFile($server, 'curseforge', '10');
+
+        self::assertSame('5', $download['version_id']);
+        self::assertSame('9', $download['artifact_id']);
+        self::assertSame('https://edge.forgecdn.net/server.zip', $download['url']);
+        self::assertSame('https://edge.forgecdn.net/client.zip', $download['manifest_url']);
+        self::assertSame('1.21.1', $download['minecraft']);
+        self::assertSame('fabric', $download['loader']);
+        self::assertTrue($download['server_pack']);
+        Http::assertSentCount($requestCount);
+    }
+
+    public static function curseForgeLinkedServerPackListings(): array
+    {
+        return [
+            'complete listed file' => [[], 1],
+            'file absent from filtered list' => [null, 2],
+            'listed URL missing' => [['downloadUrl' => null], 2],
+            'listed file is not available' => [['isAvailable' => false], 2],
+            'project disagrees' => [['modId' => 11], 2],
+            'parent release disagrees' => [['parentProjectFileId' => 6], 2],
+        ];
+    }
+
     public function test_selected_curseforge_release_matches_only_its_own_additional_server_zip(): void
     {
         $release = [

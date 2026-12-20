@@ -329,6 +329,26 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
     private function resolveModpackRelease(string $projectId, array $release, ?array $listedFiles = null): ?array
     {
         $linkedId = (int) ($release['serverPackFileId'] ?? 0);
+        if ($linkedId > 0) {
+            // Get Mod Files already carries the same File metadata as Get Mod
+            // File. Reuse a complete explicit match from this action's fresh
+            // listing; filtered lists can omit the server archive entirely.
+            foreach ($listedFiles ?? [] as $candidate) {
+                if ((int) ($candidate['id'] ?? 0) !== $linkedId
+                    || (string) ($candidate['modId'] ?? '') !== $projectId
+                    || ($candidate['isAvailable'] ?? true) === false
+                    || !is_string($candidate['downloadUrl'] ?? null) || $candidate['downloadUrl'] === ''
+                    || !ModpackFileSelector::isCurseForgeServerPackFor($release, $candidate)) {
+                    continue;
+                }
+
+                $download = $this->modpackReleaseDownload($projectId, $release, $candidate, true);
+                if ($download !== null) {
+                    return $download;
+                }
+            }
+        }
+
         $linked = $this->findModpackFile($projectId, $linkedId);
         $hasServerPack = $linkedId > 0;
         if ($linked !== null && ModpackFileSelector::isCurseForgeServerPackFor($release, $linked)) {
