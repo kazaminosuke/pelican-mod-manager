@@ -85,13 +85,13 @@ final class FtbModpackSource
                     continue;
                 }
 
-                $body = $response->json();
-                if (!is_array($body) || !self::isId($body['id'] ?? null) || (string) $body['id'] !== $id) {
+                try {
+                    $pack = $this->publicPack($response, $id);
+                } catch (ModpackException) {
                     $unavailable = true;
 
                     continue;
                 }
-                $pack = $this->publicPack($body, $id);
                 if ($pack !== []) {
                     $packs[$id] = $pack;
                     Cache::put(self::summaryKey($id), $pack, 60);
@@ -184,7 +184,7 @@ final class FtbModpackSource
 
     private static function summaryKey(string $id): string
     {
-        return 'mod-manager:ftb-summary:'.$id;
+        return 'mod-manager:ftb-summary:v2:'.$id;
     }
 
     /** @return array<string, mixed> */
@@ -209,19 +209,33 @@ final class FtbModpackSource
 
             return [];
         }
-        $pack = $this->publicPack($response->throw()->json(), $packId);
+        $pack = $this->publicPack($response->throw(), $packId);
         if ($pack !== []) {
             Cache::put(self::summaryKey($packId), $pack, 60);
+        } elseif ($refresh) {
+            Cache::forget(self::summaryKey($packId));
         }
 
         return $pack;
     }
 
     /** @return array<string, mixed> */
-    private function publicPack(mixed $pack, string $id): array
+    private function publicPack(Response $response, string $id): array
     {
-        return is_array($pack) && self::isId($pack['id'] ?? null) && (string) $pack['id'] === $id
-            && ($pack['private'] ?? false) === false ? $pack : [];
+        $pack = $response->json();
+        if (!is_array($pack) || !self::isId($pack['id'] ?? null) || (string) $pack['id'] !== $id) {
+            throw new ModpackException('FTB returned invalid pack details.');
+        }
+        if (($pack['private'] ?? false) !== false) {
+            return [];
+        }
+
+        // Associative decoding also turns a JSON object into an array.
+        if (!is_array($response->object()?->versions ?? null)) {
+            throw new ModpackException('FTB returned an invalid version list.');
+        }
+
+        return $pack;
     }
 
     /**
