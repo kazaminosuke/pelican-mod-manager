@@ -24,6 +24,7 @@ use Kazaminosuke\ModManager\Support\CacheProfile;
 use Kazaminosuke\ModManager\Support\CatalogCompatibilityOverride;
 use Kazaminosuke\ModManager\Support\CatalogVersionSelection;
 use Kazaminosuke\ModManager\Support\LatestVersionLookupRequest;
+use Kazaminosuke\ModManager\Support\PluginBackgroundRunner;
 use Kazaminosuke\ModManager\Support\ProjectPrimaryFile;
 use Kazaminosuke\ModManager\Support\SourceCache;
 use Kazaminosuke\ModManager\Support\SourceFetchSpec;
@@ -672,6 +673,95 @@ class SpigotSourceTest extends TestCase
         self::assertSame('1.2.0', $versions[0]['version_number']);
         self::assertSame([], $versions[0]['files']);
         Http::assertNotSent(fn ($request): bool => str_contains($request->url(), '/download'));
+    }
+
+    public function test_installed_peek_reuses_spigot_results_when_a_visible_page_subset_changes(): void
+    {
+        $cache = new LaravelCacheRepository(new ArrayStore());
+        $runner = PluginBackgroundRunner::fake($cache);
+        $source = $this->sourceWithExecutor($cache, $runner);
+        Http::fake([
+            'api.spiget.org/v2/resources/50?*' => Http::response($this->freeSpigetResource(50, 7)),
+            'api.spiget.org/v2/resources/50/versions/latest?*' => Http::response(['id' => 7, 'name' => '1.7']),
+            'api.spiget.org/v2/resources/51?*' => Http::response($this->freeSpigetResource(51, 8)),
+            'api.spiget.org/v2/resources/51/versions/latest?*' => Http::response(['id' => 8, 'name' => '1.8']),
+            'api.spiget.org/v2/resources/52*' => Http::response(null, 404),
+        ]);
+        $server = new Server();
+        $first = new LatestVersionLookupRequest('spigot', '50', '6');
+        $next = new LatestVersionLookupRequest('spigot', '51', '7');
+        $absent = new LatestVersionLookupRequest('spigot', '52', '2');
+        $new = new LatestVersionLookupRequest('spigot', '53', '1');
+
+        $original = $source->lookupLatestVersions([$first, $next, $absent], $server, ProjectType::Plugin);
+        self::assertSame('8', $original->version($next->key())['id']);
+        self::assertSame([$absent->key()], $original->unresolvedKeys());
+        Http::assertSentCount(6);
+
+        $laterSource = $this->sourceWithExecutor($cache, $runner);
+        $subset = $laterSource->peekLatestVersions([$next, $absent, $new], $server, ProjectType::Plugin);
+        self::assertSame('8', $subset->version($next->key())['id'] ?? null);
+        self::assertSame([$absent->key()], $subset->unresolvedKeys());
+        self::assertSame([$new->key()], $subset->pendingKeys());
+        self::assertCount(1, $runner->spawned);
+        self::assertSame(['53'], $runner->spawned[0]['payload']['arguments']['project_ids']);
+        Http::assertSentCount(6);
+    }
+
+    public function test_spigot_latest_network_and_invalid_responses_are_not_confirmed_as_absent(): void
+    {
+        $cache = new LaravelCacheRepository(new ArrayStore());
+        $runner = PluginBackgroundRunner::fake($cache);
+        $source = $this->sourceWithExecutor($cache, $runner);
+        Http::fake([
+            'api.spiget.org/v2/resources/50?*' => Http::response($this->freeSpigetResource(50, 7)),
+            'api.spiget.org/v2/resources/50/versions/latest?*' => Http::response(null, 503),
+            'api.spiget.org/v2/resources/51?*' => Http::response($this->freeSpigetResource(51, 8)),
+            'api.spiget.org/v2/resources/51/versions/latest?*' => Http::response(['message' => 'bad envelope']),
+            'api.spiget.org/v2/resources/52*' => Http::response(null, 404),
+        ]);
+        $server = new Server();
+        $failed = new LatestVersionLookupRequest('spigot', '50', '6');
+        $malformed = new LatestVersionLookupRequest('spigot', '51', '7');
+        $absent = new LatestVersionLookupRequest('spigot', '52', '2');
+
+        $result = $source->lookupLatestVersions([$failed, $malformed, $absent], $server, ProjectType::Plugin);
+        self::assertSame([$failed->key(), $malformed->key()], array_keys($result->failures()));
+        self::assertSame([$absent->key()], $result->unresolvedKeys());
+        $scheduled = count($runner->spawned);
+
+        $laterSource = $this->sourceWithExecutor($cache, $runner);
+        $subset = $laterSource->peekLatestVersions([$failed, $absent], $server, ProjectType::Plugin);
+        self::assertSame([$failed->key()], array_keys($subset->failures()));
+        self::assertSame([$absent->key()], $subset->unresolvedKeys());
+        self::assertSame([], $subset->pendingKeys());
+        self::assertCount($scheduled, $runner->spawned);
+    }
+
+    public function test_spigot_latest_timeout_marks_every_unattempted_chunk_as_unavailable(): void
+    {
+        Http::fake([
+            'api.spiget.org/v2/resources/50?*' => function () {
+                usleep(120_000);
+
+                return Http::response($this->freeSpigetResource(50, 10));
+            },
+            'api.spiget.org/v2/resources/5*/versions/latest?*' => Http::response(['id' => 10, 'name' => '1.0']),
+            'api.spiget.org/v2/resources/5*?*' => Http::response(null, 404),
+        ]);
+
+        try {
+            $this->source()->fetchSourceData(new SourceFetchSpec('spigot', 'latest', [
+                'project_ids' => array_map('strval', range(50, 58)),
+            ]), 0.1);
+            self::fail('An exhausted request budget must not confirm unqueried rows as absent.');
+        } catch (PartialSourceFetchException $exception) {
+            $partial = $exception->fallback();
+            self::assertSame('10', $partial['versions'][50]['id']);
+            self::assertSame(['51', '52', '53'], $partial['unresolved']);
+            self::assertSame(range(54, 58), array_keys($partial['failures']));
+        }
+        Http::assertSentCount(8);
     }
 
     public function test_latest_version_lookup_names_the_current_version_and_attaches_its_official_file(): void
@@ -1845,9 +1935,9 @@ class SpigotSourceTest extends TestCase
         ));
     }
 
-    private function sourceWithExecutor(): SpigotSource
+    private function sourceWithExecutor(?LaravelCacheRepository $cache = null, ?PluginBackgroundRunner $runner = null): SpigotSource
     {
-        $cache = new LaravelCacheRepository(new ArrayStore());
+        $cache ??= new LaravelCacheRepository(new ArrayStore());
         $executor = new class implements SourceFetchExecutorInterface
         {
             public ?SpigotSource $source = null;
@@ -1864,7 +1954,7 @@ class SpigotSourceTest extends TestCase
         };
         $source = new SpigotSource(new SourceCache(
             $cache,
-            new InstalledOperationManager($cache, app('config')),
+            new InstalledOperationManager($cache, app('config'), runner: $runner),
             $executor,
         ));
         $executor->source = $source;
