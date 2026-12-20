@@ -9,6 +9,8 @@ use Illuminate\Config\Repository as LaravelConfigRepository;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
+use Illuminate\Contracts\Debug\ExceptionHandler;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Facade;
 use Kazaminosuke\ModManager\Enums\ProjectType;
 use Kazaminosuke\ModManager\Jobs\BackgroundJob;
@@ -424,6 +426,59 @@ class InstalledOperationManagerTest extends TestCase
 
         // An explicit rescan is never throttled.
         self::assertTrue($manager->dispatchScan(42, ProjectType::Mod, force: true, actorUserId: 7)['dispatched']);
+    }
+
+    public function test_dispatch_failure_throttles_automatic_retries_but_not_manual_rescan(): void
+    {
+        $container = new Container();
+        $container->instance(ExceptionHandler::class, $this->createStub(ExceptionHandler::class));
+        Container::setInstance($container);
+        $cache = new Repository(new ArrayStore());
+        $attempts = 0;
+        $runner = new PluginBackgroundRunner(true, $cache, spawner: static function () use (&$attempts): bool {
+            return ++$attempts >= 2;
+        });
+        $manager = new InstalledOperationManager($cache, Mockery::mock(ConfigRepository::class), runner: $runner);
+        $type = ProjectType::Mod;
+
+        self::assertSame('dispatch_failed', $manager->dispatchScanIfDue(42, $type, null, 7)['reason'] ?? null);
+        self::assertNull($manager->dispatchScanIfDue(42, $type, null, 7));
+        self::assertSame(1, $attempts);
+        self::assertTrue($manager->dispatchScan(42, $type, force: true, actorUserId: 7)['dispatched']);
+        self::assertSame(2, $attempts);
+    }
+
+    public function test_same_directory_observation_is_not_redispatched_while_queue_is_unavailable(): void
+    {
+        $container = new Container();
+        $container->instance(ExceptionHandler::class, $this->createStub(ExceptionHandler::class));
+        Container::setInstance($container);
+        $cache = new Repository(new ArrayStore());
+        $attempts = 0;
+        $runner = new PluginBackgroundRunner(true, $cache, spawner: static function () use (&$attempts): bool {
+            $attempts++;
+
+            return false;
+        });
+        $manager = new InstalledOperationManager($cache, Mockery::mock(ConfigRepository::class), runner: $runner);
+        $cached = InstalledScanResult::success([], 3, directoryFingerprint: 'old');
+        $type = ProjectType::Mod;
+        $now = Carbon::now();
+        Carbon::setTestNow($now);
+        try {
+            $first = $manager->watchInstalledDirectory(42, $type, $cached, 7, static fn () => 'new');
+            self::assertSame(InstalledOperationState::STATUS_FAILED, $first?->status);
+
+            Carbon::setTestNow($now->copy()->addSeconds(InstalledOperationManager::DIRECTORY_PROBE_INTERVAL_SECONDS + 1));
+            self::assertNull($manager->watchInstalledDirectory(42, $type, $cached, 7, static fn () => 'new'));
+            self::assertSame(1, $attempts);
+            Carbon::setTestNow($now->copy()->addSeconds(2 * InstalledOperationManager::DIRECTORY_PROBE_INTERVAL_SECONDS + 2));
+            self::assertSame(InstalledOperationState::STATUS_FAILED,
+                $manager->watchInstalledDirectory(42, $type, $cached, 7, static fn () => 'newer')?->status);
+            self::assertSame(2, $attempts);
+        } finally {
+            Carbon::setTestNow();
+        }
     }
 
     public function test_automatic_scan_that_could_not_be_queued_does_not_hold_the_throttle(): void
