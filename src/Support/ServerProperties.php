@@ -38,6 +38,26 @@ final class ServerProperties
         }
     }
 
+    /** Decode a single Java Properties value without altering the underlying file. */
+    public static function decodeValue(string $value): string
+    {
+        // Match a UTF-16 surrogate pair together; decode other escapes one at a time.
+        return preg_replace_callback(
+            '~\\\\(u[dD][89a-bA-B][0-9a-fA-F]{2}\\\\u[dD][c-fC-F][0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|.)~s',
+            static fn (array $match): string => match ($match[1][0]) {
+                'u' => strlen($match[1]) < 5
+                    ? throw new \InvalidArgumentException('Malformed Java Unicode escape.')
+                    : json_decode('"'.$match[0].'"', true, flags: JSON_THROW_ON_ERROR),
+                't' => "\t",
+                'n' => "\n",
+                'r' => "\r",
+                'f' => "\f",
+                default => $match[1],
+            },
+            $value,
+        ) ?? throw new \InvalidArgumentException('Malformed Java properties value.');
+    }
+
     public static function withResourcePack(string $content, ?string $url, ?string $sha1): string
     {
         $newline = str_contains($content, "\r\n")
