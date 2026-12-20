@@ -512,7 +512,7 @@ class InstalledArchiveTransactionTest extends TestCase
         self::assertSame([$file['url'], $file['url']], array_values($wings->pullUrls));
         [$abandoned, $finished] = array_keys($wings->pullUrls);
         self::assertNotSame($abandoned, $finished);
-        self::assertSame([$abandoned], $wings->deletedFilenames);
+        self::assertSame([$abandoned], $wings->quietlyDeletedFilenames);
         self::assertSame($finished, $wings->renames[0]['from']);
         self::assertSame(['sodium.jar'], $wings->committedFilenames);
     }
@@ -534,7 +534,7 @@ class InstalledArchiveTransactionTest extends TestCase
                 self::assertSame($failure, $error->getPrevious());
             }
             self::assertCount($attempts, $wings->pullUrls);
-            self::assertSame(array_keys($wings->pullUrls), $wings->deletedFilenames);
+            self::assertSame(array_keys($wings->pullUrls), $wings->quietlyDeletedFilenames);
             self::assertSame([], $wings->renames);
             self::assertSame([], $wings->committedFilenames);
         }

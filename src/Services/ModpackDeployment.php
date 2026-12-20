@@ -619,7 +619,7 @@ final class ModpackDeployment
                     break;
                 } catch (ConnectionException|RequestException $error) {
                     $this->wings->deleteQuietly($repo, $server, $directory, $attemptTemp);
-                    $lastError = new ModpackException(trans('pelican-mod-manager::strings.modpacks.file_download_failed', ['path' => $path]), previous: $error);
+                    $lastError = $error;
                     if ($singleUrl && $attempt === 0 && hrtime(true) - $startedAt <= 60_000_000_000
                         && WingsRemoteFilesystem::isTransientTransferFailure($error)) {
                         continue;
@@ -649,13 +649,14 @@ final class ModpackDeployment
                 return ['temp' => $attemptTemp, ...$verified];
             } catch (Throwable $error) {
                 $this->wings->deleteQuietly($repo, $server, $directory, $attemptTemp);
-                $lastError = $error instanceof ConnectionException || $error instanceof RequestException
-                    ? new ModpackException(trans('pelican-mod-manager::strings.modpacks.file_download_failed', ['path' => $path]), previous: $error)
-                    : $error;
+                $lastError = $error;
             }
         }
 
-        throw $lastError ?? new ModpackException(trans('pelican-mod-manager::strings.modpacks.file_download_failed', ['path' => $path]));
+        if ($lastError === null || $lastError instanceof ConnectionException || $lastError instanceof RequestException) {
+            throw new ModpackException(trans('pelican-mod-manager::strings.modpacks.file_download_failed', ['path' => $path]), previous: $lastError);
+        }
+        throw $lastError;
     }
 
     /** @return array{sha256: string, bytes: int} */

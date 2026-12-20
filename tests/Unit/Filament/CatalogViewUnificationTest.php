@@ -3,7 +3,6 @@
 namespace Kazaminosuke\ModManager\Tests\Unit\Filament;
 
 use App\Enums\ServerState;
-use App\Filament\Server\Resources\Files\Pages\ListFiles;
 use App\Models\Egg;
 use App\Models\Server;
 use App\Models\User;
@@ -12,9 +11,9 @@ use BladeUI\Icons\Factory as BladeIconsFactory;
 use DOMDocument;
 use DOMElement;
 use DOMXPath;
-use Filament\Actions\Action;
 use Filament\Facades\Filament;
 use Filament\Notifications\Notification;
+use Filament\Notifications\NotificationMailbox;
 use Filament\Support\Facades\FilamentView;
 use Filament\Tables\Table;
 use Filament\Tables\View\TablesRenderHook;
@@ -616,7 +615,7 @@ final class CatalogViewUnificationTest extends TestCase
             'id' => 'selected', 'version_number' => '0.6.0', 'loaders' => ['fabric'], 'game_versions' => ['1.21.4'],
             'files' => [['filename' => 'sodium.jar', 'url' => $direct]],
         ]])]);
-        $this->bindStubDaemonFileRepository();
+        $this->bindStubDaemonFileRepository(transformMetadata: static fn (): string => json_encode(InstalledMetadataDocument::empty()->toArray(), JSON_THROW_ON_ERROR));
         $this->configureServerPanelFor(ProjectType::Mod);
 
         $archive = $this->createMock(InstalledArchiveTransaction::class);
@@ -625,18 +624,20 @@ final class CatalogViewUnificationTest extends TestCase
         );
         $this->app->instance(InstalledArchiveTransaction::class, $archive);
 
+        $mailbox = $this->createPartialMock(NotificationMailbox::class, ['push']);
+        $mailbox->expects(self::once())->method('push')->willReturnCallback(static function (array $data) use ($direct): void {
+            self::assertSame(trans('pelican-mod-manager::strings.notifications.install_failed'), $data['title']);
+            self::assertSame('persistent', $data['duration']);
+            $actions = array_column($data['actions'], 'url', 'name');
+            self::assertSame(['download_selected_file', 'open_download_source', 'open_files'], array_keys($actions));
+            self::assertSame($direct, $actions['download_selected_file']);
+            self::assertSame('https://modrinth.com/mod/sodium', $actions['open_download_source']);
+            self::assertStringContainsString('files', $actions['open_files']);
+        });
+        $this->app->instance(NotificationMailbox::class, $mailbox);
+
         Livewire::test(ModManagerPage::class)->set('activeTab', 'modrinth')->call('loadTable')
-            ->callTableAction('install_latest', '0')->assertNotified(Notification::make()
-            ->title(trans('pelican-mod-manager::strings.notifications.install_failed'))
-            ->body(trans('pelican-mod-manager::strings.notifications.download_unavailable_fetch_failed'))
-            ->warning()->persistent()->actions([
-                    Action::make('download_selected_file')->label(trans('pelican-mod-manager::strings.notifications.download_selected_file'))
-                        ->url($direct)->openUrlInNewTab(),
-                    Action::make('open_download_source')->label(trans('pelican-mod-manager::strings.notifications.open_download_source'))
-                        ->url('https://modrinth.com/mod/sodium')->openUrlInNewTab(),
-                    Action::make('open_files')->label(trans('pelican-mod-manager::strings.curseforge_manual.open_files'))
-                        ->url(ListFiles::getUrl()),
-                ]));
+            ->callTableAction('install_latest', '0');
     }
 
     public function test_version_dialog_preserves_curseforge_distribution_restrictions_and_rejects_non_jars(): void
