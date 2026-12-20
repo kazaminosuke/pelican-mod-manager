@@ -225,9 +225,15 @@ class HangarSource implements BatchLatestVersionSourceInterface, PluginVersionHi
         $platform = $this->platformFor($server);
 
         // A Paper Minecraft version is not a Velocity proxy version.
-        return $platform !== null && ($selectedPlatform === null || $selectedPlatform === '' || $selectedPlatform === $platform)
-            ? $this->automaticPlatformVersion($server, $platform)
-            : null;
+        if ($platform === null || ($selectedPlatform !== null && $selectedPlatform !== '' && $selectedPlatform !== $platform)) {
+            return null;
+        }
+
+        // An unpinned Waterfall egg installs its own latest proxy release.
+        // The global latest Minecraft version would empty its catalog.
+        return $platform === 'WATERFALL'
+            ? MinecraftVersionResolver::resolve($server, useGlobalDefault: false)
+            : $this->automaticPlatformVersion($server, $platform);
     }
 
     /** @return array<string, string> */

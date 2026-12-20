@@ -13,7 +13,7 @@ class MinecraftVersionResolver
     /** @var array<int|string, string|null> */
     private static array $resolvedVersions = [];
 
-    public static function resolve(Server $server): ?string
+    public static function resolve(Server $server, bool $useGlobalDefault = true): ?string
     {
         if (($override = CatalogCompatibilityOverride::version($server)) !== null) {
             return $override;
@@ -23,6 +23,10 @@ class MinecraftVersionResolver
         $serverKey = is_int($key) || is_string($key)
             ? (string) $key
             : 'object:'.spl_object_id($server);
+
+        if (!$useGlobalDefault) {
+            $serverKey .= ':no-global-default';
+        }
 
         if (array_key_exists($serverKey, self::$resolvedVersions)) {
             return self::$resolvedVersions[$serverKey];
@@ -66,7 +70,7 @@ class MinecraftVersionResolver
         }
 
         if (!$version || $version === 'latest') {
-            $version = config('pelican-mod-manager.latest_minecraft_version');
+            $version = $useGlobalDefault ? config('pelican-mod-manager.latest_minecraft_version') : null;
         }
 
         return self::$resolvedVersions[$serverKey] = is_string($version) ? $version : null;

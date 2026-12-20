@@ -23,10 +23,12 @@ use Kazaminosuke\ModManager\Support\CacheVersion;
 use Kazaminosuke\ModManager\Support\CatalogCompatibilityOverride;
 use Kazaminosuke\ModManager\Support\CatalogVersionSelection;
 use Kazaminosuke\ModManager\Support\LatestVersionLookupRequest;
+use Kazaminosuke\ModManager\Support\MinecraftVersionResolver;
 use Kazaminosuke\ModManager\Support\PluginBackgroundRunner;
 use Kazaminosuke\ModManager\Support\SourceCache;
 use Kazaminosuke\ModManager\Support\SourceFetchSpec;
 use Mockery;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 class HangarSourceSearchCacheTest extends TestCase
@@ -54,6 +56,7 @@ class HangarSourceSearchCacheTest extends TestCase
     protected function tearDown(): void
     {
         CatalogCompatibilityOverride::clear();
+        MinecraftVersionResolver::clear();
         Container::setInstance($this->previousContainer);
         Facade::setFacadeApplication($this->previousFacadeApplication);
         Mockery::close();
@@ -407,6 +410,44 @@ class HangarSourceSearchCacheTest extends TestCase
         $source = new HangarSource(new SourceCache($cache, new InstalledOperationManager($cache, app('config')), $executor));
 
         $source->search($server, ProjectType::Plugin);
+    }
+
+    #[TestWith(['latest', [], null])]
+    #[TestWith(['1.21', [], '1.21'])]
+    #[TestWith(['latest', ['versions' => ['1.20', '1.21']], ['1.20', '1.21']])]
+    public function test_waterfall_browse_only_applies_its_own_or_explicit_versions(string $configured, array $filters, string|array|null $expected): void
+    {
+        config([
+            'pelican-mod-manager.egg_autodetect_enabled' => false,
+            'pelican-mod-manager.latest_minecraft_version' => '26.4',
+        ]);
+        $variables = Mockery::mock(HasMany::class);
+        $variables->shouldReceive('whereIn')->with('env_variable', ['MINECRAFT_VERSION', 'MC_VERSION'])->andReturnSelf();
+        $variables->shouldReceive('pluck')->with('server_value', 'env_variable')->andReturn(collect(['MINECRAFT_VERSION' => $configured]));
+        $server = Mockery::mock(Server::class)->makePartial();
+        CatalogCompatibilityOverride::set($server, null, 'waterfall');
+        $server->shouldReceive('variables')->andReturn($variables);
+        $executor = Mockery::mock(SourceFetchExecutorInterface::class);
+        $observed = [];
+        $executor->shouldReceive('fetch')->once()->andReturnUsing(function (SourceFetchSpec $spec) use (&$observed): array {
+            $observed = $spec->arguments['params'];
+
+            return ['hits' => [], 'total_hits' => 0];
+        });
+
+        $cache = new LaravelCacheRepository(new ArrayStore());
+        $source = new HangarSource(new SourceCache($cache, new InstalledOperationManager($cache, app('config')), $executor));
+
+        $source->search($server, ProjectType::Plugin, filters: $filters);
+
+        self::assertSame('WATERFALL', $observed['platform']);
+        if ($expected === null) {
+            self::assertArrayNotHasKey('version', $observed);
+            // The general compatibility resolver has a distinct cache entry.
+            self::assertSame('26.4', MinecraftVersionResolver::resolve($server));
+        } else {
+            self::assertSame($expected, $observed['version']);
+        }
     }
 
     public function test_hash_lookup_404_is_a_normal_miss_without_a_failure_marker(): void
