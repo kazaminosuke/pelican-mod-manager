@@ -2517,6 +2517,11 @@ class ModManagerPage extends Page implements HasTable
         $metadataRemoved = true;
         if (!empty($record['project_id'])) {
             $metadataRemoved = ModManager::removeModMetadata($server, $fileRepository, $record['project_id'], $type, $sourceKey);
+            if (!$metadataRemoved) {
+                // The archive is already gone. Retry only the idempotent
+                // metadata edit, not the destructive file operation.
+                $metadataRemoved = ModManager::removeModMetadata($server, $fileRepository, $record['project_id'], $type, $sourceKey);
+            }
         }
 
         // Reflect only the removed file; this runs under the operation lease.
@@ -2551,6 +2556,10 @@ class ModManagerPage extends Page implements HasTable
 
         if ($this->activeTab === 'installed') {
             $this->flushCachedTableRecords();
+        }
+
+        if (!$metadataRemoved) {
+            throw new Exception('The archive was removed, but its installed metadata could not be saved. Rescan installed files to reconcile the list.');
         }
     }
 
