@@ -5181,13 +5181,16 @@ class ModManagerPage extends Page implements HasTable
                     EmbeddedTable::make(),
                 ])->extraAttributes(fn () => array_merge([
                     'class' => 'mmr-table-scroll-ctn',
-                    'data-mmr-swr-scope' => json_encode([
+                    // Filament interpolates attributes into rendered markup.
+                    // Use a quote-free key so every user's server stays a
+                    // separate cache scope in the browser.
+                    'data-mmr-swr-scope' => hash('sha256', json_encode([
                         'user_id' => (string) user()->getKey(),
                         'server_id' => (string) $server->getKey(),
                         // Same as the 'installed' TextEntry's label above:
                         // $type is non-null for the rest of this method.
                         'project_type' => $type->value,
-                    ], JSON_THROW_ON_ERROR),
+                    ], JSON_THROW_ON_ERROR)),
                     // This class is what the external stylesheet's flex layout
                     // and table-layout.js both hang off, so the table
                     // fills the remaining viewport and the paginator stays
