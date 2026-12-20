@@ -274,6 +274,32 @@ final class InstalledScanRevalidationTest extends TestCase
         }
     }
 
+    public function test_datapack_world_uses_unicode_and_space_escapes_written_by_java(): void
+    {
+        $service = $this->scriptedService([]);
+        $server = $this->server();
+        $files = Mockery::mock(DaemonFileRepository::class);
+        $files->shouldReceive('setServer')->andReturnSelf();
+        $files->shouldReceive('getContent')->once()->with('server.properties')
+            ->andReturn('level-name=\u68EE\ \uD83D\uDE80');
+        $files->shouldReceive('getDirectory')->with('森 🚀/datapacks')->andReturn([]);
+
+        self::assertSame('森 🚀/datapacks', $service->getProjectFolder($server, $files, ProjectType::Datapack));
+        self::assertNotNull($service->probeDirectory($server, $files, ProjectType::Datapack));
+    }
+
+    public function test_malformed_datapack_world_escape_does_not_use_default_world(): void
+    {
+        $files = Mockery::mock(DaemonFileRepository::class);
+        $files->shouldReceive('setServer')->andReturnSelf();
+        $files->shouldReceive('getContent')->once()->with('server.properties')
+            ->andReturn('level-name=forest\u12');
+        $files->shouldNotReceive('getDirectory');
+
+        $this->expectExceptionMessage('Malformed Java Unicode escape.');
+        $this->scriptedService([])->getProjectFolder($this->server(), $files, ProjectType::Datapack);
+    }
+
     public function test_datapack_install_does_not_use_default_world_on_transport_failure(): void
     {
         $server = $this->server();

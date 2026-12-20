@@ -447,16 +447,12 @@ class InstalledProjectService
 
     public function getDatapackWorldName(Server $server, DaemonFileRepository $fileRepository): string
     {
-        $rawWorldName = (string) $this->getServerPropertiesValue($server, $fileRepository, 'level-name');
+        $worldName = (string) $this->getServerPropertiesValue($server, $fileRepository, 'level-name');
 
-        // Check control characters before trim(), which would otherwise
-        // discard a NUL at either edge and turn an invalid value into a valid
-        // path segment.
-        if (preg_match('/[\x00-\x1F\x7F]/', $rawWorldName) === 1) {
+        // Check the decoded name, since Java can store escaped characters.
+        if (preg_match('/[\x00-\x1F\x7F]/', $worldName) === 1) {
             throw new Exception('Invalid datapack world name.');
         }
-
-        $worldName = trim($rawWorldName);
 
         if ($worldName === '') {
             return 'world';
@@ -504,6 +500,10 @@ class InstalledProjectService
             if (preg_match('/^[ \t\f]*(?![#!])([^\\\\=:\t\f ]+)(?:(?:[ \t\f]*[=:][ \t\f]*|[ \t\f]+)(.*))?$/D', $line, $matches) === 1) {
                 $properties[$matches[1]] = $matches[2] ?? '';
             }
+        }
+
+        if (isset($properties['level-name'])) {
+            $properties['level-name'] = ServerProperties::decodeValue($properties['level-name']);
         }
 
         return $properties;
