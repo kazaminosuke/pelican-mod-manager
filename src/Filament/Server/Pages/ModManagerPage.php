@@ -206,6 +206,8 @@ class ModManagerPage extends Page implements HasTable
 
     private bool $catalogSearchFailed = false;
 
+    private bool $catalogFilteredPageEmpty = false;
+
     /**
      * The catalog sort is deliberately separate from Filament's table filters:
      * it changes result ordering but never narrows the result set.
@@ -3042,6 +3044,7 @@ class ModManagerPage extends Page implements HasTable
                 }
 
                 $this->catalogSearchFailed = false;
+                $this->catalogFilteredPageEmpty = false;
                 $currentSource = $this->getCurrentSource();
 
                 $catalogStartedAt = $this->isModManagerTimingEnabled() ? microtime(true) : 0.0;
@@ -3078,6 +3081,7 @@ class ModManagerPage extends Page implements HasTable
                     }
                 }
                 $this->catalogSearchFailed = ($response['error'] ?? false) === true;
+                $this->catalogFilteredPageEmpty = ($response['empty_filtered_page'] ?? false) === true;
 
                 if ($this->isModManagerTimingEnabled()) {
                     RequestPerformanceProfiler::mergeContext([
@@ -3311,6 +3315,10 @@ class ModManagerPage extends Page implements HasTable
                     return trans('pelican-mod-manager::strings.page.catalog_unavailable');
                 }
 
+                if ($this->catalogFilteredPageEmpty) {
+                    return trans('pelican-mod-manager::strings.page.catalog_filtered_page_empty');
+                }
+
                 $currentSource = $this->getCurrentSource();
 
                 if ($currentSource && !$currentSource->isConfigured()) {
@@ -3322,6 +3330,10 @@ class ModManagerPage extends Page implements HasTable
             ->emptyStateDescription(function (): ?string {
                 if ($this->activeTab === 'installed') {
                     return $this->installedEmptyStateDescription();
+                }
+
+                if ($this->catalogFilteredPageEmpty) {
+                    return trans('pelican-mod-manager::strings.page.catalog_filtered_page_empty_description');
                 }
 
                 $currentSource = $this->getCurrentSource();

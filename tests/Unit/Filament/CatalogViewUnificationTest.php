@@ -447,6 +447,49 @@ final class CatalogViewUnificationTest extends TestCase
             ->warning());
     }
 
+    public function test_spigot_name_search_empty_version_filtered_page_keeps_other_candidate_pages_accessible(): void
+    {
+        config(['pelican-mod-manager.latest_minecraft_version' => '26.4']);
+        Http::fake([
+            'api.spiget.org/v2/search/resources/Essentials?*' => static function ($request) {
+                $page = (int) $request['page'];
+
+                return Http::response([[
+                    'id' => $page === 1 ? 51 : 52,
+                    'name' => $page === 1 ? 'Essentials Legacy' : 'Essentials Compatible',
+                    'testedVersions' => [$page === 1 ? '26.3' : '26.4'],
+                    'downloads' => 500,
+                    'file' => ['type' => '.jar'],
+                ]], 200, ['X-Total' => '21']);
+            },
+            'api.spiget.org/v2/search/resources/NoSuchPlugin?*' => Http::response(['error' => 'resource not found'], 404),
+        ]);
+        $this->fakeAllModManagerSources();
+        $this->bindStubDaemonFileRepository();
+        $this->configureServerPanelFor(ProjectType::Plugin);
+
+        $heading = 'No plugins match the Minecraft version on this page.';
+        $page = Livewire::test(ModManagerPage::class)
+            ->set('activeTab', 'spigot')
+            ->call('loadTable')
+            ->set('tableSearch', 'Essentials')
+            ->call('loadTable')
+            ->assertSee($heading)
+            ->assertSee('The pagination total counts name matches before version filtering.')
+            ->assertDontSee('Essentials Legacy');
+        self::assertSame(1, $this->xpathFor($page->html())->query('//button[@rel="next"]')?->length);
+        Http::assertNotSent(static fn ($request): bool => str_contains($request->url(), '/search/resources/Essentials')
+            && (int) $request['page'] === 2);
+
+        $page->call('nextPage', 'page')
+            ->call('loadTable')
+            ->assertSee('Essentials Compatible')
+            ->assertDontSee($heading)
+            ->set('tableSearch', 'NoSuchPlugin')
+            ->call('loadTable')
+            ->assertDontSee($heading);
+    }
+
     public function test_spigot_version_dialog_warns_once_about_project_tests_and_keeps_manual_selection(): void
     {
         config(['pelican-mod-manager.latest_minecraft_version' => '26.3']);

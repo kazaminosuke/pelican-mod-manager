@@ -175,6 +175,8 @@ return [
         'view_installed' => 'インストール済み',
         'mod_unavailable' => 'この項目は、ソース側で既に利用できなくなっています',
         'catalog_unavailable' => 'プロジェクト一覧を読み込めませんでした。',
+        'catalog_filtered_page_empty' => 'このページには、対象のMinecraftバージョンに対応するプラグインがありません。',
+        'catalog_filtered_page_empty_description' => '他のページには対応するプラグインがあるかもしれません。下の総件数は、バージョンで絞り込む前の名前検索の件数です。',
         'source_not_configured_heading' => '未設定',
         'source_not_configured' => 'このソースを使用するには、先にプラグイン設定で設定を行ってください。',
         'github_repo_label' => 'GitHubリポジトリ',
