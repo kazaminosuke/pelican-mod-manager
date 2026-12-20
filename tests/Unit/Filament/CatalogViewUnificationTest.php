@@ -268,6 +268,55 @@ final class CatalogViewUnificationTest extends TestCase
         );
     }
 
+    public function test_selecting_one_other_catalog_version_does_not_include_the_server_version(): void
+    {
+        config([
+            'pelican-mod-manager.latest_minecraft_version' => '1.21.4',
+            'pelican-mod-manager.warm_catalog_enabled' => false,
+        ]);
+        $this->bindStubDaemonFileRepository();
+        $this->configureServerPanelFor(ProjectType::Mod);
+        $seen = [];
+        Http::fake([
+            'api.modrinth.com/v2/tag/game_version' => Http::response([
+                ['version' => '1.21.4', 'version_type' => 'release'],
+                ['version' => '1.20.1', 'version_type' => 'release'],
+            ]),
+            'api.modrinth.com/v2/tag/*' => Http::response([]),
+            'api.modrinth.com/v2/search*' => static function ($request) use (&$seen) {
+                $facets = json_decode($request['facets'], true, 512, JSON_THROW_ON_ERROR);
+                $versions = array_values(array_filter(array_merge(...$facets), static fn (string $facet): bool => str_starts_with($facet, 'versions:')));
+                $seen[] = $versions;
+
+                return Http::response(['hits' => [[
+                    'project_id' => $versions === ['versions:1.20.1'] ? 'TestOld' : 'TestServer',
+                    'title' => $versions === ['versions:1.20.1'] ? 'Other version fixture' : 'Server version fixture',
+                ]], 'total_hits' => 1]);
+            },
+        ]);
+
+        $page = Livewire::test(ModManagerPage::class)->set('activeTab', 'modrinth')
+            ->call('loadTable')->assertSee('Server version fixture');
+        self::assertSame(['versions:1.21.4'], end($seen));
+
+        // A multi-select appends a clicked option to the existing selection.
+        $path = 'tableDeferredFilters.catalog_version.values';
+        $selected = $page->get($path);
+        $page->set($path, [...(array) $selected, '1.20.1'])
+            ->call('applyTableFilters')->call('loadTable');
+        self::assertSame(['versions:1.20.1'], end($seen));
+        $page->assertSee('Other version fixture')->assertDontSee('Server version fixture');
+
+        $page->set($path, ['1.20.1', '1.21.4'])->call('applyTableFilters')->call('loadTable');
+        self::assertSame(['versions:1.20.1', 'versions:1.21.4'], end($seen));
+        $page->set($path, ['__all__'])->call('applyTableFilters')->call('loadTable');
+        self::assertSame([], end($seen));
+
+        // Empty is Auto, not "all": the cached server-version results return.
+        $page->set($path, [])->call('applyTableFilters')->call('loadTable')
+            ->assertSee('Server version fixture')->assertDontSee('Other version fixture');
+    }
+
     public function test_empty_version_dialog_explains_minecraft_mismatch_without_relaxing_mod_loader(): void
     {
         config(['pelican-mod-manager.latest_minecraft_version' => '1.21.4']);

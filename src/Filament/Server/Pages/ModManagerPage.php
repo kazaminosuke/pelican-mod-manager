@@ -3119,13 +3119,9 @@ class ModManagerPage extends Page implements HasTable
                     ->options(fn () => $this->getCatalogVersionFilterOptions())
                     ->placeholder(fn (): string => $this->catalogVersionFilterPlaceholder())
                     ->multiple()
-                    ->default(fn (): array => $this->catalogDefaultVersionValues())
-                    ->activeCountExcludedValues(fn (): array => $this->catalogDefaultVersionValues())
-                    ->indicateUsing(fn (SelectFilter $filter, array $state): array => $this->catalogSelectionIndicators(
-                        $filter,
-                        $state,
-                        $this->catalogDefaultVersionValues(),
-                    ))
+                    // The server version is the placeholder and the source's
+                    // fallback, not a selected chip that mixes with the next pick.
+                    ->indicateUsing(fn (SelectFilter $filter, array $state): array => $this->catalogSelectionIndicators($filter, $state))
                     ->modifyFormFieldUsing(fn (Select $field): Select => match (true) {
                         $this->getCurrentSource() instanceof HangarSource => $field->maxItems(1),
                         $this->getCurrentSource() instanceof CurseForgeSource => $field->maxItems(4),
@@ -3903,20 +3899,6 @@ class ModManagerPage extends Page implements HasTable
         }
 
         return MinecraftVersionResolver::resolve($server) ?? $this->catalogAllFilterPlaceholder();
-    }
-
-    /** @return array<int, string> */
-    protected function catalogDefaultVersionValues(): array
-    {
-        if ($this->getCurrentSource() instanceof HangarSource) {
-            // The source resolves Auto for the selected platform. Never put
-            // that derived value in the explicit selection state.
-            return [];
-        }
-
-        $version = $this->catalogVersionFilterPlaceholder();
-
-        return $version === $this->catalogAllFilterPlaceholder() ? [] : [$version];
     }
 
     protected function catalogLoaderFilterPlaceholder(): string

@@ -134,7 +134,6 @@ final class ModManagerBrowserAssetsTest extends TestCase
         self::assertStringContainsString("CatalogSelectFilter::make('catalog_loader')", $page);
         self::assertStringContainsString('->options(fn () => $this->getCatalogVersionFilterOptions())', $page);
         self::assertStringContainsString('CatalogFields::VERSION_ALL', $page);
-        self::assertStringContainsString('->activeCountExcludedValues(fn (): array => $this->catalogDefaultVersionValues())', $page);
         self::assertStringContainsString('->activeCountExcludedValues(fn (): array => $this->catalogDefaultLoaderValues())', $page);
     }
 
@@ -147,7 +146,6 @@ final class ModManagerBrowserAssetsTest extends TestCase
         self::assertStringContainsString("->extraAttributes(['class' => 'fi-fixed-positioning-context'])", $page);
         self::assertStringContainsString('->placeholder(fn (): string => $this->catalogVersionFilterPlaceholder())', $page);
         self::assertStringContainsString("SelectFilter::make('catalog_version')", $page);
-        self::assertStringContainsString('->default(fn (): array => $this->catalogDefaultVersionValues())', $page);
         self::assertStringContainsString('->default(fn (): array => $this->catalogDefaultLoaderValues())', $page);
         self::assertStringContainsString('->displayFormat(fn (): ?string => $this->catalogDateDisplayFormat())', $page);
         self::assertStringContainsString("return app()->getLocale() === 'ja' ? 'Y年n月j日以降' : null;", $page);
