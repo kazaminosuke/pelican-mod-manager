@@ -179,8 +179,15 @@ final class FtbModpackSource
             }
         }
 
-        $response = UpstreamHttp::json()->timeout(8)->connectTimeout(3)->get(self::PACK.$packId)->throw();
-        $pack = $this->publicPack($response->json(), $packId);
+        $response = UpstreamHttp::json()->timeout(8)->connectTimeout(3)->get(self::PACK.$packId);
+        if ($response->notFound()) {
+            if ($refresh) {
+                Cache::forget(self::summaryKey($packId));
+            }
+
+            return [];
+        }
+        $pack = $this->publicPack($response->throw()->json(), $packId);
         if ($pack !== []) {
             Cache::put(self::summaryKey($packId), $pack, 60);
         }

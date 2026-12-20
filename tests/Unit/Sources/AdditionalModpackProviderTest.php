@@ -6,6 +6,7 @@ use Illuminate\Cache\ArrayStore;
 use Illuminate\Cache\Repository;
 use Illuminate\Container\Container;
 use Illuminate\Http\Client\Factory;
+use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Facade;
 use Illuminate\Support\Facades\Http;
@@ -278,6 +279,18 @@ final class AdditionalModpackProviderTest extends TestCase
         self::assertSame('tekkit-legends', $pack->provisioningProfileId);
         self::assertSame(['MODPACK_VERSION' => '1.1.1'], $pack->variables);
         self::assertNull($source->describe('tekkit-legends', '1.1.1')?->minecraftVersion);
+    }
+
+    public function test_missing_technic_pack_is_distinct_from_a_provider_outage(): void
+    {
+        Http::fakeSequence('api.technicpack.net/modpack/tekkit-legends*')
+            ->push(['error' => 'Modpack does not exist'], 404)
+            ->push([], 503);
+        $source = new TechnicModpackSource();
+
+        self::assertNull($source->describe('tekkit-legends'));
+        $this->expectException(RequestException::class);
+        $source->describe('tekkit-legends');
     }
 
     public function test_atlauncher_versions_do_not_invent_a_loader_or_archive(): void
