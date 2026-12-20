@@ -485,14 +485,11 @@ class InstalledProjectService
 
         $properties = [];
         foreach (preg_split('/\r\n|\r|\n/', $content) ?: [] as $line) {
-            $line = trim($line);
-
-            if ($line === '' || str_starts_with($line, '#') || !str_contains($line, '=')) {
-                continue;
+            // Use Java Properties' plain-key separators. Reading an ordinary
+            // colon/whitespace form as missing would select the wrong world.
+            if (preg_match('/^[ \t\f]*(?![#!])([^\\\\=:\t\f ]+)(?:(?:[ \t\f]*[=:][ \t\f]*|[ \t\f]+)(.*))?$/D', $line, $matches) === 1) {
+                $properties[$matches[1]] = $matches[2] ?? '';
             }
-
-            [$propertyKey, $value] = array_map('trim', explode('=', $line, 2));
-            $properties[$propertyKey] = $value;
         }
 
         return $properties;

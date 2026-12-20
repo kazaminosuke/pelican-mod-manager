@@ -254,6 +254,25 @@ final class InstalledScanRevalidationTest extends TestCase
         self::assertSame([], $scan['written']()->unresolvedFiles());
     }
 
+    public function test_datapacks_target_the_configured_world_with_java_property_separators(): void
+    {
+        foreach ([
+            "level-name:survival\n",
+            "level-name\tsurvival\n",
+            "# level-name=ignored\r\nlevel-name=old\r\nlevel-name : survival\r\n",
+        ] as $properties) {
+            $service = $this->scriptedService([]);
+            $server = $this->server();
+            $files = Mockery::mock(DaemonFileRepository::class);
+            $files->shouldReceive('setServer')->with($server)->andReturnSelf();
+            $files->shouldReceive('getContent')->once()->with('server.properties')->andReturn($properties);
+            $files->shouldReceive('getDirectory')->once()->with('survival/datapacks')->andReturn([]);
+
+            self::assertSame('survival/datapacks', $service->getProjectFolder($server, $files, ProjectType::Datapack));
+            self::assertNotNull($service->probeDirectory($server, $files, ProjectType::Datapack));
+        }
+    }
+
     public function test_datapack_check_uses_current_world_and_only_regular_zip_files(): void
     {
         $service = $this->scriptedService([]);
