@@ -125,6 +125,13 @@
                 return;
             }
 
+            // Below the existing minimum usable table height, preceding
+            // controls must scroll to be accessible. Use one scroll surface
+            // rather than pairing page scrolling with a tiny nested table.
+            const rootFontSize = Number.parseFloat(window.getComputedStyle(root).fontSize) || 16;
+            const pageScroll = !modalWindow && viewport - top - bottom < Math.min(4 * rootFontSize, viewport / 5);
+            wrapper.toggleAttribute('data-mmr-page-scroll', pageScroll);
+
             const previous = {
                 top: Number(wrapper.dataset.mmrTableTop ?? NaN),
                 bottom: Number(wrapper.dataset.mmrTableBottom ?? NaN),
