@@ -174,35 +174,22 @@ class HangarSource implements BatchLatestVersionSourceInterface, PluginVersionHi
             return null;
         }
 
-        $hasVersionList = array_key_exists('versions', $filters);
-        $rawVersions = $hasVersionList ? $filters['versions'] : ($filters['version'] ?? []);
+        $rawVersions = $filters['versions'] ?? $filters['version'] ?? [];
         $disableVersionFilter = CatalogFields::disablesVersionFilter($rawVersions);
         $requestedVersions = $disableVersionFilter ? [] : $this->versionFilterValues($rawVersions);
-        $explicitVersion = $hasVersionList
-            ? (count($requestedVersions) === 1 ? $requestedVersions[0] : null)
-            : ($requestedVersions[0] ?? null);
-        // An automatically detected version belongs to the automatically
-        // detected platform. Hangar's proxy platforms use their own version
-        // domains (for example Velocity 3.x/4.x), so carrying a Paper
-        // Minecraft version across an explicit platform change creates a
-        // contradictory query. An explicitly selected version remains
-        // authoritative for the selected platform.
-        $automaticVersion = !$disableVersionFilter && (!$hasVersionList || $requestedVersions === [])
-            ? (($selectedPlatform === '' || $selectedPlatform === $automaticPlatform)
-            ? $this->automaticPlatformVersion($server, $platform)
-            : null)
-            : null;
         $params = ['platform' => $platform];
 
-        if (($version = $explicitVersion ?? $automaticVersion) !== null) {
-            $params['version'] = $version;
+        // Hangar allows only one scalar version. Existing multi-select state
+        // can contain both the old preselected default and the user's choice.
+        // Keep the last selection rather than silently dropping the filter.
+        if (!$disableVersionFilter) {
+            $version = $requestedVersions === []
+                ? $this->catalogAutomaticVersion($server, $selectedPlatform)
+                : $requestedVersions[array_key_last($requestedVersions)];
+            if ($version !== null) {
+                $params['version'] = $version;
+            }
         }
-
-        // Hangar's documented project-search contract has one scalar
-        // `version` parameter (unlike Modrinth facets and CurseForge's
-        // gameVersions list). When more than one version is selected, leave
-        // it out rather than serializing an array as the literal "Array" or
-        // guessing an undocumented OR syntax.
 
         $params += [
             // The table paginator renders 20 records per page. Hangar accepts
@@ -228,6 +215,16 @@ class HangarSource implements BatchLatestVersionSourceInterface, PluginVersionHi
         }
 
         return $this->spec(self::OPERATION_SEARCH, ['params' => $params]);
+    }
+
+    public function catalogAutomaticVersion(Server $server, ?string $selectedPlatform = null): ?string
+    {
+        $platform = $this->platformFor($server);
+
+        // A Paper Minecraft version is not a Velocity proxy version.
+        return $platform !== null && ($selectedPlatform === null || $selectedPlatform === '' || $selectedPlatform === $platform)
+            ? $this->automaticPlatformVersion($server, $platform)
+            : null;
     }
 
     /** @return array<string, string> */

@@ -3126,13 +3126,10 @@ class ModManagerPage extends Page implements HasTable
                         $state,
                         $this->catalogDefaultVersionValues(),
                     ))
-                    ->modifyFormFieldUsing(function (Select $field): Select {
-                        // CurseForge documents a maximum of four values for
-                        // its gameVersions query parameter. Keep the UI and
-                        // the upstream request within that contract.
-                        return $this->getCurrentSource() instanceof CurseForgeSource
-                            ? $field->maxItems(4)
-                            : $field;
+                    ->modifyFormFieldUsing(fn (Select $field): Select => match (true) {
+                        $this->getCurrentSource() instanceof HangarSource => $field->maxItems(1),
+                        $this->getCurrentSource() instanceof CurseForgeSource => $field->maxItems(4),
+                        default => $field,
                     })
                     ->searchable()
                     ->preload()
@@ -3149,6 +3146,9 @@ class ModManagerPage extends Page implements HasTable
                         $state,
                         $this->catalogDefaultLoaderValues(),
                     ))
+                    ->modifyFormFieldUsing(fn (Select $field): Select => $this->getCurrentSource() instanceof CurseForgeSource
+                        ? $field->maxItems(5)
+                        : $field)
                     ->searchable()
                     ->preload()
                     ->visible(fn () => $this->catalogFilterVisible() && $this->getCatalogLoaderFilterOptions() !== []),
@@ -3895,12 +3895,25 @@ class ModManagerPage extends Page implements HasTable
         /** @var Server $server */
         $server = Filament::getTenant();
 
+        $source = $this->getCurrentSource();
+        if ($source instanceof HangarSource) {
+            $selectedPlatform = $this->catalogFilterValue($this->tableFilters ?? [], 'catalog_hangar_platform');
+
+            return $source->catalogAutomaticVersion($server, $selectedPlatform) ?? $this->catalogAllFilterPlaceholder();
+        }
+
         return MinecraftVersionResolver::resolve($server) ?? $this->catalogAllFilterPlaceholder();
     }
 
     /** @return array<int, string> */
     protected function catalogDefaultVersionValues(): array
     {
+        if ($this->getCurrentSource() instanceof HangarSource) {
+            // The source resolves Auto for the selected platform. Never put
+            // that derived value in the explicit selection state.
+            return [];
+        }
+
         $version = $this->catalogVersionFilterPlaceholder();
 
         return $version === $this->catalogAllFilterPlaceholder() ? [] : [$version];

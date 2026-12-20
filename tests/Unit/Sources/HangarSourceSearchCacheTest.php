@@ -151,6 +151,24 @@ class HangarSourceSearchCacheTest extends TestCase
         );
     }
 
+    public function test_appended_version_from_legacy_filter_state_is_not_silently_ignored(): void
+    {
+        $server = Mockery::mock(Server::class);
+        CatalogCompatibilityOverride::set($server, '1.21.1', 'paper');
+        $executor = Mockery::mock(SourceFetchExecutorInterface::class);
+        $executor->shouldReceive('fetch')->once()->withArgs(function (SourceFetchSpec $spec): bool {
+            self::assertSame('PAPER', $spec->arguments['params']['platform']);
+            self::assertSame('1.21.4', $spec->arguments['params']['version']);
+            self::assertSame(20, $spec->arguments['params']['offset']);
+
+            return true;
+        })->andReturn(['hits' => [], 'total_hits' => 0]);
+        $cache = new LaravelCacheRepository(new ArrayStore());
+        $source = new HangarSource(new SourceCache($cache, new InstalledOperationManager($cache, app('config')), $executor));
+
+        $source->search($server, ProjectType::Plugin, 2, filters: ['versions' => ['1.21.1', '1.21.4']]);
+    }
+
     public function test_explicit_platform_change_does_not_reuse_an_incompatible_automatic_version(): void
     {
         $server = Mockery::mock(Server::class);
