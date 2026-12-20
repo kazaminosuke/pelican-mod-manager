@@ -92,6 +92,7 @@ final class ResourcePackService
      * @param array<string, mixed> $record
      * @param array<string, mixed> $versionData
      * @param array<string, mixed> $primaryFile
+     * @param array<string, mixed>|null $expectedInstalled
      * @return array<string, mixed>
      *
      * @throws Exception
@@ -102,8 +103,15 @@ final class ResourcePackService
         array $record,
         array $versionData,
         array $primaryFile,
+        ?array $expectedInstalled,
     ): array {
         $metadata = $this->metadataFromVersion($record, $versionData, $primaryFile);
+        // The caller authorized install or update against this snapshot. Recheck
+        // it under the resource-pack lease before altering either Wings file.
+        if ($this->getInstalled($server, $fileRepository) !== $expectedInstalled) {
+            throw new Exception('The installed resource pack has changed. Refresh the page and try again.');
+        }
+
         $repository = $fileRepository->setServer($server);
         $oldProperties = $repository->getContent('server.properties');
         $newProperties = ServerProperties::withResourcePack(

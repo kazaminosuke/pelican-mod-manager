@@ -2389,6 +2389,7 @@ class ModManagerPage extends Page implements HasTable
                     $record,
                     $versionData,
                     $primaryFile,
+                    $currentInstalled,
                 ),
                 InstalledOperationLease::FOREGROUND_WAIT_SECONDS,
             );
