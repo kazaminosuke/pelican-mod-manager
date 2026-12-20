@@ -2518,7 +2518,7 @@ class ModManagerPage extends Page implements HasTable
         }
 
         $sourceKey = ProjectSourceKey::tryFrom($record['source'] ?? '') ?? ProjectSourceKey::Modrinth;
-        $safeFilename = $this->getUninstallFilename($server, $fileRepository, $type, $sourceKey, $record);
+        ['filename' => $safeFilename, 'signature' => $signature] = $this->getUninstallTarget($server, $fileRepository, $type, $sourceKey, $record);
         $folder = ModManager::getProjectFolder($server, $fileRepository, $type);
 
         // Unlike file-only lookups, this check must see directories: Wings
@@ -2547,6 +2547,7 @@ class ModManagerPage extends Page implements HasTable
                 || ($listed['directory'] ?? $listed['is_directory'] ?? false) !== false
                 || ($listed['symlink'] ?? $listed['is_symlink'] ?? false) !== false
                 || ($listed['file'] ?? $listed['is_file'] ?? false) !== true
+                || InstalledProjectService::listingConflictsWithRecordedSignature($listed, $signature)
                 || ($mode !== null && (!is_string($mode) || preg_match('/\A(?:-|[ualgt]+)[rwx-]{9}\z/', $mode) !== 1))) {
                 throw new Exception('The installed archive has changed. Rescan installed files before uninstalling.');
             }
@@ -2608,16 +2609,17 @@ class ModManagerPage extends Page implements HasTable
 
     /**
      * @param  array<string, mixed>  $record
+     * @return array{filename: string, signature: mixed}
      *
      * @throws Exception
      */
-    protected function getUninstallFilename(
+    protected function getUninstallTarget(
         Server $server,
         DaemonFileRepository $fileRepository,
         ProjectType $type,
         ProjectSourceKey $sourceKey,
         array $record,
-    ): string {
+    ): array {
         if (($record['untracked'] ?? false) === true) {
             $filename = $this->validateFilename((string) ($record['title'] ?? ''));
             $document = $this->getAuthoritativeInstalledDocument($server, $fileRepository, $type);
@@ -2625,7 +2627,7 @@ class ModManagerPage extends Page implements HasTable
                 throw new Exception('This file is now tracked. Refresh the page and try again.');
             }
 
-            return $filename;
+            return ['filename' => $filename, 'signature' => null];
         }
 
         if (empty($record['project_id'])) {
@@ -2640,7 +2642,10 @@ class ModManagerPage extends Page implements HasTable
             throw new Exception('Mod not found in metadata');
         }
 
-        return $this->validateFilename($installedMod['filename']);
+        return [
+            'filename' => $this->validateFilename($installedMod['filename']),
+            'signature' => $installedMod['file_signature'] ?? null,
+        ];
     }
 
     /**
