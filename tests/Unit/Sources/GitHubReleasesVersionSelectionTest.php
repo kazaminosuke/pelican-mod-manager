@@ -12,9 +12,11 @@ use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\Facade;
 use Illuminate\Support\Facades\Http;
 use Kazaminosuke\ModManager\Contracts\SourceFetchExecutorInterface;
+use Kazaminosuke\ModManager\Enums\ProjectSourceKey;
 use Kazaminosuke\ModManager\Enums\ProjectType;
 use Kazaminosuke\ModManager\Services\InstalledOperationManager;
 use Kazaminosuke\ModManager\Sources\GitHubReleasesSource;
+use Kazaminosuke\ModManager\Support\LatestVersionLookupRequest;
 use Kazaminosuke\ModManager\Support\SourceCache;
 use Kazaminosuke\ModManager\Support\SourceFetchSpec;
 use Mockery;
@@ -88,6 +90,44 @@ class GitHubReleasesVersionSelectionTest extends TestCase
         self::assertSame($versions, $this->source->getVersionsAuthoritatively('example/project', $server, ProjectType::Plugin));
         Http::assertSentCount(1);
         Http::assertSent(fn ($request): bool => !$request->hasHeader('Authorization'));
+    }
+
+    public function test_incomplete_jar_upload_does_not_hide_the_downloadable_release(): void
+    {
+        Http::fake(['https://api.github.com/repos/example/project/releases*' => Http::response([
+            ['tag_name' => 'v3', 'assets' => [$this->asset('starter.jar') + ['state' => 'starter', 'size' => 0]]],
+            ['tag_name' => 'v2', 'assets' => [
+                $this->asset('empty.jar') + ['state' => 'uploaded', 'size' => 0],
+                $this->asset('plugin.jar') + ['state' => 'uploaded', 'size' => 2048],
+            ]],
+        ])]);
+
+        $versions = $this->source->getVersionsAuthoritatively('example/project', new Server(), ProjectType::Plugin);
+
+        self::assertSame(['v2'], array_column($versions, 'id'));
+        self::assertSame(['plugin.jar'], array_column($versions[0]['files'], 'filename'));
+        self::assertTrue($versions[0]['files'][0]['primary']);
+        self::assertSame(2048, $versions[0]['files'][0]['size']);
+    }
+
+    public function test_graphql_latest_ignores_zero_byte_jar_assets(): void
+    {
+        config()->set('pelican-mod-manager.github_token', 'fixture-token');
+        $asset = ['name' => 'plugin.jar', 'downloadUrl' => 'https://github.com/example/project/releases/download/v1/plugin.jar'];
+        Http::fake(['https://api.github.com/graphql' => Http::response(['data' => [
+            'repository_0' => ['releases' => ['nodes' => [
+                ['tagName' => 'v2', 'releaseAssets' => ['nodes' => [$asset + ['size' => 0]]]],
+                ['tagName' => 'v1', 'releaseAssets' => ['nodes' => [$asset + ['size' => 2048]]]],
+            ]]],
+        ]])]);
+
+        $request = new LatestVersionLookupRequest(ProjectSourceKey::GitHubReleases->value, 'example/project');
+        $result = $this->source->lookupLatestVersions([$request], new Server(), ProjectType::Plugin);
+
+        self::assertSame('v1', $result->version($request->key())['id']);
+        self::assertSame(2048, $result->version($request->key())['files'][0]['size']);
+        Http::assertSentCount(1);
+        Http::assertSent(fn ($request): bool => str_contains($request['query'], 'size'));
     }
 
     public function test_no_published_versions_and_invalid_repository_are_empty_without_extra_requests(): void
