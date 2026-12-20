@@ -96,9 +96,9 @@ final class FtbModpackSource
     /**
      * @return list<array{id: string, label: string, version_number: string, version_type: ?string, date_published: ?string, minecraft: ?string, loader: ?string}>
      */
-    public function versions(string $packId): array
+    public function versions(string $packId, bool $refresh = false): array
     {
-        $pack = $this->fetchPack($packId);
+        $pack = $this->fetchPack($packId, $refresh);
         $versions = [];
         foreach ($this->publicVersions($pack) as $version) {
             [$loader, , $minecraft] = $this->targets($version);
@@ -166,15 +166,17 @@ final class FtbModpackSource
     }
 
     /** @return array<string, mixed> */
-    private function fetchPack(string $packId): array
+    private function fetchPack(string $packId, bool $refresh = false): array
     {
         if (!self::isId($packId)) {
             return [];
         }
 
-        $cached = Cache::get(self::summaryKey($packId));
-        if (is_array($cached)) {
-            return $cached;
+        if (!$refresh) {
+            $cached = Cache::get(self::summaryKey($packId));
+            if (is_array($cached)) {
+                return $cached;
+            }
         }
 
         $response = UpstreamHttp::json()->timeout(8)->connectTimeout(3)->get(self::PACK.$packId)->throw();

@@ -342,7 +342,7 @@ final class ModpackCatalog
             $versions = match ($source) {
                 ProjectSourceKey::Modrinth->value => $this->modrinth->listModpackVersions($projectId),
                 ProjectSourceKey::CurseForge->value => $this->curseForge->listModpackVersions($projectId),
-                ModpackProvider::Ftb->value => $this->ftb->versions($projectId),
+                ModpackProvider::Ftb->value => $this->ftb->versions($projectId, $refresh),
                 ModpackProvider::Technic->value => $this->technicVersions($projectId),
                 ModpackProvider::Atlauncher->value => $this->atlauncher->versions($projectId),
                 default => [],
