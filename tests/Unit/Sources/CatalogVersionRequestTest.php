@@ -21,11 +21,13 @@ use Kazaminosuke\ModManager\Support\CacheProfile;
 use Kazaminosuke\ModManager\Support\CatalogCompatibilityOverride;
 use Kazaminosuke\ModManager\Support\CatalogVersionSelection;
 use Kazaminosuke\ModManager\Support\LatestVersionLookupRequest;
+use Kazaminosuke\ModManager\Support\LatestVersionLookupResult;
 use Kazaminosuke\ModManager\Support\PluginBackgroundRunner;
 use Kazaminosuke\ModManager\Support\SourceCache;
 use Kazaminosuke\ModManager\Support\SourceFetchSpec;
 use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 class CatalogVersionRequestTest extends TestCase
@@ -224,11 +226,11 @@ class CatalogVersionRequestTest extends TestCase
         $proxy = new LatestVersionLookupRequest('modrinth', 'proxy', hashes: ['sha512' => $proxyHash]);
         $paper = ['id' => 'pUWEudRB', 'loaders' => ['folia', 'paper', 'velocity'], 'version_number' => '5.13.0'];
         $native = ['id' => 'native', 'loaders' => ['purpur']];
-        $beta = ['id' => 'e0mLzqqD', 'loaders' => ['paper'], 'version_type' => 'beta'];
+        $beta = ['id' => 'e0mLzqqD', 'project_id' => 'P1OZGk5p', 'loaders' => ['paper'], 'version_type' => 'beta'];
         Http::fake([
             'api.modrinth.com/v2/version_files/update' => static fn ($request) => Http::response(
                 $request['loaders'] === ['purpur', 'paper'] && $request['game_versions'] === ['26.3']
-                    ? [$hash => $beta, $proxyHash => ['id' => 'proxy', 'loaders' => ['velocity']]]
+                    ? [$hash => $beta, $proxyHash => ['id' => 'proxy', 'project_id' => 'proxy', 'loaders' => ['velocity']]]
                     : []
             ),
             'api.modrinth.com/v2/project/P1OZGk5p/version*' => Http::response([
@@ -298,6 +300,63 @@ class CatalogVersionRequestTest extends TestCase
 
         CatalogCompatibilityOverride::set($server, '1.21.4', 'quilt');
         self::assertSame([$unchanged->key()], $pageSource->peekLatestVersions([$unchanged], $server, ProjectType::Mod)->pendingKeys());
+    }
+
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function test_modrinth_latest_only_assigns_a_shared_file_update_to_its_own_project(bool $legacyCache): void
+    {
+        $server = new Server();
+        CatalogCompatibilityOverride::set($server, '1.21.4', 'fabric');
+        $cache = new Repository(new ArrayStore());
+        $runner = PluginBackgroundRunner::fake($cache);
+        $operations = new InstalledOperationManager($cache, app('config'), runner: $runner);
+        $executor = Mockery::mock(SourceFetchExecutorInterface::class);
+        $sourceCache = new SourceCache($cache, $operations, $executor);
+        $source = new ModrinthSource($sourceCache);
+        $executor->allows('fetch')->andReturnUsing($source->fetchSourceData(...));
+        $sharedFile = str_repeat('a', 128);
+        $unmatchedFile = str_repeat('b', 128);
+        $alpha = new LatestVersionLookupRequest('modrinth', 'Alpha123', 'AlphaOld', hashes: ['sha512' => $sharedFile]);
+        $beta = new LatestVersionLookupRequest('modrinth', 'Beta4567', 'BetaOld', hashes: ['sha512' => $sharedFile]);
+        $empty = new LatestVersionLookupRequest('modrinth', 'Empty123', 'EmptyOld', hashes: ['sha512' => $unmatchedFile]);
+        $candidate = [
+            'id' => 'BetaNew', 'project_id' => 'Beta4567', 'loaders' => ['fabric'], 'game_versions' => ['1.21.4'],
+            'files' => [['primary' => true, 'filename' => 'beta.jar', 'url' => 'https://example.test/beta.jar']],
+        ];
+        Http::fake(['api.modrinth.com/v2/version_files/update' => Http::response([$sharedFile => $candidate])]);
+
+        if ($legacyCache) {
+            $compatibility = ['game_version' => '1.21.4', 'loader' => 'fabric'];
+            $sourceCache->primeMany([
+                [
+                    'spec' => new SourceFetchSpec('modrinth', 'latest_hash', $compatibility + ['project' => $alpha->key(), 'hash' => $sharedFile]),
+                    'data' => $candidate,
+                ],
+                [
+                    'spec' => new SourceFetchSpec('modrinth', 'latest', $compatibility + ['hashes_by_key' => [
+                        $alpha->key() => $sharedFile, $beta->key() => $sharedFile, $empty->key() => $unmatchedFile,
+                    ]]),
+                    'data' => new LatestVersionLookupResult([$alpha->key() => $candidate, $beta->key() => $candidate]),
+                ],
+            ], CacheProfile::InstalledLatest);
+            self::assertNull($source->peekLatestVersions([$alpha], $server, ProjectType::Mod)->version($alpha->key()));
+        }
+
+        $lookup = $source->lookupLatestVersions([$alpha, $beta, $empty], $server, ProjectType::Mod);
+        self::assertNull($lookup->version($alpha->key()));
+        self::assertSame([$alpha->key()], array_keys($lookup->failures()));
+        self::assertSame($candidate, $lookup->version($beta->key()));
+        self::assertSame([$empty->key()], $lookup->unresolvedKeys());
+
+        $preview = $source->peekLatestVersions([$empty, $beta, $alpha], $server, ProjectType::Mod);
+        self::assertNull($preview->version($alpha->key()));
+        self::assertSame([$alpha->key()], array_keys($preview->failures()));
+        self::assertSame($candidate, $preview->version($beta->key()));
+        self::assertSame([$empty->key()], $preview->unresolvedKeys());
+        self::assertSame([], $preview->pendingKeys());
+        Http::assertSentCount(1);
+        Http::assertSent(static fn ($request): bool => $request['hashes'] === [$sharedFile, $unmatchedFile]);
     }
 
     public static function providerVersions(): array
