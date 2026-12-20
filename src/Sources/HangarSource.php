@@ -1094,8 +1094,10 @@ class HangarSource implements BatchLatestVersionSourceInterface, PluginVersionHi
 
                     $payload = $response->json();
 
-                    if (!is_array($payload) || !isset($payload['id'])) {
-                        throw new Exception("Hangar project [$projectId] was not found.");
+                    $id = is_array($payload) ? ($payload['id'] ?? null) : null;
+                    if (!(is_int($id) && $id > 0)
+                        && !(is_string($id) && preg_match('/\A[1-9][0-9]*\z/', $id) === 1)) {
+                        throw new Exception("Invalid Hangar project response for [$projectId]: missing or invalid project ID.");
                     }
 
                     $resolved[$projectId] = $this->normalizeProject($payload);
