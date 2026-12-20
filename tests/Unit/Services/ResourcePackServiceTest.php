@@ -28,7 +28,9 @@ final class ResourcePackServiceTest extends TestCase
         $response = new Response(new PsrResponse(200));
         $oldProperties = "motd=Example\n";
 
-        $repository->shouldReceive('setServer')->once()->with($server)->andReturnSelf();
+        $repository->shouldReceive('setServer')->twice()->with($server)->andReturnSelf();
+        $repository->shouldReceive('getContent')->once()->with(ResourcePackService::METADATA_FILENAME)
+            ->andThrow(new FileNotFoundException('missing'));
         $repository->shouldReceive('getContent')->once()->with('server.properties')->andReturn($oldProperties);
         $repository->shouldReceive('putContent')->twice()->withArgs(function (string $path, string $content): bool {
             if ($path === 'server.properties') {
@@ -62,6 +64,7 @@ final class ResourcePackServiceTest extends TestCase
                     'sha512' => str_repeat('a', 128),
                 ],
             ],
+            null,
         );
 
         self::assertSame('pack-id', $metadata['project_id']);
@@ -133,7 +136,9 @@ final class ResourcePackServiceTest extends TestCase
         $ok = new Response(new PsrResponse(204));
         $old = "level-name=custom-world\nmotd=Keep this\nresource-pack=https://example.test/old.zip\n";
 
-        $repository->shouldReceive('setServer')->once()->with($server)->andReturnSelf();
+        $repository->shouldReceive('setServer')->twice()->with($server)->andReturnSelf();
+        $repository->shouldReceive('getContent')->once()->with(ResourcePackService::METADATA_FILENAME)
+            ->andThrow(new FileNotFoundException('missing'));
         $repository->shouldReceive('getContent')->once()->with('server.properties')->andReturn($old);
         $repository->shouldReceive('putContent')->once()->ordered()->with('server.properties', Mockery::on(
             fn (string $content): bool => str_contains($content, 'https://example.test/new.zip')
@@ -151,6 +156,30 @@ final class ResourcePackServiceTest extends TestCase
             ['source' => 'modrinth', 'project_id' => 'pack-id', 'slug' => 'pack-slug', 'title' => 'Pack'],
             ['id' => 'version-id', 'version_number' => '2.0'],
             ['filename' => 'new.zip', 'url' => 'https://example.test/new.zip', 'hashes' => ['sha1' => str_repeat('a', 40)]],
+            null,
+        );
+    }
+
+    public function test_install_refuses_to_overwrite_a_resource_pack_added_while_waiting_for_the_lease(): void
+    {
+        $server = new Server();
+        $repository = Mockery::mock(DaemonFileRepository::class);
+        $repository->shouldReceive('setServer')->once()->with($server)->andReturnSelf();
+        $repository->shouldReceive('getContent')->once()->with(ResourcePackService::METADATA_FILENAME)->andReturn(json_encode([
+            'schema_version' => 1, 'source' => 'modrinth', 'project_id' => 'other-pack', 'project_slug' => 'other-pack',
+            'project_title' => 'Other Pack', 'version_id' => 'v1', 'version_number' => '1',
+            'filename' => 'other.zip', 'url' => 'https://example.test/other.zip', 'sha1' => str_repeat('b', 40),
+            'installed_at' => '2026-07-01T00:00:00Z',
+        ], JSON_THROW_ON_ERROR));
+        $repository->shouldNotReceive('putContent');
+        $this->expectExceptionMessage('The installed resource pack has changed.');
+
+        (new ResourcePackService())->installOrUpdate(
+            $server, $repository,
+            ['source' => 'modrinth', 'project_id' => 'pack-id', 'slug' => 'pack-slug', 'title' => 'Pack'],
+            ['id' => 'version-id', 'version_number' => '2.0'],
+            ['filename' => 'new.zip', 'url' => 'https://example.test/new.zip', 'hashes' => ['sha1' => str_repeat('a', 40)]],
+            null,
         );
     }
 
@@ -190,6 +219,7 @@ final class ResourcePackServiceTest extends TestCase
             ['source' => 'modrinth', 'project_id' => 'pack-id', 'slug' => 'pack-slug', 'title' => 'Pack'],
             ['id' => 'version-id', 'version_number' => '2.0'],
             ['filename' => 'new.zip', 'url' => 'https://example.test/new.zip', 'hashes' => ['sha1' => 'invalid']],
+            null,
         );
     }
 }
