@@ -35,6 +35,7 @@ use Kazaminosuke\ModManager\Support\SourceCache;
 use Kazaminosuke\ModManager\Support\SourceFetchExecutor;
 use Kazaminosuke\ModManager\Support\SpigotFileIndex;
 use Mockery;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\StreamInterface;
 use Throwable;
@@ -62,6 +63,65 @@ class ScanPerformanceAndResilienceTest extends TestCase
         Facade::setFacadeApplication($this->previousFacade);
 
         parent::tearDown();
+    }
+
+    #[TestWith([206, false])]
+    #[TestWith([503, false])]
+    #[TestWith([206, true])]
+    public function test_installed_scan_does_not_cache_rejected_file_responses(int $status, bool $parallel): void
+    {
+        $this->bootContainer();
+        $bytes = ['retry.jar' => 'ordinary archive bytes'];
+        if ($parallel) {
+            $bytes['other.jar'] = 'another ordinary archive';
+        }
+        $requests = [];
+        Http::fake(static function (HttpClientRequest $request) use ($bytes, $status, &$requests) {
+            parse_str(parse_url($request->url(), PHP_URL_QUERY), $query);
+            $name = basename($query['file']);
+            $requests[$name] = ($requests[$name] ?? 0) + 1;
+
+            return Http::response($bytes[$name], $name === 'retry.jar' && $requests[$name] === 1 ? $status : 200);
+        });
+
+        $doc = InstalledMetadataDocument::empty();
+        $repo = Mockery::mock(InstalledMetadataRepository::class);
+        $repo->shouldReceive('read')->andReturnUsing(static function () use (&$doc): InstalledMetadataReadResult {
+            return new InstalledMetadataReadResult($doc, InstalledMetadataReadStatus::Current);
+        });
+        $repo->shouldReceive('mutate')->andReturnUsing(static function ($server, $files, $folder, Closure $apply) use (&$doc): bool {
+            $doc = $apply($doc);
+
+            return true;
+        });
+        $registry = Mockery::mock(ProjectSourceRegistry::class);
+        $registry->shouldReceive('availableFor')->andReturn([]);
+        $service = new InstalledProjectService($registry, $repo);
+
+        $server = new Server();
+        $server->forceFill(['id' => 130, 'uuid' => 'server-test']);
+        $files = Mockery::mock(DaemonFileRepository::class);
+        $files->shouldReceive('setServer')->with($server)->andReturnSelf();
+        $files->shouldReceive('getDirectory')->with('mods')->andReturn(array_map(
+            static fn (string $name, string $contents) => ['name' => $name, 'size' => strlen($contents), 'modified' => 'now', 'file' => true],
+            array_keys($bytes), array_values($bytes),
+        ));
+        $files->shouldReceive('getHttpClient')->andReturnUsing(static fn () => Http::baseUrl('https://wings.example'));
+
+        $result = $service->scanAndImportModsResult($server, $files, ProjectType::Mod);
+        self::assertSame('hash_computation_partial_failure', $result->failure);
+        $entries = array_column($doc->unresolvedFiles(), null, 'filename');
+        self::assertArrayNotHasKey('hashes', $entries['retry.jar']);
+        self::assertArrayNotHasKey('last_checked_at', $entries['retry.jar']);
+        if ($parallel) {
+            self::assertSame(hash('sha256', $bytes['other.jar']), $entries['other.jar']['hashes']['sha256']);
+        }
+
+        self::assertTrue($service->scanAndImportModsResult($server, $files, ProjectType::Mod, revalidate: true)->successful);
+        $entries = array_column($doc->unresolvedFiles(), null, 'filename');
+        self::assertSame(hash('sha256', $bytes['retry.jar']), $entries['retry.jar']['hashes']['sha256']);
+        self::assertSame(2, $requests['retry.jar']);
+        self::assertSame($parallel ? 1 : 0, $requests['other.jar'] ?? 0);
     }
 
     public function test_curseforge_fingerprint_hash_stream_and_file_match_across_multi_chunk_payloads(): void
