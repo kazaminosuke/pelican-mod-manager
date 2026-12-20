@@ -256,6 +256,8 @@ final class InstalledScanRevalidationTest extends TestCase
     public function test_datapacks_target_the_configured_world_with_java_property_separators(): void
     {
         foreach ([
+            "motd=Welcome \\\n  level-name=just the MOTD\nlevel-name=sur\\\n  vival\n",
+            "level-name=survival\nmotd=Welcome \\\n  level-name=just the MOTD\n",
             "level-name:survival\n",
             "level-name\tsurvival\n",
             "# level-name=ignored\r\nlevel-name=old\r\nlevel-name : survival\r\n",

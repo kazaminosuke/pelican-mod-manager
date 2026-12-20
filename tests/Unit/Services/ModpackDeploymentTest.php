@@ -80,7 +80,8 @@ final class ModpackDeploymentTest extends TestCase
         $service = new ModpackDeployment($wings, $store);
         $server = new Server();
         $repo = $this->createStub(DaemonFileRepository::class);
-        $wings->files = ['server.properties' => 'level-name=config/custom', 'config/custom/keep' => 'map', 'mods/personal.bin' => 'personal'];
+        $properties = "motd=Welcome \\\n  level-name=just the MOTD\nlevel-name=config/cus\\\n  tom\n";
+        $wings->files = ['server.properties' => $properties, 'config/custom/keep' => 'map', 'mods/personal.bin' => 'personal'];
 
         $old = $this->release('1');
         $new = $this->release('2');

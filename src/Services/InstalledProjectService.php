@@ -31,6 +31,7 @@ use Kazaminosuke\ModManager\Support\InstalledMetadataReadStatus;
 use Kazaminosuke\ModManager\Support\InstalledScanResult;
 use Kazaminosuke\ModManager\Support\MinecraftVersionResolver;
 use Kazaminosuke\ModManager\Support\ProjectSourceRegistry;
+use Kazaminosuke\ModManager\Support\ServerProperties;
 use ReflectionMethod;
 use Throwable;
 
@@ -487,7 +488,7 @@ class InstalledProjectService
         }
 
         $properties = [];
-        foreach (preg_split('/\r\n|\r|\n/', $content) ?: [] as $line) {
+        foreach (ServerProperties::unfoldedLines($content) as $line) {
             // Use Java Properties' plain-key separators. Reading an ordinary
             // colon/whitespace form as missing would select the wrong world.
             if (preg_match('/^[ \t\f]*(?![#!])([^\\\\=:\t\f ]+)(?:(?:[ \t\f]*[=:][ \t\f]*|[ \t\f]+)(.*))?$/D', $line, $matches) === 1) {
