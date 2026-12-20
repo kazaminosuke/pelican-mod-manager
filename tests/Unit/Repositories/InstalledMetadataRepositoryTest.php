@@ -7,12 +7,14 @@ use App\Repositories\Daemon\DaemonFileRepository;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Filesystem\FileNotFoundException;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Response;
 use Kazaminosuke\ModManager\Repositories\InstalledMetadataRepository;
 use Kazaminosuke\ModManager\Support\InstalledMetadataDocument;
 use Kazaminosuke\ModManager\Support\InstalledMetadataReadStatus;
 use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
@@ -183,6 +185,41 @@ class InstalledMetadataRepositoryTest extends TestCase
         self::assertTrue($repository->mutate($server, $files, 'mods', static fn (): InstalledMetadataDocument => $document));
         self::assertSame(1, $repository->hydrationBumps);
         self::assertSame(1, $repository->lockCalls);
+    }
+
+    #[TestWith([true])]
+    #[TestWith([false])]
+    #[TestWith([null])]
+    public function test_replace_confirms_exact_bytes_after_lost_wings_reply(?bool $committed): void
+    {
+        $server = $this->server();
+        $doc = InstalledMetadataDocument::empty();
+        $payload = json_encode($doc->toArray(), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        $path = 'mods/.pelican-mod-manager.json';
+        $lost = new ConnectionException('Wings reply was lost');
+        $files = Mockery::mock(DaemonFileRepository::class);
+        $files->shouldReceive('setServer')->once()->with($server)->andReturnSelf();
+        $files->shouldReceive('putContent')->with($path, $payload)->once()->ordered()->andThrow($lost);
+        $read = $files->shouldReceive('getContent')->with($path)->once()->ordered();
+        if ($committed === null) {
+            $read->andThrow(new ConnectionException('Read-back unavailable'));
+        } else {
+            $read->andReturn($committed ? $payload : '{}');
+        }
+        $repo = new SynchronousInstalledMetadataRepository();
+        $previous = Container::getInstance();
+        $container = new Container();
+        $handler = $this->createMock(ExceptionHandler::class);
+        $handler->expects($committed ? self::never() : self::once())->method('report')->with($lost);
+        $container->instance(ExceptionHandler::class, $handler);
+        Container::setInstance($container);
+        try {
+            self::assertSame($committed === true, $repo->replace($server, $files, 'mods', $doc));
+            self::assertSame((int) ($committed === true), $repo->hydrationBumps);
+            self::assertSame(1, $repo->lockCalls);
+        } finally {
+            Container::setInstance($previous);
+        }
     }
 
     public function test_bulk_replace_writes_once_and_bumps_hydration_once(): void
