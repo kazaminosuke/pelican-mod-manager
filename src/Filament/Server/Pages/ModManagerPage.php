@@ -311,6 +311,10 @@ class ModManagerPage extends Page implements HasTable
     #[Locked]
     public ?string $updateReview = null;
 
+    /** The installed and selected releases that a Versions action reviews. */
+    #[Locked]
+    public ?string $manualVersionReview = null;
+
     /**
      * Compact catalog-row identities used by pollEnrichment() to peek
      * latest-version fills without repeating search().
@@ -2015,6 +2019,17 @@ class ModManagerPage extends Page implements HasTable
         ], JSON_THROW_ON_ERROR));
     }
 
+    private function notifyManualVersionReviewChanged(): void
+    {
+        $this->forgetInstalledModsMetadata();
+        $this->forgetVersionCaches();
+        $this->flushCachedTableRecords();
+        Notification::make()
+            ->title(trans('pelican-mod-manager::strings.notifications.update_changed'))
+            ->warning()
+            ->send();
+    }
+
     /** @param array<string, mixed> $record */
     protected function updateStatus(array $record): ?InstalledUpdateStatus
     {
@@ -2408,7 +2423,7 @@ class ModManagerPage extends Page implements HasTable
         array $record,
         array $versionData,
         array $primaryFile,
-        ?array $installedMod = null,
+        ?array $installedMod,
         ?CurseForgeFile $manualFile = null,
     ): void {
         $type = static::detectProjectType($server);
@@ -2416,19 +2431,15 @@ class ModManagerPage extends Page implements HasTable
             throw new Exception('Server does not support managed projects');
         }
 
-        $currentInstalled = $type === ProjectType::ResourcePack
-            ? app(ResourcePackService::class)->getInstalled($server, $fileRepository)
-            : $installedMod;
-
         $this->authorizeProjectOperation(
             $server,
-            $currentInstalled === null ? ProjectOperation::Install : ProjectOperation::Update,
+            $installedMod === null ? ProjectOperation::Install : ProjectOperation::Update,
         );
 
         $safeNewFilename = $this->validateFilename((string) ($primaryFile['filename'] ?? ''));
 
         if ($type === ProjectType::ResourcePack) {
-            $operation = $currentInstalled === null
+            $operation = $installedMod === null
                 ? InstalledOperationLease::OPERATION_INSTALL
                 : InstalledOperationLease::OPERATION_UPDATE;
 
@@ -2442,7 +2453,7 @@ class ModManagerPage extends Page implements HasTable
                     $record,
                     $versionData,
                     $primaryFile,
-                    $currentInstalled,
+                    $installedMod,
                 ),
                 InstalledOperationLease::FOREGROUND_WAIT_SECONDS,
             );
@@ -3520,13 +3531,15 @@ class ModManagerPage extends Page implements HasTable
                         $installedVersionId = $installedMod['version_id'] ?? null;
 
                         $sections = [];
+                        $spigotWarning = null;
                         if ($selection->unlistedSpigotMinecraft !== null) {
+                            $spigotWarning = trans('pelican-mod-manager::strings.version.spigot_not_tested', [
+                                'minecraft' => $selection->unlistedSpigotMinecraft,
+                            ]);
                             $sections[] = TextEntry::make('spigot_project_tests')
                                 ->hiddenLabel()
                                 ->color('warning')
-                                ->state(trans('pelican-mod-manager::strings.version.spigot_not_tested', [
-                                    'minecraft' => $selection->unlistedSpigotMinecraft,
-                                ]));
+                                ->state($spigotWarning);
                         }
                         $warning = null;
                         if ($selection->unverified) {
@@ -3595,9 +3608,14 @@ class ModManagerPage extends Page implements HasTable
                                     $sourceKey, $record['project_id'], $versionData['id'], (int) $selection->unverified,
                                 ]));
                                 $headerAction = Action::make('install_version_' . $actionKey)
-                                    ->label(trans('pelican-mod-manager::strings.actions.install'))
+                                    ->label(trans($installedMod !== null
+                                        ? 'pelican-mod-manager::strings.version.change'
+                                        : 'pelican-mod-manager::strings.actions.install'))
                                     ->icon('tabler-download')
                                     ->authorize(fn (): bool => $this->canManageCurrentInstallOrUpdate())
+                                    ->mountUsing(function () use ($installedMod, $versionData): void {
+                                        $this->manualVersionReview = $installedMod === null ? null : $this->updateReviewKey($installedMod, $versionData);
+                                    })
                                     ->action(function (DaemonFileRepository $fileRepository) use ($record, $versionData, $sourceKey) {
                                         try {
                                             /** @var Server $server */
@@ -3609,6 +3627,31 @@ class ModManagerPage extends Page implements HasTable
                                             }
 
                                             $sourceEnum = ProjectSourceKey::tryFrom($sourceKey) ?? ProjectSourceKey::Modrinth;
+
+                                            $installedMod = $this->getCurrentInstalledModForOperation(
+                                                $server,
+                                                $fileRepository,
+                                                $type,
+                                                $record['project_id'],
+                                                $sourceEnum,
+                                            );
+
+                                            // Match the catalog: for resource packs, stored metadata is
+                                            // only shown as installed if server.properties still uses it.
+                                            $reviewedInstalled = $installedMod;
+                                            if ($type === ProjectType::ResourcePack && $installedMod !== null) {
+                                                $reviewedInstalled = app(ResourcePackService::class)->getActive($server, $fileRepository);
+                                            }
+                                            $currentReview = ($reviewedInstalled['project_id'] ?? null) === $record['project_id']
+                                                && ($reviewedInstalled['source'] ?? null) === $sourceEnum->value
+                                                ? $this->updateReviewKey($reviewedInstalled, $versionData)
+                                                : null;
+                                            if ($this->manualVersionReview !== $currentReview) {
+                                                $this->notifyManualVersionReviewChanged();
+
+                                                return;
+                                            }
+
                                             $source = app(ProjectSourceRegistry::class)->get($sourceEnum);
                                             if (!$source) {
                                                 throw new VersionSelectionException(VersionSelectionException::UNAVAILABLE);
@@ -3635,13 +3678,11 @@ class ModManagerPage extends Page implements HasTable
                                                 throw new VersionSelectionException(VersionSelectionException::NO_FILE);
                                             }
 
-                                            $installedMod = $this->getCurrentInstalledModForOperation(
-                                                $server,
-                                                $fileRepository,
-                                                $type,
-                                                $record['project_id'],
-                                                $sourceEnum,
-                                            );
+                                            if ($currentReview !== null && $currentReview !== $this->updateReviewKey($reviewedInstalled, $versionData)) {
+                                                $this->notifyManualVersionReviewChanged();
+
+                                                return;
+                                            }
 
                                             $this->performInstallOrUpdate($server, $fileRepository, $record, $versionData, $primaryFile, $installedMod,
                                                 $dependency?->url === null ? $dependency : null);
@@ -3678,6 +3719,18 @@ class ModManagerPage extends Page implements HasTable
                                     $blockMessage ??= ProjectPrimaryFile::fromVersion($versionData) === null
                                         ? trans('pelican-mod-manager::strings.version.no_file')
                                         : null;
+                                }
+                                if ($installedMod !== null) {
+                                    $change = trans('pelican-mod-manager::strings.version.change');
+                                    $summary = trans('pelican-mod-manager::strings.version.change_description', [
+                                        'old_version' => $installedMod['version_number'] ?? $installedVersionId ?? trans('pelican-mod-manager::strings.page.unknown'),
+                                        'new_version' => $versionData['version_number'] ?? $versionData['id'],
+                                    ]);
+                                    $headerAction
+                                        ->requiresConfirmation()
+                                        ->modalHeading($change)
+                                        ->modalSubmitActionLabel($change)
+                                        ->modalDescription(trim($summary.' '.($warning ?? $spigotWarning ?? '')));
                                 }
                                 $sectionIcon = null;
                                 $sectionIconColor = null;

@@ -295,6 +295,8 @@ return [
         'spigot_not_tested' => 'Minecraft :minecraft ist für dieses Spigot-Projekt nicht als getestet aufgeführt. Die Liste gilt für das gesamte Projekt, nicht für einzelne Versionen. Das bedeutet nicht, dass das Plugin inkompatibel ist.',
         'plugin_not_listed' => 'Für :target ist keine Version aufgeführt. Das Plugin könnte dennoch funktionieren. Prüfe weitere Versionen in der Versionsauswahl.',
         'unverified' => 'Die Quelle nennt :target nicht als unterstützt. Diese Plugins könnten dennoch funktionieren, ihre Kompatibilität ist aber unbestätigt. Prüfe die Versionshinweise vor der Installation.',
+        'change' => 'Zu dieser Version wechseln',
+        'change_description' => ':old_version → :new_version. Die installierte Version wird ersetzt.',
         'confirm' => ':version ohne bestätigte Kompatibilität installieren?',
         'source_error' => 'Die Versionsliste konnte nicht geladen werden. Prüfe die Einstellungen der Quelle oder die API-Verbindung und versuche es erneut.',
         'no_file' => 'Die Quelle listet eine Version ohne nutzbaren Download auf. Prüfe die Projektseite.',
