@@ -2521,22 +2521,41 @@ class ModManagerPage extends Page implements HasTable
         $safeFilename = $this->getUninstallFilename($server, $fileRepository, $type, $sourceKey, $record);
         $folder = ModManager::getProjectFolder($server, $fileRepository, $type);
 
-        // Wings treats an absent exact filename as a successful deletion.
-        // If the archive was renamed externally, do not discard its metadata
-        // or silently delete a differently named file.
+        // Unlike file-only lookups, this check must see directories: Wings
+        // deletes recursively and the old archive's name may now be a folder.
         $listing = app(WingsRemoteFilesystem::class)->listDirectory($fileRepository, $server, $folder);
-        $listed = WingsRemoteFilesystem::findFileInListing($listing, $safeFilename);
-        if ($listed !== null && ($listed['name'] ?? null) !== $safeFilename) {
-            throw new Exception('The installed archive filename has changed. Rescan installed files before uninstalling.');
+        $listed = null;
+        foreach ($listing as $item) {
+            $name = $item['name'] ?? null;
+            if (!is_string($name) || strcasecmp($name, $safeFilename) !== 0) {
+                continue;
+            }
+            if ($name === $safeFilename) {
+                $listed = $item;
+
+                break;
+            }
+            $listed ??= $item;
         }
 
         $projects = app(InstalledProjectService::class);
-        $verifyRemoval = $listed === null ? null : $projects->captureManagedArchiveChange(
-            $server, $fileRepository, $type, $folder, $listing,
-        );
-        $fileRepository->setServer($server)
-            ->deleteFiles('/', [$folder.'/'.$safeFilename])
-            ->throw();
+        $verifyRemoval = null;
+        if ($listed !== null) {
+            $mode = $listed['mode'] ?? null;
+            // Wings' file flag means non-directory, not necessarily regular.
+            if ($listed['name'] !== $safeFilename
+                || ($listed['directory'] ?? $listed['is_directory'] ?? false) !== false
+                || ($listed['symlink'] ?? $listed['is_symlink'] ?? false) !== false
+                || ($listed['file'] ?? $listed['is_file'] ?? false) !== true
+                || ($mode !== null && (!is_string($mode) || preg_match('/\A(?:-|[ualgt]+)[rwx-]{9}\z/', $mode) !== 1))) {
+                throw new Exception('The installed archive has changed. Rescan installed files before uninstalling.');
+            }
+
+            $verifyRemoval = $projects->captureManagedArchiveChange($server, $fileRepository, $type, $folder, $listing);
+            $fileRepository->setServer($server)
+                ->deleteFiles('/', [$folder.'/'.$safeFilename])
+                ->throw();
+        }
 
         $metadataRemoved = true;
         if (!empty($record['project_id'])) {
