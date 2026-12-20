@@ -317,6 +317,7 @@ class InstalledArchiveTransactionTest extends TestCase
             $wings = new RecordingWingsRemoteFilesystem();
             $archive = "PK\x03\x04".str_repeat('a', 2044);
             $wings->activationFault = $fault;
+            $wings->changedTimeAfterRename = '2026-09-02T00:00:00Z';
             $wings->manualUploads['mods/sodium.jar'] = $archive;
             $transaction = new InstalledArchiveTransaction($this->projects($wings, saved: true), $wings);
             $transaction->installOrUpdate(
@@ -325,6 +326,7 @@ class InstalledArchiveTransactionTest extends TestCase
             );
 
             self::assertSame(['sodium.jar'], $wings->committedFilenames);
+            self::assertSame('2026-09-02T00:00:00Z', $wings->committedFileDetails[0]['file_signature']['changed_at']);
             self::assertNotContains('sodium.jar', $wings->quietlyDeletedFilenames);
         }
     }
@@ -880,6 +882,8 @@ class RecordingWingsRemoteFilesystem extends WingsRemoteFilesystem
 
     public ?string $activationFault = null;
 
+    public ?string $changedTimeAfterRename = null;
+
     private bool $pendingActivationListFault = false;
 
     /** @var array<int, string> */
@@ -903,6 +907,10 @@ class RecordingWingsRemoteFilesystem extends WingsRemoteFilesystem
         }
 
         $this->listed[$filename] = ['name' => $filename, 'size' => $this->pulledSize, 'modified' => '2026-09-01T00:00:00Z'];
+
+        if ($this->changedTimeAfterRename !== null) {
+            $this->listed[$filename]['created'] = '2026-09-01T00:00:00Z';
+        }
 
         return ['name' => $filename, 'size' => $this->pulledSize];
     }
@@ -943,6 +951,9 @@ class RecordingWingsRemoteFilesystem extends WingsRemoteFilesystem
         ));
         $this->listed[$to] = [...$stage, 'name' => $to];
         $this->activatedFilename = $to;
+        if ($this->changedTimeAfterRename !== null) {
+            $this->listed[$to]['created'] = $this->changedTimeAfterRename;
+        }
         if (str_starts_with($from, '.mod-manager-pull-') && $this->activationFault === 'move') {
             throw new ConnectionException('Wings response was lost.');
         }
