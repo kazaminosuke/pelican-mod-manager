@@ -72,6 +72,7 @@ class InstalledArchiveTransaction
         $document = $metadataSession?->document()
             ?? $this->authoritativeDocument($server, $fileRepository, $type);
 
+        $this->assertInstalledSelection($document, $source, $projectId, $installedMod);
         $this->assertFilenameAvailable($document, $source, $projectId, $newFilename);
 
         $destination = $this->wings->findListedFile($fileRepository, $server, $folder, $newFilename);
@@ -427,6 +428,38 @@ class InstalledArchiveTransaction
         }
 
         return $result->document;
+    }
+
+    /** @param array<string, mixed>|null $expected */
+    private function assertInstalledSelection(
+        InstalledMetadataDocument $document,
+        ProjectSourceKey $source,
+        string $projectId,
+        ?array $expected,
+    ): void {
+        $current = null;
+        foreach ($document->installedMods() as $record) {
+            if (($record['source'] ?? null) === $source->value && ($record['project_id'] ?? null) === $projectId) {
+                $current = $record;
+                break;
+            }
+        }
+
+        if ($current === null && $expected === null) {
+            return;
+        }
+
+        if ($current !== null && $expected !== null
+            && ($expected['source'] ?? null) === $source->value
+            && ($expected['project_id'] ?? null) === $projectId
+            && ($expected['version_id'] ?? null) === ($current['version_id'] ?? null)
+            && ($expected['filename'] ?? null) === ($current['filename'] ?? null)) {
+            return;
+        }
+
+        // Another operation may have committed while this caller was waiting
+        // for the server lease. Never retire a filename from a stale review.
+        throw new Exception('Installed project changed. Refresh the page and try again.');
     }
 
     private function assertFilenameAvailable(
