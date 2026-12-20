@@ -1113,13 +1113,20 @@ class HangarSource implements BatchLatestVersionSourceInterface, PluginVersionHi
         $failures = [];
         $requestCount = 0;
 
-        foreach (array_chunk($projectIds, self::LATEST_VERSION_POOL_SIZE) as $chunk) {
-            [$chunkResolved, $chunkFailures] = $this->fetchLatestVersionChunk(
-                $chunk,
-                $params,
-                $platform,
-                $this->remainingTimeout($deadline),
-            );
+        $chunks = array_chunk($projectIds, self::LATEST_VERSION_POOL_SIZE);
+        foreach ($chunks as $index => $chunk) {
+            try {
+                $remaining = $this->remainingTimeout($deadline);
+            } catch (Throwable $exception) {
+                report($exception);
+                foreach (array_merge(...array_slice($chunks, $index)) as $projectId) {
+                    $failures[$projectId] = $exception->getMessage();
+                }
+
+                break;
+            }
+
+            [$chunkResolved, $chunkFailures] = $this->fetchLatestVersionChunk($chunk, $params, $platform, $remaining);
             $requestCount += count($chunk);
 
             $failures = array_replace($failures, $chunkFailures);
@@ -1127,7 +1134,7 @@ class HangarSource implements BatchLatestVersionSourceInterface, PluginVersionHi
             foreach ($chunk as $projectId) {
                 if (isset($chunkResolved[$projectId])) {
                     $resolved[$projectId] = $chunkResolved[$projectId];
-                } else {
+                } elseif (!isset($chunkFailures[$projectId])) {
                     $unresolved[] = $projectId;
                 }
             }
@@ -1493,13 +1500,13 @@ class HangarSource implements BatchLatestVersionSourceInterface, PluginVersionHi
                     throw new Exception("Hangar versions lookup failed for project $projectId");
                 }
 
-                $payload = $response->json();
-
-                if (!is_array($payload)) {
+                $versions = $response->json('result');
+                if (!is_array($versions) || !array_is_list($versions)
+                    || ($versions === [] && !is_array($response->object()->result ?? null))) {
                     throw new Exception("Invalid Hangar versions response for project $projectId");
                 }
 
-                $version = $this->latestNormalizedVersion($payload, $platform);
+                $version = $this->latestNormalizedVersion(['result' => $versions], $platform);
                 if ($version !== null) {
                     $resolved[$projectId] = $version;
                 }

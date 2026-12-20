@@ -7,6 +7,7 @@ use Illuminate\Cache\ArrayStore;
 use Illuminate\Cache\Repository as LaravelCacheRepository;
 use Illuminate\Config\Repository as LaravelConfigRepository;
 use Illuminate\Container\Container;
+use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Http\Client\RequestException;
@@ -14,6 +15,7 @@ use Illuminate\Support\Facades\Facade;
 use Illuminate\Support\Facades\Http;
 use Kazaminosuke\ModManager\Contracts\SourceFetchExecutorInterface;
 use Kazaminosuke\ModManager\Enums\ProjectType;
+use Kazaminosuke\ModManager\Exceptions\PartialSourceFetchException;
 use Kazaminosuke\ModManager\Services\InstalledOperationManager;
 use Kazaminosuke\ModManager\Sources\HangarSource;
 use Kazaminosuke\ModManager\Support\CacheVersion;
@@ -82,6 +84,74 @@ class HangarSourceSearchCacheTest extends TestCase
         self::assertSame('202', $lookup->version('hangar:123')['id'] ?? null);
         self::assertSame($lookup->versions(), $source->peekLatestVersions($requests, $server, ProjectType::Plugin)->versions());
         Http::assertSentCount(1);
+    }
+
+    public function test_installed_latest_keeps_good_hangar_updates_when_a_response_has_no_version_list(): void
+    {
+        app()->instance(ExceptionHandler::class, $this->createStub(ExceptionHandler::class));
+        Http::fake([
+            'hangar.papermc.io/api/v1/projects/GenuineEmpty/versions*' => Http::response(['result' => []]),
+            'hangar.papermc.io/api/v1/projects/Malformed/versions*' => Http::response(['message' => 'no version list']),
+            'hangar.papermc.io/api/v1/projects/UnexpectedEmptyObject/versions*' => Http::response(['result' => (object) []]),
+            'hangar.papermc.io/api/v1/projects/Working/versions*' => Http::response([
+                'result' => [[
+                    'id' => 12, 'name' => '2.0',
+                    'downloads' => ['PAPER' => ['downloadUrl' => 'https://example.test/plugin.jar']],
+                ]],
+            ]),
+        ]);
+        $cache = new LaravelCacheRepository(new ArrayStore());
+        $executor = Mockery::mock(SourceFetchExecutorInterface::class);
+        $source = new HangarSource(new SourceCache($cache, new InstalledOperationManager($cache, app('config')), $executor));
+        $executor->expects('fetch')->andReturnUsing(
+            fn (SourceFetchSpec $spec, float $budget) => $source->fetchSourceData($spec, $budget),
+        );
+        $server = new Server();
+        CatalogCompatibilityOverride::set($server, '1.21.4', 'paper');
+        $requests = array_map(
+            static fn (string $id) => new LatestVersionLookupRequest('hangar', $id, '1'),
+            ['GenuineEmpty', 'Malformed', 'UnexpectedEmptyObject', 'Working'],
+        );
+
+        $latest = $source->lookupLatestVersions($requests, $server, ProjectType::Plugin);
+
+        self::assertSame('12', $latest->version('hangar:Working')['id']);
+        self::assertSame(['hangar:GenuineEmpty'], $latest->unresolvedKeys());
+        self::assertSame(['hangar:Malformed', 'hangar:UnexpectedEmptyObject'], array_keys($latest->failures()));
+        Http::assertSentCount(4);
+    }
+
+    public function test_hangar_latest_preserves_the_completed_chunk_when_the_lookup_budget_expires(): void
+    {
+        app()->instance(ExceptionHandler::class, $this->createStub(ExceptionHandler::class));
+        $cache = new LaravelCacheRepository(new ArrayStore());
+        $source = new class(new SourceCache($cache, new InstalledOperationManager($cache, app('config')), Mockery::mock(SourceFetchExecutorInterface::class))) extends HangarSource
+        {
+            public int $chunks = 0;
+
+            protected function fetchLatestVersionChunk(array $projectIds, array $params, string $platform, float $timeoutSeconds): array
+            {
+                $this->chunks++;
+                usleep(120_000);
+
+                return [['50' => ['id' => '12']], []];
+            }
+        };
+
+        try {
+            $source->fetchSourceData(new SourceFetchSpec('hangar', 'latest', [
+                'project_ids' => array_map('strval', range(50, 58)),
+                'platform' => 'PAPER',
+                'params' => ['platform' => 'PAPER', 'platformVersion' => '1.21.4'],
+            ]), 0.1);
+            self::fail('The unattempted projects cannot be reported as checked.');
+        } catch (PartialSourceFetchException $exception) {
+            $result = $exception->fallback();
+            self::assertSame(['id' => '12'], $result['versions'][50]);
+            self::assertSame(['51', '52', '53'], $result['unresolved']);
+            self::assertSame(range(54, 58), array_keys($result['failures']));
+        }
+        self::assertSame(1, $source->chunks);
     }
 
     public function test_catalog_version_options_use_the_official_platform_metadata_endpoint(): void
