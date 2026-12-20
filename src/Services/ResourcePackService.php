@@ -78,7 +78,15 @@ final class ResourcePackService
     /** @param  array<string, mixed>  $installed  Previously read, validated metadata. */
     public function matchesActiveSettings(Server $server, DaemonFileRepository $fileRepository, array $installed): bool
     {
-        $properties = $fileRepository->setServer($server)->getContent('server.properties');
+        return $this->propertiesMatch(
+            $fileRepository->setServer($server)->getContent('server.properties'),
+            $installed,
+        );
+    }
+
+    /** @param  array<string, mixed>  $installed */
+    private function propertiesMatch(string $properties, array $installed): bool
+    {
         $settings = ServerProperties::resourcePackValues($properties);
 
         return ($settings['resource-pack'] ?? '') === $installed['url']
@@ -146,10 +154,19 @@ final class ResourcePackService
     /**
      * @throws Exception
      */
-    public function uninstall(Server $server, DaemonFileRepository $fileRepository): void
+    public function uninstall(Server $server, DaemonFileRepository $fileRepository, string $source, string $projectId): void
     {
+        $installed = $this->getInstalled($server, $fileRepository);
+        if ($installed === null || $installed['source'] !== $source || $installed['project_id'] !== $projectId) {
+            throw new Exception('The active resource pack has changed.');
+        }
+
         $repository = $fileRepository->setServer($server);
         $oldProperties = $repository->getContent('server.properties');
+        // Validate the same properties snapshot that is edited and rolled back.
+        if (!$this->propertiesMatch($oldProperties, $installed)) {
+            throw new Exception('The active resource pack has changed.');
+        }
         $newProperties = ServerProperties::withResourcePack($oldProperties, null, null);
 
         $this->assertSuccessful($repository->putContent('server.properties', $newProperties), 'server.properties');

@@ -2495,14 +2495,12 @@ class ModManagerPage extends Page implements HasTable
         ProjectType $type,
     ): void {
         if ($type === ProjectType::ResourcePack) {
-            $packs = app(ResourcePackService::class);
-            $active = $packs->getActive($server, $fileRepository);
-            if ($active === null || $active['source'] !== ($record['source'] ?? null)
-                || $active['project_id'] !== ($record['project_id'] ?? null)) {
-                throw new Exception('The active resource pack has changed.');
-            }
-
-            $packs->uninstall($server, $fileRepository);
+            app(ResourcePackService::class)->uninstall(
+                $server,
+                $fileRepository,
+                (string) ($record['source'] ?? ''),
+                (string) ($record['project_id'] ?? ''),
+            );
             $this->forgetInstalledModsMetadata();
             $this->forgetVersionCaches();
             $this->installedFilesCount = 0;
