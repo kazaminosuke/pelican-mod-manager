@@ -46,6 +46,7 @@ use Filament\Tables\Table;
 use GuzzleHttp\Psr7\Utils;
 use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
@@ -2553,9 +2554,35 @@ class ModManagerPage extends Page implements HasTable
             }
 
             $verifyRemoval = $projects->captureManagedArchiveChange($server, $fileRepository, $type, $folder, $listing);
-            $fileRepository->setServer($server)
-                ->deleteFiles('/', [$folder.'/'.$safeFilename])
-                ->throw();
+            try {
+                $fileRepository->setServer($server)
+                    ->deleteFiles('/', [$folder.'/'.$safeFilename])
+                    ->throw();
+            } catch (ConnectionException $error) {
+                // Do not repeat a destructive request whose outcome is unknown.
+                try {
+                    // Preserve the JSON root type: Panel's getDirectory()
+                    // decodes both [] and {} into the same PHP array.
+                    $response = $fileRepository->setServer($server)->getHttpClient()
+                        ->get("/api/servers/{$server->uuid}/files/list-directory", ['directory' => $folder]);
+                    $after = $response->status() === 200 ? json_decode($response->body()) : null;
+                } catch (Exception|\TypeError) {
+                    throw $error;
+                }
+                if (!is_array($after)) {
+                    throw $error;
+                }
+                foreach ($after as $item) {
+                    $name = $item instanceof \stdClass ? ($item->name ?? null) : null;
+                    if (!is_string($name) || $name === '' || strcasecmp($name, $safeFilename) === 0) {
+                        throw $error;
+                    }
+                }
+
+                // Absence is confirmed, but the cached directory snapshot may
+                // have changed independently. Do not preserve its fingerprint.
+                $verifyRemoval = null;
+            }
         }
 
         $metadataRemoved = true;
