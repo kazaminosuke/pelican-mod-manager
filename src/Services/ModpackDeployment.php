@@ -340,7 +340,7 @@ final class ModpackDeployment
         foreach (array_keys($plan) as $path) {
             if (isset($target[$path])) {
                 $file = $target[$path];
-                $identities[$path] = [$file['identity'], $file['sha256'], $file['hashes'], $file['size']];
+                $identities[$path] = [$file['identity'], $file['sha256'], $file['hashes'], $file['size'], $file['required'] ?? null];
             }
         }
 
