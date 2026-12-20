@@ -81,7 +81,10 @@ class InstalledArchiveTransaction
         $originalInstalledMod = $this->matchInstalledSelection($document, $source, $projectId, $installedMod);
         $this->assertFilenameAvailable($document, $source, $projectId, $newFilename);
 
-        $destination = $this->wings->findListedFile($fileRepository, $server, $folder, $newFilename);
+        // All initial filename checks refer to the same directory snapshot.
+        // The post-pull check still detects changes during the transfer.
+        $listingBefore = $this->wings->listDirectory($fileRepository, $server, $folder);
+        $destination = WingsRemoteFilesystem::findFileInListing($listingBefore, $newFilename);
         $destinationExists = $destination !== null;
         $backupOriginalFilename = $destinationExists
             ? $this->safeFilename($this->requiredString($destination, 'name'))
@@ -95,7 +98,7 @@ class InstalledArchiveTransaction
         }
         if ($backupOriginalFilename === $newFilename && $oldFilename !== null
             && $oldFilename !== $newFilename && strcasecmp($oldFilename, $newFilename) === 0) {
-            $oldListed = $this->wings->findListedFile($fileRepository, $server, $folder, $oldFilename);
+            $oldListed = WingsRemoteFilesystem::findFileInListing($listingBefore, $oldFilename);
             if (($oldListed['name'] ?? null) === $oldFilename) {
                 throw new Exception('Filename already exists on disk.');
             }
@@ -108,7 +111,7 @@ class InstalledArchiveTransaction
         $previous = $oldFilename !== null && $backupOriginalFilename !== null
             && strcasecmp($oldFilename, $backupOriginalFilename) === 0 ? $destination : null;
         if ($oldFilename !== null && strcasecmp($oldFilename, $newFilename) !== 0) {
-            $previous = $this->wings->findListedFile($fileRepository, $server, $folder, $oldFilename);
+            $previous = WingsRemoteFilesystem::findFileInListing($listingBefore, $oldFilename);
             if ($previous !== null && ($previous['name'] ?? null) !== $oldFilename) {
                 throw new Exception('The installed archive filename has changed. Rescan installed files before updating.');
             }
@@ -124,7 +127,7 @@ class InstalledArchiveTransaction
         // A bulk update should pay for one later reconciliation, not two
         // listings for every project just to advance the watcher baseline.
         $verifyFingerprint = $oldFilename === null || $metadataSession !== null ? null
-            : $this->projects->captureManagedArchiveChange($server, $fileRepository, $type, $folder);
+            : $this->projects->captureManagedArchiveChange($server, $fileRepository, $type, $folder, $listingBefore);
         $tempFilename = $this->uniqueHiddenName('pull');
         $backupFilename = null;
         $activated = false;
