@@ -264,10 +264,10 @@ class ModrinthSourceSearchCacheTest extends TestCase
                 $facets = json_decode($spec->arguments['query']['facets'], true, 512, JSON_THROW_ON_ERROR);
                 self::assertContains(['open_source:true'], $facets);
                 self::assertContains(['disclosure_types!=telemetry'], $facets);
-                self::assertContains(['downloads:>=1000'], $facets);
-                self::assertContains(['follows:>=25'], $facets);
-                self::assertContains(['created_timestamp:>=2025-01-01T00:00:00Z'], $facets);
-                self::assertContains(['modified_timestamp:>=2025-06-01T00:00:00Z'], $facets);
+                self::assertContains(['downloads>=1000'], $facets);
+                self::assertContains(['follows>=25'], $facets);
+                self::assertContains(['created_timestamp>=1735689600'], $facets);
+                self::assertContains(['modified_timestamp>=1748736000'], $facets);
                 self::assertSame('follows', $spec->arguments['query']['index']);
 
                 return true;
@@ -284,6 +284,18 @@ class ModrinthSourceSearchCacheTest extends TestCase
                 'updated_after' => '2025-06-01',
                 'sort' => 'follows',
             ]);
+    }
+
+    public function test_invalid_calendar_date_is_not_sent_to_modrinth_as_a_different_date(): void
+    {
+        $executor = Mockery::mock(SourceFetchExecutorInterface::class);
+        $executor->shouldReceive('fetch')->once()->andReturn(['hits' => [], 'total_hits' => 0]);
+        $source = new ModrinthSource($this->sourceCache($this->cache(), $executor));
+        $server = $this->server();
+
+        $source->search($server, ProjectType::Datapack, filters: ['created_after' => '2025-02-30']);
+
+        self::assertTrue($source->hasCachedSearch($server, ProjectType::Datapack, 1, null, []));
     }
 
     public function test_a_different_page_is_a_distinct_cache_entry(): void
