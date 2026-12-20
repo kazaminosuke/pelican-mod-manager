@@ -167,7 +167,7 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
         $spec = $this->buildSearchSpec($server, $type, $page, $search, $filters);
         // Version-filtered pages take two upstream round trips: the compact
         // listing, then one parallel batch for the visible resources.
-        $compact = $spec !== null && $spec->arguments['query'] === '' && filled($spec->arguments['version']);
+        $compact = $spec !== null && $spec->arguments['query'] === '' && $this->searchVersions($spec) !== [];
         $result = $this->cachedSearch->search($spec, $compact ? 3.0 : null);
         $result['hits'] = $this->withCachedOfficialProjectOverlay($result['hits']);
 
@@ -213,12 +213,18 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
             $sort = 'downloads';
         }
 
-        return $this->spec(self::OPERATION_SEARCH, [
+        $arguments = [
             'page' => max(1, $page),
             'query' => is_string($search) ? trim($search) : '',
             'sort' => $sort,
             'version' => $version,
-        ]);
+        ];
+        if (count($requestedVersions) > 1) {
+            sort($requestedVersions, SORT_STRING);
+            $arguments['versions'] = $requestedVersions;
+        }
+
+        return $this->spec(self::OPERATION_SEARCH, $arguments);
     }
 
     /** @return array<string, mixed>|null */
@@ -550,10 +556,17 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
     {
         $values = is_array($values) ? $values : (is_string($values) && $values !== '' ? [$values] : []);
 
-        return array_values(array_filter(
+        return array_values(array_unique(array_filter(
             array_map(static fn (mixed $value): string => is_scalar($value) ? trim((string) $value) : '', $values),
             static fn (string $value): bool => $value !== '',
-        ));
+        )));
+    }
+
+    /** @return list<string> */
+    private function searchVersions(SourceFetchSpec $spec): array
+    {
+        // Existing single-version and automatic cache/queue specs are valid.
+        return $this->versionFilterValues($spec->arguments['versions'] ?? $spec->arguments['version'] ?? []);
     }
 
     /** @return array{hits: array<int, array<string, mixed>>, total_hits: int} */
@@ -561,7 +574,7 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
     {
         $page = max(1, (int) ($spec->arguments['page'] ?? 1));
         $query = trim((string) ($spec->arguments['query'] ?? ''));
-        $version = trim((string) ($spec->arguments['version'] ?? ''));
+        $versions = $this->searchVersions($spec);
         $deadline = microtime(true) + max(0.1, $timeoutSeconds);
 
         $params = [
@@ -573,8 +586,9 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
         if ($query !== '') {
             $path = '/search/resources/'.rawurlencode($query);
             $params['field'] = 'name';
-        } elseif ($version !== '') {
-            $path = '/resources/for/'.implode(',', array_map('rawurlencode', $this->testedVersionCandidates($version)));
+        } elseif ($versions !== []) {
+            $testedVersions = array_unique(array_merge(...array_map($this->testedVersionCandidates(...), $versions)));
+            $path = '/resources/for/'.implode(',', array_map('rawurlencode', $testedVersions));
             $params['method'] = 'any';
         } else {
             $path = '/resources';
@@ -602,8 +616,18 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
             }
 
             // Spiget search has no version filter, so apply it to the page.
-            if ($query !== '' && $version !== '' && !$this->testedVersionsInclude($resource, $version)) {
-                continue;
+            if ($query !== '' && $versions !== []) {
+                $compatible = false;
+                foreach ($versions as $version) {
+                    if ($this->testedVersionsInclude($resource, $version)) {
+                        $compatible = true;
+
+                        break;
+                    }
+                }
+                if (!$compatible) {
+                    continue;
+                }
             }
 
             $normalized = $this->normalizeSpigetProject($resource);
