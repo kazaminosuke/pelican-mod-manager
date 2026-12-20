@@ -251,11 +251,7 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
         $response = $this->http(10.0)
             ->throw()
             ->get(self::BASE_URL.'/mods/'.$projectId.'/files', ['pageSize' => 30]);
-        $files = $response->json('data');
-        if (!is_array($files) || !array_is_list($files)
-            || ($files === [] && !is_array($response->object()->data ?? null))) {
-            throw new Exception('Invalid CurseForge modpack version list.');
-        }
+        $files = $this->fileListPayload($response)['data'];
 
         $choices = [];
         foreach (ModpackFileSelector::curseForgeZips($files) as $file) {
@@ -1266,13 +1262,7 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
                     throw new Exception("CurseForge versions lookup failed for project $projectId");
                 }
 
-                $payload = $response->json();
-
-                if (!is_array($payload)) {
-                    throw new Exception("Invalid CurseForge versions response for project $projectId");
-                }
-
-                $versions = $this->normalizeVersions($payload, $type);
+                $versions = $this->normalizeVersions($this->fileListPayload($response), $type);
             } catch (Exception $exception) {
                 report($exception);
                 $this->lastWarmVersionFailures[(string) $projectId] = $exception->getMessage();
@@ -1686,6 +1676,20 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
         return $params;
     }
 
+    /** @return array{data: list<mixed>} */
+    private function fileListPayload(Response $response): array
+    {
+        $files = $response->json('data');
+        // Associative JSON decoding collapses {} and [] into the same PHP
+        // value. Only the latter is an authoritative empty file list.
+        if (!is_array($files) || !array_is_list($files)
+            || ($files === [] && !is_array($response->object()->data ?? null))) {
+            throw new Exception('Invalid CurseForge file list response.');
+        }
+
+        return ['data' => $files];
+    }
+
     /**
      * @param array<string, mixed> $response
      * @return array<int, mixed>
@@ -1947,11 +1951,13 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
                 array_values(array_map('intval', (array) ($spec->arguments['project_ids'] ?? []))),
                 $timeoutSeconds,
             ),
-            'versions' => $this->normalizeVersions($this->getJson(
-                '/mods/'.(string) ($spec->arguments['project_id'] ?? '').'/files',
-                (array) ($spec->arguments['params'] ?? []),
-                $timeoutSeconds,
-            ), ProjectType::from((string) ($spec->arguments['project_type'] ?? 'mod'))),
+            'versions' => $this->normalizeVersions(
+                $this->fileListPayload($this->http($timeoutSeconds)->throw()->get(
+                    self::BASE_URL.'/mods/'.(string) ($spec->arguments['project_id'] ?? '').'/files',
+                    (array) ($spec->arguments['params'] ?? []),
+                )),
+                ProjectType::from((string) ($spec->arguments['project_type'] ?? 'mod')),
+            ),
             'latest' => $this->fetchLatestVersions(
                 $this->hydrateLatestRequests((array) ($spec->arguments['requests'] ?? [])),
                 (array) ($spec->arguments['params'] ?? []),

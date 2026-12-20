@@ -140,9 +140,11 @@ class CurseForgeSourceResourcePackDistributionTest extends TestCase
         Http::preventStrayRequests();
         Http::fake([
             'https://api.curseforge.com/v1/mods' => Http::response(['data' => []]),
-            'https://api.curseforge.com/v1/mods/10/files*' => $failure === 'connection'
-                ? Http::failedConnection('timed out')
-                : Http::response(['message' => 'no file list']),
+            'https://api.curseforge.com/v1/mods/10/files*' => match ($failure) {
+                'connection' => Http::failedConnection('timed out'),
+                'empty object' => Http::response(['data' => (object) []]),
+                default => Http::response(['message' => 'no file list']),
+            },
             'https://api.curseforge.com/v1/mods/20/files*' => Http::response(['data' => [[
                 'id' => 22, 'modId' => 20, 'fileName' => 'good.jar', 'fileDate' => '2026-05-01T00:00:00Z',
                 'downloadUrl' => 'https://edge.forgecdn.net/good.jar',
@@ -167,7 +169,7 @@ class CurseForgeSourceResourcePackDistributionTest extends TestCase
 
     public static function failedFileHistories(): array
     {
-        return [['connection'], ['missing data']];
+        return [['connection'], ['missing data'], ['empty object']];
     }
 
     public function test_resource_pack_catalog_drops_only_explicitly_undistributable_projects(): void
