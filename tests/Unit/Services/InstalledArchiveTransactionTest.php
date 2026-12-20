@@ -51,7 +51,7 @@ class InstalledArchiveTransactionTest extends TestCase
             $this->primaryFile(),
         );
 
-        self::assertSame(['list', 'foreground_pull', 'list', 'rename', 'metadata'], $wings->events);
+        self::assertSame(['list', 'foreground_pull', 'list', 'rename', 'list', 'metadata'], $wings->events);
         self::assertTrue($wings->pulledInForeground);
         self::assertSame('sodium.jar', $wings->activatedFilename);
         self::assertSame(['sodium.jar'], $wings->committedFilenames);
@@ -115,7 +115,7 @@ class InstalledArchiveTransactionTest extends TestCase
         self::assertFalse($wings->pulledInForeground);
         self::assertSame($bytes, $wings->streamedUpload);
         self::assertSame([['264231', '2693547', 'iceandfire.jar']], $wings->committedReleases);
-        self::assertSame(['list', 'list', 'manual_upload', 'list', 'rename', 'metadata'], $wings->events);
+        self::assertSame(['list', 'list', 'manual_upload', 'list', 'rename', 'list', 'metadata'], $wings->events);
         self::assertFalse($lease->isHeld(7, ProjectType::Mod));
     }
 
@@ -144,7 +144,7 @@ class InstalledArchiveTransactionTest extends TestCase
             metadataSession: $session,
         );
 
-        self::assertSame(['list', 'foreground_pull', 'list', 'rename', 'metadata'], $wings->events);
+        self::assertSame(['list', 'foreground_pull', 'list', 'rename', 'list', 'metadata'], $wings->events);
         self::assertSame('sodium', $session->document()->installedMods()[0]['project_id']);
     }
 
@@ -166,7 +166,7 @@ class InstalledArchiveTransactionTest extends TestCase
         );
 
         self::assertSame(
-            ['list', 'foreground_pull', 'list', 'rename', 'metadata', 'delete'],
+            ['list', 'foreground_pull', 'list', 'rename', 'list', 'metadata', 'delete'],
             $wings->events,
         );
         self::assertSame(['sodium-old.jar'], $wings->deletedFilenames);
@@ -192,7 +192,7 @@ class InstalledArchiveTransactionTest extends TestCase
         );
 
         self::assertSame(
-            ['list', 'foreground_pull', 'list', 'rename', 'rename', 'metadata'],
+            ['list', 'foreground_pull', 'list', 'rename', 'list', 'rename', 'list', 'metadata'],
             $wings->events,
         );
         self::assertCount(2, $wings->renames);
@@ -283,6 +283,89 @@ class InstalledArchiveTransactionTest extends TestCase
         self::assertSame(['Sodium.jar', 'sodium.jar'], $wings->existingFilenames);
         self::assertSame([], $wings->renames);
         self::assertSame([], $wings->committedFilenames);
+    }
+
+    public function test_silent_wings_rename_does_not_commit_an_absent_archive(): void
+    {
+        $wings = new RecordingWingsRemoteFilesystem();
+        $wings->silentRenameDestinationPrefix = 'sodium.jar';
+        $transaction = new InstalledArchiveTransaction($this->projects($wings, saved: true), $wings);
+
+        try {
+            $transaction->installOrUpdate(
+                $this->server(),
+                Mockery::mock(DaemonFileRepository::class),
+                ProjectType::Mod,
+                $this->record(),
+                $this->version(),
+                $this->primaryFile(),
+            );
+            self::fail('Wings reported success but did not create the requested archive.');
+        } catch (Exception $exception) {
+            self::assertSame('Wings did not activate the requested archive.', $exception->getMessage());
+        }
+
+        self::assertSame([], $wings->committedFilenames);
+        self::assertSame([], $wings->scanResultChanges);
+        self::assertContains($wings->renames[0]['from'], $wings->quietlyDeletedFilenames);
+    }
+
+    public function test_silent_wings_backup_rename_blocks_activation_and_leaves_existing_archive(): void
+    {
+        $wings = new RecordingWingsRemoteFilesystem();
+        $wings->existingFilenames = ['Sodium.jar'];
+        $wings->silentRenameDestinationPrefix = '.mod-manager-prev-';
+        $installed = $this->installed('Sodium.jar');
+        $transaction = new InstalledArchiveTransaction($this->projects($wings, saved: true, installedMods: [$installed]), $wings);
+
+        try {
+            $transaction->installOrUpdate(
+                $this->server(),
+                Mockery::mock(DaemonFileRepository::class),
+                ProjectType::Mod,
+                $this->record(),
+                $this->version(),
+                $this->primaryFile(),
+                $installed,
+            );
+            self::fail('Wings reported success but did not back up the existing archive.');
+        } catch (Exception $exception) {
+            self::assertSame('Wings did not back up the installed archive.', $exception->getMessage());
+        }
+
+        self::assertSame(['Sodium.jar'], $wings->existingFilenames);
+        self::assertCount(1, $wings->renames);
+        self::assertSame([], $wings->committedFilenames);
+        self::assertSame([], $wings->scanResultChanges);
+    }
+
+    public function test_silent_activation_failure_restores_the_confirmed_backup(): void
+    {
+        $wings = new RecordingWingsRemoteFilesystem();
+        $wings->existingFilenames = ['Sodium.jar'];
+        $wings->silentRenameDestinationPrefix = 'sodium.jar';
+        $installed = $this->installed('Sodium.jar');
+        $transaction = new InstalledArchiveTransaction($this->projects($wings, saved: true, installedMods: [$installed]), $wings);
+
+        try {
+            $transaction->installOrUpdate(
+                $this->server(),
+                Mockery::mock(DaemonFileRepository::class),
+                ProjectType::Mod,
+                $this->record(),
+                $this->version(),
+                $this->primaryFile(),
+                $installed,
+            );
+            self::fail('Wings reported success but did not activate the update.');
+        } catch (Exception $exception) {
+            self::assertSame('Wings did not activate the requested archive.', $exception->getMessage());
+        }
+
+        self::assertSame('Sodium.jar', $wings->renames[2]['to']);
+        self::assertSame($wings->renames[0]['to'], $wings->renames[2]['from']);
+        self::assertSame([], $wings->committedFilenames);
+        self::assertSame([], $wings->scanResultChanges);
     }
 
     public function test_background_pull_does_not_commit_metadata_or_delete_old_archive(): void
@@ -653,6 +736,8 @@ class RecordingWingsRemoteFilesystem extends WingsRemoteFilesystem
 
     public ?string $activatedFilename = null;
 
+    public ?string $silentRenameDestinationPrefix = null;
+
     /** @var array<int, string> */
     public array $failDeletes = [];
 
@@ -697,6 +782,10 @@ class RecordingWingsRemoteFilesystem extends WingsRemoteFilesystem
     ): void {
         $this->events[] = 'rename';
         $this->renames[] = ['from' => $from, 'to' => $to];
+
+        if ($this->silentRenameDestinationPrefix !== null && str_starts_with($to, $this->silentRenameDestinationPrefix)) {
+            return;
+        }
 
         if (!isset($this->listed[$from]) && !in_array($from, $this->existingFilenames, true)) {
             throw new Exception("missing source [{$from}]");
