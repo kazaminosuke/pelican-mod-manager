@@ -226,7 +226,9 @@ final class ModpackInstallerTest extends TestCase
 
         self::assertSame(4, $result['counts']['add'] + $result['counts']['replace']);
         self::assertSame(1, $result['counts']['conflict'] + count($result['protected']) + count($result['warnings']));
-        self::assertSame(2, $wings->listDirectoryCalls['config'] ?? 0);
+        // Once for planning, once before activation, once to verify the result.
+        // Both overrides share these listings rather than fetching per file.
+        self::assertSame(3, $wings->listDirectoryCalls['config'] ?? 0);
         self::assertSame('keep', $wings->files['config/existing.toml']);
         self::assertSame('1', $wings->files['config/one.toml']);
         self::assertSame('2', $wings->files['config/two.toml']);

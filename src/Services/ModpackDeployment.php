@@ -216,6 +216,7 @@ final class ModpackDeployment
                 // against the already verified stage, without downloading it again.
                 $this->listings = [];
                 foreach ($applied as $path => $change) {
+                    $guard(false);
                     $entry = $this->entry($server, $repo, $path);
                     $matches = $change['new'] === null
                         ? $entry === null
