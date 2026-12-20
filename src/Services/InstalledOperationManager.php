@@ -297,13 +297,15 @@ final class InstalledOperationManager
             background: $cachedResult !== null,
         );
 
-        // Only a scan that was queued (now or earlier) should hold back the
-        // next page load; a bulk update in progress must not delay it.
-        $scanQueued = $dispatch['dispatched']
+        // A failed queue write should not be retried on every render.
+        // Unattempted dispatches (missing actor or other active operation)
+        // do not consume the automatic retry window.
+        $scanAttempted = $dispatch['dispatched']
+            || $dispatch['reason'] === 'dispatch_failed'
             || ($dispatch['reason'] === 'already_active'
                 && $dispatch['state']?->operation === self::OPERATION_SCAN);
 
-        if (!$scanQueued) {
+        if (!$scanAttempted) {
             $this->cache->forget($throttleKey);
         }
 
@@ -365,7 +367,7 @@ final class InstalledOperationManager
         }
 
         $dispatch = $this->dispatchScan($serverId, $type, actorUserId: $actorUserId, background: true);
-        if ($dispatch['dispatched']) {
+        if ($dispatch['dispatched'] || $dispatch['reason'] === 'dispatch_failed') {
             $this->cache->put($attempt, $signature, self::AUTOMATIC_SCAN_INTERVAL_SECONDS);
             $this->cache->put($this->cacheKey($serverId, $type, self::OPERATION_SCAN).':auto', true, self::AUTOMATIC_SCAN_INTERVAL_SECONDS);
         }
