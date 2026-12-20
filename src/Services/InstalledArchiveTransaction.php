@@ -122,9 +122,19 @@ class InstalledArchiveTransaction
                 // Wings might complete the rename but lose its response.
                 $backupFilename = $this->uniqueHiddenName('prev');
                 $this->wings->move($fileRepository, $server, $folder, $backupOriginalFilename, $backupFilename);
+                if (!$this->isListedExactly($fileRepository, $server, $folder, $backupFilename)) {
+                    $backupFilename = null;
+
+                    throw new Exception('Wings did not back up the installed archive.');
+                }
             }
 
             $this->wings->move($fileRepository, $server, $folder, $tempFilename, $newFilename);
+            // Wings can return success for a rename with a missing source.
+            // Never index the new version or delete the old JAR on that basis.
+            if (!$this->isListedExactly($fileRepository, $server, $folder, $newFilename)) {
+                throw new Exception('Wings did not activate the requested archive.');
+            }
             $activated = true;
 
             $saved = $this->commitMetadataEntry(
@@ -249,6 +259,17 @@ class InstalledArchiveTransaction
         }
 
         return $listed;
+    }
+
+    private function isListedExactly(
+        DaemonFileRepository $fileRepository,
+        Server $server,
+        string $folder,
+        string $filename,
+    ): bool {
+        $listed = $this->wings->findListedFile($fileRepository, $server, $folder, $filename);
+
+        return ($listed['name'] ?? null) === $filename;
     }
 
     private function rollbackActivatedArchive(
