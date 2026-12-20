@@ -4,13 +4,17 @@ namespace Kazaminosuke\ModManager\Tests\Unit\Repositories;
 
 use App\Models\Server;
 use App\Repositories\Daemon\DaemonFileRepository;
+use Illuminate\Container\Container;
+use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Filesystem\FileNotFoundException;
 use Illuminate\Http\Client\Response;
 use Kazaminosuke\ModManager\Repositories\InstalledMetadataRepository;
 use Kazaminosuke\ModManager\Support\InstalledMetadataDocument;
 use Kazaminosuke\ModManager\Support\InstalledMetadataReadStatus;
 use Mockery;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 
 require_once dirname(__DIR__, 3).'/src/Support/InstalledMetadataReadStatus.php';
 require_once dirname(__DIR__, 3).'/src/Enums/ProjectSourceKey.php';
@@ -257,6 +261,59 @@ class InstalledMetadataRepositoryTest extends TestCase
         self::assertSame(0, $repository->hydrationBumps);
     }
 
+    /** @return iterable<string, array{string, bool}> */
+    public static function mutationsAndPostCommitFailures(): iterable
+    {
+        foreach (['mutate', 'replace', 'delete'] as $operation) {
+            yield "$operation hydration cache" => [$operation, false];
+            yield "$operation lock release" => [$operation, true];
+        }
+    }
+
+    #[DataProvider('mutationsAndPostCommitFailures')]
+    public function test_committed_mutation_survives_a_post_commit_cache_exception(string $operation, bool $releaseFailed): void
+    {
+        $failure = new RuntimeException('cache disconnected after the write');
+        $repository = new SynchronousInstalledMetadataRepository();
+        if ($releaseFailed) {
+            $repository->lockReleaseError = $failure;
+        } else {
+            $repository->hydrationError = $failure;
+        }
+
+        $server = $this->server();
+        $files = Mockery::mock(DaemonFileRepository::class);
+        $files->shouldReceive('setServer')->times($operation === 'mutate' ? 2 : 1)->with($server)->andReturnSelf();
+        if ($operation === 'mutate') {
+            $files->shouldReceive('getContent')->once()->andThrow(new FileNotFoundException());
+        }
+        $response = Mockery::mock(Response::class);
+        $response->shouldReceive('failed')->once()->andReturnFalse();
+        if ($operation === 'delete') {
+            $files->shouldReceive('deleteFiles')->once()->with('mods', ['.pelican-mod-manager.json'])->andReturn($response);
+        } else {
+            $files->shouldReceive('putContent')->once()->with('mods/.pelican-mod-manager.json', Mockery::type('string'))->andReturn($response);
+        }
+
+        $previous = Container::getInstance();
+        $container = new Container();
+        $handler = $this->createMock(ExceptionHandler::class);
+        $handler->expects(self::once())->method('report')->with($failure);
+        $container->instance(ExceptionHandler::class, $handler);
+        Container::setInstance($container);
+
+        try {
+            $document = InstalledMetadataDocument::empty();
+            self::assertTrue(match ($operation) {
+                'mutate' => $repository->mutate($server, $files, 'mods', static fn (): InstalledMetadataDocument => $document),
+                'replace' => $repository->replace($server, $files, 'mods', $document),
+                'delete' => $repository->delete($server, $files, 'mods'),
+            });
+        } finally {
+            Container::setInstance($previous);
+        }
+    }
+
     public function test_metadata_lock_key_is_scoped_to_server_and_folder(): void
     {
         $mods = InstalledMetadataRepository::lockKey(42, 'mods');
@@ -301,15 +358,27 @@ class SynchronousInstalledMetadataRepository extends InstalledMetadataRepository
 
     public int $lockCalls = 0;
 
+    public ?RuntimeException $lockReleaseError = null;
+
+    public ?RuntimeException $hydrationError = null;
+
     protected function withinLock(Server $server, string $folder, \Closure $callback): mixed
     {
         $this->lockCalls++;
 
-        return $callback();
+        $result = $callback();
+        if ($this->lockReleaseError !== null) {
+            throw $this->lockReleaseError;
+        }
+
+        return $result;
     }
 
     protected function bumpHydration(Server $server): void
     {
         $this->hydrationBumps++;
+        if ($this->hydrationError !== null) {
+            throw $this->hydrationError;
+        }
     }
 }
