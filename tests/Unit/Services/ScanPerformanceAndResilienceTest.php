@@ -555,7 +555,9 @@ class ScanPerformanceAndResilienceTest extends TestCase
         self::assertArrayNotHasKey('pending_plugin_descriptor', $last);
     }
 
-    public function test_descriptor_transport_failure_does_not_negative_cache_reused_hashes(): void
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function test_descriptor_transport_or_snapshot_failure_does_not_negative_cache_reused_hashes(bool $mismatch): void
     {
         $this->bootContainer();
         $jar = $this->buildJar('Pending', '1.2.3', 'Tester');
@@ -619,16 +621,23 @@ class ScanPerformanceAndResilienceTest extends TestCase
         $files = Mockery::mock(DaemonFileRepository::class);
         $files->shouldReceive('setServer')->with($server)->andReturnSelf();
         $files->shouldReceive('getDirectory')->with('plugins')->andReturn($listing);
-        $body = Mockery::mock(StreamInterface::class);
-        $body->shouldReceive('eof')->once()->andReturnFalse();
-        $body->shouldReceive('read')->with(65536)->once()->andThrow(new \RuntimeException('Wings read timed out'));
-        $body->shouldReceive('close')->once();
-        $service->nextRetryStream = $body;
+        if ($mismatch) {
+            $replacement = $this->buildJar('Changed', '1.2.3', 'Tester');
+            self::assertNotSame(hash('sha256', $jar), hash('sha256', $replacement));
+            $service->nextRetryStream = Utils::streamFor($replacement);
+        } else {
+            $body = Mockery::mock(StreamInterface::class);
+            $body->shouldReceive('eof')->once()->andReturnFalse();
+            $body->shouldReceive('read')->with(65536)->once()->andThrow(new \RuntimeException('Wings read timed out'));
+            $body->shouldReceive('close')->once();
+            $service->nextRetryStream = $body;
+        }
 
         $result = $service->scanAndImportModsResult($server, $files, ProjectType::Plugin);
         $entries = array_column($doc->unresolvedFiles(), null, 'filename');
         self::assertArrayNotHasKey('last_checked_at', $entries['retry.jar']);
         self::assertArrayHasKey('last_checked_at', $entries['library.jar']);
+        self::assertSame(!$mismatch, array_key_exists('hashes', $entries['retry.jar']));
         self::assertSame('hash_lookup_partial_failure', $result->failure);
         self::assertSame([], $lookedUp);
 
