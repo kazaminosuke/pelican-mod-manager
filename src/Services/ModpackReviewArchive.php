@@ -64,6 +64,10 @@ final class ModpackReviewArchive
                     continue;
                 }
                 if ($file === $path) {
+                    // A newly verified preview gives the shared artifact a
+                    // fresh window, even when it reuses the same bytes.
+                    @touch($file);
+
                     return;
                 }
                 $files[$file] = ['mtime' => $mtime, 'bytes' => $bytes];
