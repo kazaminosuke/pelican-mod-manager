@@ -218,6 +218,28 @@ class InstalledOperationManagerTest extends TestCase
         self::assertSame(InstalledOperationLease::OPERATION_SCAN, $leases->currentOperation(42, ProjectType::Mod));
     }
 
+    public function test_running_claim_cannot_report_an_unhonored_manual_rescan(): void
+    {
+        $cache = new Repository(new ArrayStore());
+        $leases = new InstalledOperationLease($cache);
+        $runner = PluginBackgroundRunner::fake();
+        $manager = new InstalledOperationManager($cache, Mockery::mock(ConfigRepository::class), $leases, $runner);
+        $manager->dispatchScan(42, ProjectType::Mod, actorUserId: 7, background: true);
+        $token = $runner->spawned[0]['payload']['dispatch_token'];
+
+        // The worker now has its force setting, but has not begun database/I/O work.
+        $claim = $manager->claimQueuedScan(42, ProjectType::Mod, $token);
+        self::assertSame('claimed', $claim['status']);
+        self::assertFalse($claim['state']->result['force']);
+
+        $request = $manager->dispatchScan(42, ProjectType::Mod, force: true, actorUserId: 7);
+        self::assertFalse($request['dispatched']);
+        self::assertSame('already_active', $request['reason']);
+        self::assertFalse($request['state']->result['force']);
+        self::assertTrue($request['state']->isBackground());
+        self::assertCount(1, $runner->spawned);
+    }
+
     public function test_lost_queued_scan_is_not_reported_as_active(): void
     {
         $cache = new Repository(new ArrayStore());
@@ -256,6 +278,10 @@ class InstalledOperationManagerTest extends TestCase
         self::assertFalse($explicit['state']?->isBackground());
         self::assertTrue($explicit['state']?->result['force']);
         self::assertCount(1, $runner->spawned);
+
+        $claim = $manager->claimQueuedScan(42, ProjectType::Mod, $runner->spawned[0]['payload']['dispatch_token']);
+        self::assertSame('claimed', $claim['status']);
+        self::assertTrue($claim['state']->result['force']);
     }
 
     public function test_fresh_scan_result_queues_nothing(): void
