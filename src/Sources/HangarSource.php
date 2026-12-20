@@ -983,7 +983,8 @@ class HangarSource implements BatchLatestVersionSourceInterface, PluginVersionHi
                 $responseBytes = strlen(json_encode($response) ?: '');
             }
 
-            if (!is_array($response['result'] ?? null) || !is_array($response['pagination'] ?? null)) {
+            $total = $response['pagination']['count'] ?? null;
+            if (!is_array($response['result'] ?? null) || !is_int($total) || $total < 0) {
                 throw new Exception('Invalid Hangar search response.');
             }
 
@@ -995,7 +996,7 @@ class HangarSource implements BatchLatestVersionSourceInterface, PluginVersionHi
 
             return [
                 'hits' => $hits,
-                'total_hits' => (int) ($response['pagination']['count'] ?? count($hits)),
+                'total_hits' => $total,
             ];
         } finally {
             if ($debugTiming) {
