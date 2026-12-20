@@ -14,6 +14,7 @@ use Illuminate\Http\Client\Response;
 use Kazaminosuke\ModManager\Enums\ProjectSourceKey;
 use Kazaminosuke\ModManager\Enums\ProjectType;
 use Kazaminosuke\ModManager\Exceptions\CurseForgeManualFileException;
+use Kazaminosuke\ModManager\Exceptions\InstalledOperationOwnershipLostException;
 use Kazaminosuke\ModManager\Exceptions\ProjectDownloadFailedException;
 use Kazaminosuke\ModManager\Services\CurseForgeManualFiles;
 use Kazaminosuke\ModManager\Services\InstalledArchiveTransaction;
@@ -586,6 +587,30 @@ class InstalledArchiveTransactionTest extends TestCase
         self::assertSame([$file['url']], array_values($wings->pullUrls));
         self::assertSame(2, $wings->prefixReads);
         self::assertSame($persistent ? [] : ['sodium.jar'], $wings->committedFilenames);
+    }
+
+    public function test_a_worker_that_loses_ownership_during_a_pull_cannot_activate_the_staged_file(): void
+    {
+        $wings = new RecordingWingsRemoteFilesystem();
+        $transaction = new InstalledArchiveTransaction($this->projects($wings, saved: true), $wings);
+        $checks = 0;
+        try {
+            $transaction->installOrUpdate($this->server(), Mockery::mock(DaemonFileRepository::class),
+                ProjectType::Mod, $this->record(), $this->version(), $this->primaryFile(),
+                assertOwnership: static function () use (&$checks): void {
+                    if (++$checks > 1) {
+                        throw new InstalledOperationOwnershipLostException('Simulated claim expiry during the transfer.');
+                    }
+                });
+            self::fail('The expired worker must not activate the archive.');
+        } catch (InstalledOperationOwnershipLostException) {
+            self::assertSame(2, $checks);
+        }
+
+        self::assertCount(1, $wings->pullUrls);
+        self::assertSame(array_keys($wings->pullUrls), $wings->quietlyDeletedFilenames);
+        self::assertSame([], $wings->renames);
+        self::assertSame([], $wings->committedFilenames);
     }
 
     public function test_background_pull_does_not_commit_metadata_or_delete_old_archive(): void

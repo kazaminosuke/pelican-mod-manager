@@ -7,10 +7,10 @@ use App\Repositories\Daemon\DaemonFileRepository;
 use Closure;
 use Illuminate\Container\Container;
 use Kazaminosuke\ModManager\Enums\ProjectType;
+use Kazaminosuke\ModManager\Exceptions\InstalledOperationOwnershipLostException;
 use Kazaminosuke\ModManager\Services\InstalledOperationManager;
 use Kazaminosuke\ModManager\Services\InstalledProjectUpdateService;
 use Kazaminosuke\ModManager\Support\InstalledOperationLease;
-use RuntimeException;
 use Throwable;
 
 final class BulkUpdateInstalledProjects
@@ -74,25 +74,28 @@ final class BulkUpdateInstalledProjects
         );
 
         $leaseRefreshedAt = microtime(true);
+        $assertOwnership = function () use ($leases, $type, &$leaseRefreshedAt): void {
+            // A foreground pull can take as long as the database reservation
+            // TTL. Renew before the transfer and verify again before activation.
+            if (microtime(true) - $leaseRefreshedAt < self::LEASE_REFRESH_SECONDS) {
+                return;
+            }
+            if ($this->heartbeat !== null && !($this->heartbeat)()) {
+                throw new InstalledOperationOwnershipLostException('The bulk-update background job reservation was superseded.');
+            }
+            if (!$leases->refresh($this->serverId, $type, $this->leaseToken, epoch: $this->claimEpoch)) {
+                throw new InstalledOperationOwnershipLostException('The server operation lease expired.');
+            }
+            $leaseRefreshedAt = microtime(true);
+        };
 
         try {
             $result = $updates->updateAll(
                 $server,
                 $fileRepository,
                 $type,
-                function (int $progress, int $total) use ($operations, $leases, $server, $type, &$leaseRefreshedAt): void {
-                    // A large bulk update can outlive the lease's crash-recovery
-                    // TTL. Renew both cache lease and DB reservation while
-                    // progressing so another worker cannot reclaim a live job.
-                    if (microtime(true) - $leaseRefreshedAt >= self::LEASE_REFRESH_SECONDS) {
-                        if ($this->heartbeat !== null && !($this->heartbeat)()) {
-                            throw new RuntimeException('The bulk-update background job reservation was superseded.');
-                        }
-                        if (!$leases->refresh($this->serverId, $type, $this->leaseToken, epoch: $this->claimEpoch)) {
-                            throw new RuntimeException('The server operation lease expired.');
-                        }
-                        $leaseRefreshedAt = microtime(true);
-                    }
+                function (int $progress, int $total) use ($operations, $server, $type, $assertOwnership): void {
+                    $assertOwnership();
 
                     $operations->progress(
                         $server,
@@ -102,6 +105,7 @@ final class BulkUpdateInstalledProjects
                         $total,
                     );
                 },
+                assertOwnership: $assertOwnership,
             );
 
             $operations->complete(
@@ -112,6 +116,10 @@ final class BulkUpdateInstalledProjects
                 $this->leaseToken,
                 $this->claimEpoch,
             );
+        } catch (InstalledOperationOwnershipLostException) {
+            // A replacement claim may not have refreshed the cache lease yet.
+            // Do not publish failure or release its token based on stale state.
+            return;
         } catch (Throwable $exception) {
             report($exception);
 

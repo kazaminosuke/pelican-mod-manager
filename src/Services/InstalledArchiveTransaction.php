@@ -41,6 +41,7 @@ class InstalledArchiveTransaction
      * @param  array<string, mixed>  $versionData
      * @param  array<string, mixed>  $primaryFile
      * @param  array<string, mixed>|null  $installedMod
+     * @param  (callable(): void)|null  $assertOwnership
      */
     public function installOrUpdate(
         Server $server,
@@ -52,6 +53,7 @@ class InstalledArchiveTransaction
         ?array $installedMod = null,
         ?InstalledMetadataWriteSession $metadataSession = null,
         ?StreamInterface $verifiedUpload = null,
+        ?callable $assertOwnership = null,
     ): void {
         $startedAt = hrtime(true);
         if (!$type->usesArchiveMetadata()) {
@@ -122,6 +124,9 @@ class InstalledArchiveTransaction
         $activationUncertain = false;
 
         try {
+            if ($assertOwnership !== null) {
+                $assertOwnership();
+            }
             $url = null;
             if ($verifiedUpload !== null) {
                 $this->wings->putStream($fileRepository, $server, $folder.'/'.$tempFilename, $verifiedUpload);
@@ -143,6 +148,9 @@ class InstalledArchiveTransaction
                         // Never verify or activate that same path during a retry.
                         $this->wings->deleteQuietly($fileRepository, $server, $folder, $tempFilename);
                         $tempFilename = $this->uniqueHiddenName('pull');
+                        if ($assertOwnership !== null) {
+                            $assertOwnership();
+                        }
                     }
                 }
             }
@@ -159,6 +167,11 @@ class InstalledArchiveTransaction
                     }
                     // Only repeat the read; Wings already completed the transfer.
                 }
+            }
+            // A slow foreground request may outlive the job reservation.
+            // Only the current worker can move a staged file into service.
+            if ($assertOwnership !== null) {
+                $assertOwnership();
             }
             if ($backupOriginalFilename !== null) {
                 // Remember the intended backup before making the request:
