@@ -16,8 +16,10 @@ use Kazaminosuke\ModManager\Services\InstalledOperationManager;
 use Kazaminosuke\ModManager\Sources\CurseForgeSource;
 use Kazaminosuke\ModManager\Sources\HangarSource;
 use Kazaminosuke\ModManager\Sources\ModrinthSource;
+use Kazaminosuke\ModManager\Support\CacheProfile;
 use Kazaminosuke\ModManager\Support\CatalogCompatibilityOverride;
 use Kazaminosuke\ModManager\Support\LatestVersionLookupRequest;
+use Kazaminosuke\ModManager\Support\PluginBackgroundRunner;
 use Kazaminosuke\ModManager\Support\SourceCache;
 use Kazaminosuke\ModManager\Support\SourceFetchSpec;
 use Mockery;
@@ -230,6 +232,49 @@ class CatalogVersionRequestTest extends TestCase
         self::assertArrayNotHasKey('game_versions', $sent[2]);
         self::assertSame(['categories:purpur', 'categories:paper'], json_decode($sent[3]['facets'], true)[0]);
         self::assertSame(['categories:purpur'], json_decode($sent[4]['facets'], true)[0]);
+    }
+
+    public function test_modrinth_changed_installed_hash_does_not_recheck_unrelated_projects(): void
+    {
+        $server = new Server();
+        CatalogCompatibilityOverride::set($server, '1.21.4', 'fabric');
+        $cache = new Repository(new ArrayStore());
+        $runner = PluginBackgroundRunner::fake($cache);
+        $operations = new InstalledOperationManager($cache, app('config'), runner: $runner);
+        $executor = Mockery::mock(SourceFetchExecutorInterface::class);
+        $source = new ModrinthSource(new SourceCache($cache, $operations, $executor));
+        $executor->allows('fetch')->andReturnUsing(fn (SourceFetchSpec $spec, float $timeout): mixed => $source->fetchSourceData($spec, $timeout));
+        $firstHash = str_repeat('a', 128);
+        $unchangedHash = str_repeat('b', 128);
+        $updatedHash = str_repeat('c', 128);
+        $first = new LatestVersionLookupRequest('modrinth', 'alpha', 'a1', hashes: ['sha512' => $firstHash]);
+        $unchanged = new LatestVersionLookupRequest('modrinth', 'beta', 'b1', hashes: ['sha512' => $unchangedHash]);
+        $updated = new LatestVersionLookupRequest('modrinth', 'alpha', 'a2', hashes: ['sha512' => $updatedHash]);
+        $candidateA = ['id' => 'a2', 'project_id' => 'alpha', 'version_number' => '2'];
+        $candidateB = ['id' => 'b2', 'project_id' => 'beta', 'version_number' => '2'];
+        Http::fake(['api.modrinth.com/v2/version_files/update' => Http::sequence()
+            ->push([$firstHash => $candidateA, $unchangedHash => $candidateB])
+            ->push([$updatedHash => $candidateA])]);
+
+        self::assertSame($candidateB, $source->lookupLatestVersions([$first, $unchanged], $server, ProjectType::Mod)->version($unchanged->key()));
+
+        // Next Livewire request: file A changed, but B's compatibility and hash did not.
+        $newCache = new SourceCache($cache, $operations, $executor);
+        $pageSource = new ModrinthSource($newCache);
+        $afterUpdate = $pageSource->peekLatestVersions([$updated, $unchanged], $server, ProjectType::Mod);
+        self::assertSame($candidateB, $afterUpdate->version($unchanged->key()));
+        self::assertSame([$updated->key()], $afterUpdate->pendingKeys());
+        self::assertCount(1, $runner->spawned);
+        $payload = $runner->spawned[0]['payload'];
+        self::assertSame([$updated->key() => $updatedHash], $payload['arguments']['hashes_by_key']);
+        $spec = new SourceFetchSpec($payload['source_key'], $payload['operation'], $payload['arguments']);
+        self::assertTrue($newCache->revalidate($spec, CacheProfile::InstalledLatest));
+        self::assertSame($candidateA, $pageSource->peekLatestVersions([$updated, $unchanged], $server, ProjectType::Mod)->version($updated->key()));
+        self::assertSame($candidateB, $pageSource->peekLatestVersions([$unchanged], $server, ProjectType::Mod)->version($unchanged->key()));
+        Http::assertSentCount(2);
+
+        CatalogCompatibilityOverride::set($server, '1.21.4', 'quilt');
+        self::assertSame([$unchanged->key()], $pageSource->peekLatestVersions([$unchanged], $server, ProjectType::Mod)->pendingKeys());
     }
 
     public static function providerVersions(): array
