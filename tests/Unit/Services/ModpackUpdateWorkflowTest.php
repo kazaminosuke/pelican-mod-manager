@@ -107,6 +107,60 @@ final class ModpackUpdateWorkflowTest extends TestCase
         self::assertNull($leases->currentOperation(43, ProjectType::Mod));
     }
 
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function test_review_cancellation_requires_actual_removal(bool $removedDespiteFalse): void
+    {
+        $store = new class extends ArrayStore
+        {
+            public bool $reportFailure = true;
+
+            public bool $removeAnyway = false;
+
+            public function forget($key)
+            {
+                if ($this->reportFailure && $key === 'mod-manager:modpack-review:server-43') {
+                    if ($this->removeAnyway) {
+                        parent::forget($key);
+                    }
+
+                    return false;
+                }
+
+                return parent::forget($key);
+            }
+        };
+        $store->removeAnyway = $removedDespiteFalse;
+        [$workflow, $operations, $leases] = $this->setupWorkflow(ContainerStatus::Offline, cache: new Repository($store));
+        $server = $this->server();
+        $lease = $leases->tryAcquire(43, ProjectType::Mod, InstalledOperationLease::OPERATION_MODPACK);
+        $workflow->publish($server, $lease, [], [], []);
+        $review = $workflow->review($server);
+        $operation = InstalledOperationManager::OPERATION_MODPACK;
+
+        if ($removedDespiteFalse) {
+            $workflow->cancel($server, $review['token']);
+        } else {
+            try {
+                $workflow->cancel($server, $review['token']);
+                self::fail('A retained review must not be reported as cancelled.');
+            } catch (\RuntimeException $error) {
+                self::assertStringContainsString('could not be cancelled', $error->getMessage());
+            }
+
+            self::assertSame($review, $workflow->review($server));
+            self::assertSame('waiting_review', $operations->state(43, ProjectType::Mod, $operation)?->status);
+            self::assertNull($leases->currentOperation(43, ProjectType::Mod));
+
+            $store->reportFailure = false;
+            $workflow->cancel($server, $review['token']);
+        }
+
+        self::assertNull($workflow->review($server));
+        self::assertNull($operations->state(43, ProjectType::Mod, $operation));
+        self::assertNull($leases->currentOperation(43, ProjectType::Mod));
+    }
+
     public function test_cancelled_preview_cannot_be_applied(): void
     {
         [$workflow, , $leases, $runner] = $this->setupWorkflow(ContainerStatus::Offline);
