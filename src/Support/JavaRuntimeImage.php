@@ -119,7 +119,12 @@ final class JavaRuntimeImage
             }
 
             if (is_string($name) && strcasecmp($name, $label) === 0) {
-                return $image;
+                // Trust an explicit label for an opaque image, but not over a
+                // recognizable tag that creation validation would reject.
+                $actual = self::imageJava($image);
+                if ($actual === null || ($actual >= $required && ($maximum === null || $actual <= $maximum))) {
+                    return $image;
+                }
             }
         }
 
