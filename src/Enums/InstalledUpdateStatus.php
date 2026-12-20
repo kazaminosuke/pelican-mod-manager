@@ -2,6 +2,8 @@
 
 namespace Kazaminosuke\ModManager\Enums;
 
+use DateTimeImmutable;
+use Exception;
 use Kazaminosuke\ModManager\Support\ProjectPrimaryFile;
 
 enum InstalledUpdateStatus: string
@@ -60,7 +62,7 @@ enum InstalledUpdateStatus: string
         // here: it is the time the file was imported, not its release date.
         $installedAt = self::published($installed);
         $candidateAt = self::published($candidate);
-        if ($installedAt !== null && $candidateAt !== null && $installedAt !== $candidateAt) {
+        if ($installedAt !== null && $candidateAt !== null && $installedAt != $candidateAt) {
             if ($candidateAt < $installedAt) {
                 return self::Older;
             }
@@ -102,15 +104,17 @@ enum InstalledUpdateStatus: string
     }
 
     /** @param array<string, mixed> $version */
-    private static function published(array $version): ?int
+    private static function published(array $version): ?DateTimeImmutable
     {
         $date = $version['date_published'] ?? null;
         if (!is_string($date) || !preg_match('/^\d{4}-\d{2}-\d{2}T/', $date)) {
             return null;
         }
 
-        $timestamp = strtotime($date);
-
-        return $timestamp === false ? null : $timestamp;
+        try {
+            return new DateTimeImmutable($date);
+        } catch (Exception) {
+            return null;
+        }
     }
 }

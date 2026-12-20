@@ -45,6 +45,24 @@ final class InstalledUpdateStatusTest extends TestCase
         self::assertSame(InstalledUpdateStatus::Available, InstalledUpdateStatus::compare($installed, $candidate));
     }
 
+    public function test_precise_publication_times_take_priority_over_release_labels(): void
+    {
+        $installed = $this->installed('installed', '5.13.1', hash('sha512', 'installed'));
+        $candidate = $this->candidate('different', '5.13.0', hash('sha512', 'different'));
+        $installed['date_published'] = '2026-12-11T00:00:00.123456Z';
+        $candidate['date_published'] = '2026-12-11T01:00:00.123457+01:00';
+
+        self::assertSame(InstalledUpdateStatus::Available, InstalledUpdateStatus::compare($installed, $candidate));
+
+        $candidate['date_published'] = '2026-12-11T01:00:00.123456+01:00';
+        self::assertSame(InstalledUpdateStatus::Older, InstalledUpdateStatus::compare($installed, $candidate));
+
+        $candidate['version_number'] = $installed['version_number'];
+        $candidate['date_published'] = '2026-12-11T01:00:00.123455+01:00';
+
+        self::assertSame(InstalledUpdateStatus::Older, InstalledUpdateStatus::compare($installed, $candidate));
+    }
+
     public function test_malformed_matching_digests_do_not_hide_updates(): void
     {
         $installed = $this->installed('old-id', '1.0', str_repeat('z', 128));
