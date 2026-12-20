@@ -604,6 +604,34 @@ class InstalledArchiveTransactionTest extends TestCase
         self::assertSame([], $wings->scanResultChanges);
     }
 
+    public function test_bulk_update_rollback_restores_authoritative_metadata_not_the_reviewed_copy(): void
+    {
+        $wings = new RecordingWingsRemoteFilesystem();
+        $wings->existingFilenames = ['sodium-old.jar'];
+        $wings->failDeletes = ['sodium-old.jar'];
+        $reviewed = $this->installed('sodium-old.jar');
+        $original = [...$reviewed, 'managed_by' => 'scan', 'import_note' => 'keep metadata', 'author' => 'new scan author'];
+        $other = [...$this->installed('iris.jar'), 'project_id' => 'iris'];
+        $document = InstalledMetadataDocument::empty()->withInstalledMods([$original, $other]);
+        $session = new InstalledMetadataWriteSession($document, static fn (): bool => true);
+        $projects = $this->projects($wings, saved: true, expectMetadataRead: false);
+        $transaction = new InstalledArchiveTransaction($projects, $wings);
+
+        try {
+            $transaction->installOrUpdate(
+                $this->server(), Mockery::mock(DaemonFileRepository::class), ProjectType::Mod,
+                $this->record(), $this->version(), $this->primaryFile(), $reviewed, $session,
+            );
+            self::fail('The failed old archive deletion must reach the caller.');
+        } catch (Exception $exception) {
+            self::assertSame('cannot delete old archive', $exception->getMessage());
+        }
+
+        self::assertSame($original, $session->document()->installedModOwningFilename('sodium-old.jar'));
+        self::assertSame($other, $session->document()->installedModOwningFilename('iris.jar'));
+        self::assertNull($session->document()->installedModOwningFilename('sodium.jar'));
+    }
+
     public function test_old_archive_delete_failure_keeps_the_new_archive_when_the_old_file_is_already_gone(): void
     {
         $wings = new RecordingWingsRemoteFilesystem();
@@ -712,6 +740,13 @@ class InstalledArchiveTransactionTest extends TestCase
                 $wings->committedFilenames[] = func_get_arg(7);
                 $wings->committedReleases[] = [func_get_arg(2), func_get_arg(5), func_get_arg(7)];
                 $wings->committedFileDetails[] = func_num_args() > 11 ? func_get_arg(11) : [];
+
+                return $saved;
+            });
+        $projects->shouldReceive('upsertInstalledMetadataEntry')
+            ->andReturnUsing(function (Server $server, DaemonFileRepository $files, array $entry) use ($wings, $saved): bool {
+                $wings->events[] = 'metadata';
+                $wings->committedFilenames[] = $entry['filename'];
 
                 return $saved;
             });
