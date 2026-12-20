@@ -808,6 +808,7 @@ final class ModpackSearchTest extends TestCase
         Cache::swap(new LaravelCacheRepository(new ArrayStore()));
         $handler = Mockery::mock(ExceptionHandler::class);
         $handler->shouldReceive('report')->once()->with(Mockery::type(RequestException::class));
+        $handler->shouldReceive('report')->times(3)->with(Mockery::type(ModpackException::class));
         app()->instance(ExceptionHandler::class, $handler);
         try {
             $old = ['id' => 12169, 'name' => '1.0', 'released' => 1700000000];
@@ -817,7 +818,10 @@ final class ModpackSearchTest extends TestCase
                     ->push(['id' => 18, 'versions' => [$old]])
                     ->push(['id' => 18, 'versions' => [$old, $new]])
                     ->push([], 503)
-                    ->push(['status' => 'error', 'message' => 'Modpack not found'], 404)
+                    ->push(['id' => 19, 'versions' => [$new]])
+                    ->push(['id' => 18])
+                    ->push(['id' => 18, 'versions' => (object) []])
+                    ->push(['id' => 18, 'private' => true])
                     ->push(['status' => 'error', 'message' => 'Modpack not found'], 404),
             ]);
             $catalog = new ModpackCatalog(
@@ -833,17 +837,19 @@ final class ModpackSearchTest extends TestCase
             self::assertSame('12170', $catalog->versionList('ftb:18')[0]['id']);
             Http::assertSentCount(2);
 
-            try {
-                $catalog->versionList('ftb:18', refresh: true);
-                self::fail('A failed refresh must not turn the old list into the current release selection.');
-            } catch (VersionSelectionException $e) {
-                self::assertSame(VersionSelectionException::UNAVAILABLE, $e->reason);
+            for ($attempt = 0; $attempt < 4; $attempt++) {
+                try {
+                    $catalog->versionList('ftb:18', refresh: true);
+                    self::fail('A failed refresh must not turn the old list into the current release selection.');
+                } catch (VersionSelectionException $e) {
+                    self::assertSame(VersionSelectionException::UNAVAILABLE, $e->reason);
+                }
+                self::assertSame('12170', $catalog->versionList('ftb:18')[0]['id']);
             }
-            self::assertSame('12170', $catalog->versionList('ftb:18')[0]['id']);
-            Http::assertSentCount(3);
+            Http::assertSentCount(6);
             self::assertSame([], $catalog->versionList('ftb:18', refresh: true));
-            self::assertSame([], $catalog->versionList('ftb:18'), 'A confirmed missing pack must retire the stale summary.');
-            Http::assertSentCount(5);
+            self::assertSame([], $catalog->versionList('ftb:18'), 'A confirmed private pack must retire the stale public summary.');
+            Http::assertSentCount(8);
         } finally {
             if ($previousCache !== null) {
                 Cache::swap($previousCache);
