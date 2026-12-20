@@ -222,9 +222,10 @@ final class ModpackArchive
                 throw new ModpackException('The modpack contains an unsafe file path.');
             }
 
-            $url = self::firstHttpsUrl($file['downloads'] ?? null);
-            if ($url === null) {
-                if (($server ?? 'required') === 'required') {
+            $required = $server !== 'optional';
+            $urls = self::httpsDownloads($file['downloads'] ?? null);
+            if ($urls === []) {
+                if ($required) {
                     throw new ModpackException("Modpack file [{$path}] has no HTTPS download.");
                 }
                 $skipped[] = 'no-download:'.$path;
@@ -234,12 +235,13 @@ final class ModpackArchive
 
             $remoteFiles[] = new ModpackRemoteFile(
                 path: $path,
-                url: $url,
+                url: $urls[0],
                 projectId: null,
                 fileId: null,
-                required: ($server ?? 'required') !== 'optional',
+                required: $required,
                 size: self::positiveInt($file['fileSize'] ?? null),
                 hashes: self::stringMap($file['hashes'] ?? null),
+                fallbackUrls: array_slice($urls, 1),
             );
         }
 
@@ -509,19 +511,25 @@ final class ModpackArchive
         return $decoded;
     }
 
-    private static function firstHttpsUrl(mixed $downloads): ?string
+    /** @return list<string> */
+    private static function httpsDownloads(mixed $downloads): array
     {
         if (!is_array($downloads)) {
-            return null;
+            return [];
         }
 
+        $urls = [];
         foreach ($downloads as $url) {
-            if (ModpackPaths::isSafeHttpsDownloadUrl($url)) {
-                return $url;
+            if (is_string($url) && ModpackPaths::isSafeHttpsDownloadUrl($url)) {
+                $urls[$url] = $url;
+                // Keep retries for a single archive entry bounded.
+                if (count($urls) >= 5) {
+                    break;
+                }
             }
         }
 
-        return null;
+        return array_values($urls);
     }
 
     /** @return array<string, string> */
