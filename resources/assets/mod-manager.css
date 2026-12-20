@@ -13,7 +13,7 @@ body.fi-panel-server .fi-main-ctn:has(.mmr-table-scroll-ctn){min-height:0;}
    independently scrolling table creates two unusable scroll surfaces.
    In this exceptional layout let the page expose the whole table instead. */
 .mmr-table-scroll-ctn[data-mmr-page-scroll] .fi-ta-main{height:auto;overflow:visible;container-type:normal;}
-.mmr-table-scroll-ctn[data-mmr-page-scroll] .fi-ta-content-ctn{flex:0 0 auto;overflow:visible;}
+.mmr-table-scroll-ctn[data-mmr-page-scroll] .fi-ta-content-ctn{flex:0 0 auto;overflow-x:auto;overflow-y:hidden;}
 .mmr-table-scroll-ctn .mmr-project-icon-cell .fi-ta-image img{display:block;inline-size:4.5cqi;height:auto!important;block-size:auto!important;aspect-ratio:1;object-fit:cover;}
 .mmr-table-scroll-ctn .fi-ta-main>*{flex:0 0 auto;}
 .mmr-table-scroll-ctn .fi-ta-content-ctn,.mmr-table-scroll-ctn .fi-ta-empty-state{flex:1 1 auto;min-height:0;}
