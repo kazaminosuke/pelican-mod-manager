@@ -4,6 +4,16 @@
    measured remaining viewport, without a desktop/mobile height floor. */
 .mmr-table-scroll-ctn .fi-ta-main{display:flex;flex-direction:column;height:max(min(4rem,20dvh),calc(var(--mmr-viewport-height, 100dvh) - var(--mmr-table-top, min(24rem, 45dvh)) - var(--mmr-table-bottom, 2rem)));min-height:0;overflow:auto;container:mmr-table/size;}
 .mmr-table-scroll-ctn{container-type:inline-size;}
+/* Filament's mobile menu can sit above .fi-layout even when the pane
+   below it has a 100dvh minimum. The actual document then always overflows
+   by the menu height, no matter how short the table is. Only release that
+   minimum on a Mod Manager page; the body keeps its own viewport minimum. */
+body.fi-panel-server .fi-main-ctn:has(.mmr-table-scroll-ctn){min-height:0;}
+/* If the page's controls already occupy the usable viewport, keeping a tiny
+   independently scrolling table creates two unusable scroll surfaces.
+   In this exceptional layout let the page expose the whole table instead. */
+.mmr-table-scroll-ctn[data-mmr-page-scroll] .fi-ta-main{height:auto;overflow:visible;container-type:normal;}
+.mmr-table-scroll-ctn[data-mmr-page-scroll] .fi-ta-content-ctn{flex:0 0 auto;overflow:visible;}
 .mmr-table-scroll-ctn .mmr-project-icon-cell .fi-ta-image img{display:block;inline-size:4.5cqi;height:auto!important;block-size:auto!important;aspect-ratio:1;object-fit:cover;}
 .mmr-table-scroll-ctn .fi-ta-main>*{flex:0 0 auto;}
 .mmr-table-scroll-ctn .fi-ta-content-ctn,.mmr-table-scroll-ctn .fi-ta-empty-state{flex:1 1 auto;min-height:0;}
