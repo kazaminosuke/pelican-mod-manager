@@ -204,6 +204,8 @@ class ModManagerPage extends Page implements HasTable
     /** @var array<string> */
     protected array $unknownFiles = [];
 
+    private bool $catalogSearchFailed = false;
+
     /**
      * The catalog sort is deliberately separate from Filament's table filters:
      * it changes result ordering but never narrows the result set.
@@ -3038,6 +3040,7 @@ class ModManagerPage extends Page implements HasTable
                     return new LengthAwarePaginator($projects, $totalCount, $perPage, $page);
                 }
 
+                $this->catalogSearchFailed = false;
                 $currentSource = $this->getCurrentSource();
 
                 $catalogStartedAt = $this->isModManagerTimingEnabled() ? microtime(true) : 0.0;
@@ -3067,11 +3070,13 @@ class ModManagerPage extends Page implements HasTable
                 );
                 $requestedPage = $page;
                 $response = $searchCatalog($page);
-                $page = $this->synchronizeTablePage($page, (int) $response['total_hits']);
-
-                if ($page !== $requestedPage && $response['total_hits'] > 0) {
-                    $response = $searchCatalog($page);
+                if (!($response['error'] ?? false)) {
+                    $page = $this->synchronizeTablePage($page, (int) $response['total_hits']);
+                    if ($page !== $requestedPage && $response['total_hits'] > 0) {
+                        $response = $searchCatalog($page);
+                    }
                 }
+                $this->catalogSearchFailed = ($response['error'] ?? false) === true;
 
                 if ($this->isModManagerTimingEnabled()) {
                     RequestPerformanceProfiler::mergeContext([
@@ -3301,6 +3306,10 @@ class ModManagerPage extends Page implements HasTable
             ->emptyStateHeading(function (): ?string {
                 if ($this->activeTab === 'installed') {
                     return $this->installedEmptyStateHeading();
+                }
+
+                if ($this->catalogSearchFailed) {
+                    return trans('pelican-mod-manager::strings.page.catalog_unavailable');
                 }
 
                 $currentSource = $this->getCurrentSource();

@@ -174,6 +174,7 @@ return [
         'view_all' => 'All',
         'view_installed' => 'Installed',
         'mod_unavailable' => 'This item is no longer available from its source',
+        'catalog_unavailable' => 'The project catalog could not be loaded.',
         'source_not_configured_heading' => 'Not configured',
         'source_not_configured' => 'This source needs to be configured in the plugin settings before it can be used.',
         'github_repo_label' => 'GitHub Repository',

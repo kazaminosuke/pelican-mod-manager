@@ -174,6 +174,7 @@ return [
         'view_all' => 'すべて',
         'view_installed' => 'インストール済み',
         'mod_unavailable' => 'この項目は、ソース側で既に利用できなくなっています',
+        'catalog_unavailable' => 'プロジェクト一覧を読み込めませんでした。',
         'source_not_configured_heading' => '未設定',
         'source_not_configured' => 'このソースを使用するには、先にプラグイン設定で設定を行ってください。',
         'github_repo_label' => 'GitHubリポジトリ',
