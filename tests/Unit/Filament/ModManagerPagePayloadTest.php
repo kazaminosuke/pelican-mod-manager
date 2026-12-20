@@ -905,7 +905,7 @@ class ModManagerPagePayloadTest extends TestCase
         $page->installedEnrichmentSignature = 'same-payload';
         $page->peekedEnrichmentSignatureForTest = 'same-payload';
 
-        $page->pollEnrichment();
+        $this->isolatedEnrichmentPoll($page);
 
         self::assertSame(1, $page->pollEnrichmentSkipRenderCallsForTest);
         self::assertSame(0, $page->flushCachedTableRecordsCallsForTest);
@@ -936,7 +936,7 @@ class ModManagerPagePayloadTest extends TestCase
         $page->installedEnrichmentSignature = 'same-payload';
         $page->peekedEnrichmentSignatureForTest = 'same-payload';
 
-        $page->pollEnrichment();
+        $this->isolatedEnrichmentPoll($page);
 
         self::assertSame(1, $page->pollEnrichmentSkipRenderCallsForTest);
         self::assertSame(0, $page->flushCachedTableRecordsCallsForTest);
@@ -1087,6 +1087,55 @@ class ModManagerPagePayloadTest extends TestCase
         self::assertSame([], $page->catalogPagesToWarmForTest(false));
     }
 
+    public function test_directory_poll_only_skips_the_matching_components_unbundled_render(): void
+    {
+        $poll = ['method' => 'pollInstalledChanges', 'params' => []];
+        $action = ['method' => 'loadTable', 'params' => []];
+        $component = static fn (string $id, array $calls, array $updates = []): array => [
+            'snapshot' => json_encode(['memo' => ['id' => $id]], JSON_THROW_ON_ERROR),
+            'calls' => $calls,
+            'updates' => $updates,
+        ];
+        foreach ([
+            'isolated' => [[$component('pmm', [$poll])], 1],
+            'wrong component first' => [[$component('other', [$poll]), $component('pmm', [$poll, $action])], 0],
+            'unrelated component first' => [[$component('other', [$action]), $component('pmm', [$poll])], 1],
+            'same component an action' => [[$component('pmm', [$poll, $action])], 0],
+            'same component model update' => [[$component('pmm', [$poll], ['tableSearch' => 'sodium'])], 0],
+            'malformed snapshot' => [[['snapshot' => '{', 'calls' => [$poll], 'updates' => []]], 0],
+        ] as $description => [$components, $count]) {
+            $page = new TestableModManagerPage();
+            $page->setId('pmm');
+            $page->pollInstalledOperations = true; // This directory poll is a no-op.
+            $this->withPollRequest($components, fn () => $page->pollInstalledChanges());
+
+            self::assertSame($count, $page->pollEnrichmentSkipRenderCallsForTest, $description);
+        }
+    }
+
+    private function withPollRequest(array $components, callable $callback): void
+    {
+        $previous = Container::getInstance();
+        $container = new Container();
+        $container->instance('request', Request::create('/livewire/update', 'POST', ['components' => $components]));
+        Container::setInstance($container);
+        try {
+            $callback();
+        } finally {
+            Container::setInstance($previous);
+        }
+    }
+
+    private function isolatedEnrichmentPoll(TestableModManagerPage $page): void
+    {
+        $page->setId('pmm');
+        $this->withPollRequest([[
+            'snapshot' => json_encode(['memo' => ['id' => 'pmm']], JSON_THROW_ON_ERROR),
+            'updates' => [],
+            'calls' => [['method' => 'pollEnrichment', 'params' => []]],
+        ]], fn () => $page->pollEnrichment());
+    }
+
     public function test_profiler_is_not_published_for_enrichment_polls(): void
     {
         $previousContainer = Container::getInstance();
@@ -1188,13 +1237,13 @@ class ModManagerPagePayloadTest extends TestCase
 
         // While signature is unchanged during cooldown, pollEnrichment skips re-render.
         $page->peekedEnrichmentSignatureForTest = 'cooldown-sig';
-        $page->pollEnrichment();
+        $this->isolatedEnrichmentPoll($page);
         self::assertSame(1, $page->pollEnrichmentSkipRenderCallsForTest);
         self::assertSame(0, $page->flushCachedTableRecordsCallsForTest);
 
         // Once cooldown expires or metadata arrives, signature changes and table records flush.
         $page->peekedEnrichmentSignatureForTest = 'recovered-sig';
-        $page->pollEnrichment();
+        $this->isolatedEnrichmentPoll($page);
         self::assertSame(1, $page->pollEnrichmentSkipRenderCallsForTest);
         self::assertSame(1, $page->flushCachedTableRecordsCallsForTest);
         self::assertSame('recovered-sig', $page->installedEnrichmentSignature);

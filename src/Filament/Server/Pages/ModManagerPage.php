@@ -599,6 +599,34 @@ class ModManagerPage extends Page implements HasTable
         return $methods;
     }
 
+    private function isSoleLivewirePoll(string $method): bool
+    {
+        $components = request()->input('components');
+        $id = $this->getId();
+        if (!is_array($components) || !is_string($id) || $id === '') {
+            return false;
+        }
+
+        $matched = false;
+        foreach ($components as $component) {
+            $snapshot = $component['snapshot'] ?? null;
+            if (!is_string($snapshot) || (json_decode($snapshot, true)['memo']['id'] ?? null) !== $id) {
+                continue;
+            }
+
+            $calls = $component['calls'] ?? null;
+            if ($matched || ($component['updates'] ?? null) !== []
+                || !is_array($calls) || !array_is_list($calls) || count($calls) !== 1
+                || ($calls[0]['method'] ?? null) !== $method) {
+                return false;
+            }
+
+            $matched = true;
+        }
+
+        return $matched;
+    }
+
     protected function shouldPublishPerformanceProfiler(): bool
     {
         $methods = $this->currentLivewireCallMethods();
@@ -5459,7 +5487,7 @@ class ModManagerPage extends Page implements HasTable
     {
         // A post-render check may be bundled with Filament's deferred
         // loadTable or another action. Never suppress that action's render.
-        if (!$this->checkInstalledChanges() && $this->currentLivewireCallMethods() === ['pollInstalledChanges']) {
+        if (!$this->checkInstalledChanges() && $this->isSoleLivewirePoll('pollInstalledChanges')) {
             $this->skipRender();
         }
     }
@@ -5552,7 +5580,8 @@ class ModManagerPage extends Page implements HasTable
             // and image nodes) when this poll cannot change visible state.
             // shouldSkipInstalledOperationPollRender() retains normal renders
             // for Installed scan progress, bulk progress, and completion.
-            if ($this->shouldSkipInstalledOperationPollRender($previousOperation, $state)) {
+            if ($this->shouldSkipInstalledOperationPollRender($previousOperation, $state)
+                && $this->isSoleLivewirePoll('pollInstalledOperation')) {
                 $this->skipRender();
             }
 
@@ -5626,7 +5655,9 @@ class ModManagerPage extends Page implements HasTable
 
             $signature = $this->peekCatalogEnrichmentSignature();
             if ($signature !== null && $signature === $this->installedEnrichmentSignature) {
-                $this->skipRender();
+                if ($this->isSoleLivewirePoll('pollEnrichment')) {
+                    $this->skipRender();
+                }
 
                 return;
             }
@@ -5647,7 +5678,9 @@ class ModManagerPage extends Page implements HasTable
         if (($this->pollEnrichment || $this->pollEnrichmentRetry)
             && $signature !== null
             && $signature === $this->installedEnrichmentSignature) {
-            $this->skipRender();
+            if ($this->isSoleLivewirePoll('pollEnrichment')) {
+                $this->skipRender();
+            }
 
             return;
         }
