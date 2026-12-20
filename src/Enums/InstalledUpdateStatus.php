@@ -60,15 +60,15 @@ enum InstalledUpdateStatus: string
         // here: it is the time the file was imported, not its release date.
         $installedAt = self::published($installed);
         $candidateAt = self::published($candidate);
-        if ($installedAt !== null && $candidateAt !== null) {
+        if ($installedAt !== null && $candidateAt !== null && $installedAt !== $candidateAt) {
             if ($candidateAt < $installedAt) {
                 return self::Older;
             }
         } elseif (preg_match('/^v?(\d+\.\d+(?:\.\d+)?)$/iD', $version, $next)
             && preg_match('/^v?(\d+\.\d+(?:\.\d+)?)$/iD', (string) ($installed['version_number'] ?? ''), $current)
             && version_compare($next[1], $current[1], '<')) {
-            // Legacy metadata lacks publication dates. Only compare simple
-            // numeric release names, never free-form tags, IDs or filenames.
+            // Missing or identical publication dates cannot establish order.
+            // Compare only simple release numbers, not free-form tags or IDs.
             return self::Older;
         }
 
