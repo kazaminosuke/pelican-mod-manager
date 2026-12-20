@@ -245,6 +245,68 @@ class CurseForgeSourceResourcePackDistributionTest extends TestCase
         return [['connection'], ['missing data'], ['empty object']];
     }
 
+    #[DataProvider('invalidCatalogPages')]
+    public function test_multi_version_catalog_does_not_cache_invalid_page_as_zero_results(array $invalid): void
+    {
+        app()->instance(ExceptionHandler::class, $this->createStub(ExceptionHandler::class));
+        Http::preventStrayRequests();
+        $pageTwoRequests = 0;
+        Http::fake(['api.curseforge.com/v1/mods/search*' => function ($request) use ($invalid, &$pageTwoRequests) {
+            self::assertSame('["1.20.6","1.21.1"]', $request['gameVersions']);
+            self::assertSame(20, (int) $request['pageSize']);
+            if ($request['searchFilter'] === 'missing') {
+                self::assertSame(0, (int) $request['index']);
+
+                return Http::response($this->searchPayload([]));
+            }
+
+            self::assertSame(20, (int) $request['index']);
+            if (++$pageTwoRequests === 1) {
+                return Http::response($invalid);
+            }
+
+            return Http::response([
+                'data' => [
+                    $this->mod(21, 'second-version-only') + ['latestFilesIndexes' => [['gameVersion' => '1.21.1']]],
+                    $this->mod(22, 'first-version-only') + ['latestFilesIndexes' => [['gameVersion' => '1.20.6']]],
+                ],
+                'pagination' => ['index' => 20, 'pageSize' => 20, 'resultCount' => 2, 'totalCount' => 22],
+            ]);
+        }]);
+
+        $server = new Server();
+        CatalogCompatibilityOverride::set($server, '1.21.4', 'fabric');
+        $filters = ['versions' => ['1.21.1', '1.20.6']];
+        $reordered = ['versions' => ['1.20.6', '1.21.1']];
+        $type = ProjectType::ResourcePack;
+        $source = $this->source();
+        try {
+            $failed = $source->search($server, $type, 2, 'pack', $filters);
+            self::assertSame(['hits' => [], 'total_hits' => 0, 'error' => true], $failed);
+            self::assertFalse($source->hasCachedSearch($server, $type, 2, 'pack', $reordered));
+            self::assertTrue($source->warmSearch($server, $type, 2, 'pack', $reordered));
+            $recovered = $source->search($server, $type, 2, 'pack', $filters);
+            self::assertSame(['second-version-only', 'first-version-only'], array_column($recovered['hits'], 'slug'));
+            self::assertSame(22, $recovered['total_hits']);
+            self::assertArrayNotHasKey('error', $recovered);
+
+            self::assertSame(['hits' => [], 'total_hits' => 0], $source->search($server, $type, 1, 'missing', $filters));
+            self::assertTrue($source->hasFreshCachedSearch($server, $type, 1, 'missing', $reordered));
+            Http::assertSentCount(3);
+        } finally {
+            CatalogCompatibilityOverride::clear();
+        }
+    }
+
+    public static function invalidCatalogPages(): array
+    {
+        return [
+            'missing data' => [['message' => 'temporary upstream service error']],
+            'empty object' => [['data' => (object) [], 'pagination' => ['totalCount' => 22]]],
+            'missing total' => [['data' => [['id' => 21, 'slug' => 'page-row']], 'pagination' => ['index' => 20]]],
+        ];
+    }
+
     public function test_resource_pack_catalog_drops_only_explicitly_undistributable_projects(): void
     {
         Http::fake([
