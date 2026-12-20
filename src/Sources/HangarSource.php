@@ -27,6 +27,7 @@ use Kazaminosuke\ModManager\Support\CachedSearchOperations;
 use Kazaminosuke\ModManager\Support\CacheProfile;
 use Kazaminosuke\ModManager\Support\CacheVersion;
 use Kazaminosuke\ModManager\Support\CatalogFields;
+use Kazaminosuke\ModManager\Support\EffectiveEggVariableValues;
 use Kazaminosuke\ModManager\Support\LatestVersionLookupRequest;
 use Kazaminosuke\ModManager\Support\LatestVersionLookupResult;
 use Kazaminosuke\ModManager\Support\MinecraftVersionResolver;
@@ -1368,9 +1369,7 @@ class HangarSource implements BatchLatestVersionSourceInterface, PluginVersionHi
             return MinecraftVersionResolver::resolve($server);
         }
 
-        $values = $server->variables()
-            ->whereIn('env_variable', ['VELOCITY_VERSION'])
-            ->pluck('server_value', 'env_variable');
+        $values = EffectiveEggVariableValues::read($server, ['VELOCITY_VERSION']);
         $version = trim((string) ($values['VELOCITY_VERSION'] ?? ''));
         if ($version === '' || strcasecmp($version, 'latest') === 0) {
             return null;

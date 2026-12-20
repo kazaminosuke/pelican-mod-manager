@@ -365,7 +365,9 @@ class HangarSourceSearchCacheTest extends TestCase
     {
         $variables = Mockery::mock(HasMany::class);
         $variables->shouldReceive('whereIn')->with('env_variable', ['VELOCITY_VERSION'])->andReturnSelf();
-        $variables->shouldReceive('pluck')->with('server_value', 'env_variable')->andReturn(collect(['VELOCITY_VERSION' => '3.4.0']));
+        $variables->shouldReceive('select')->with('egg_variables.env_variable')->andReturnSelf();
+        $variables->shouldReceive('selectRaw')->with('COALESCE(server_variables.variable_value, egg_variables.default_value) AS effective_version')->andReturnSelf();
+        $variables->shouldReceive('pluck')->with('effective_version', 'env_variable')->andReturn(collect(['VELOCITY_VERSION' => '3.4.0']));
         $server = Mockery::mock(Server::class);
         $server->shouldReceive('variables')->andReturn($variables);
         CatalogCompatibilityOverride::set($server, '26.1.2', 'velocity');
@@ -392,7 +394,9 @@ class HangarSourceSearchCacheTest extends TestCase
     {
         $variables = Mockery::mock(HasMany::class);
         $variables->shouldReceive('whereIn')->with('env_variable', ['VELOCITY_VERSION'])->andReturnSelf();
-        $variables->shouldReceive('pluck')->with('server_value', 'env_variable')->andReturn(collect(['VELOCITY_VERSION' => 'latest']));
+        $variables->shouldReceive('select')->with('egg_variables.env_variable')->andReturnSelf();
+        $variables->shouldReceive('selectRaw')->with('COALESCE(server_variables.variable_value, egg_variables.default_value) AS effective_version')->andReturnSelf();
+        $variables->shouldReceive('pluck')->with('effective_version', 'env_variable')->andReturn(collect(['VELOCITY_VERSION' => 'latest']));
         $server = Mockery::mock(Server::class);
         $server->shouldReceive('variables')->andReturn($variables);
         CatalogCompatibilityOverride::set($server, '26.1.2', 'velocity');
@@ -425,7 +429,9 @@ class HangarSourceSearchCacheTest extends TestCase
         ]);
         $variables = Mockery::mock(HasMany::class);
         $variables->shouldReceive('whereIn')->with('env_variable', ['MINECRAFT_VERSION', 'MC_VERSION'])->andReturnSelf();
-        $variables->shouldReceive('pluck')->with('server_value', 'env_variable')->andReturn(collect(['MINECRAFT_VERSION' => $configured]));
+        $variables->shouldReceive('select')->with('egg_variables.env_variable')->andReturnSelf();
+        $variables->shouldReceive('selectRaw')->with('COALESCE(server_variables.variable_value, egg_variables.default_value) AS effective_version')->andReturnSelf();
+        $variables->shouldReceive('pluck')->with('effective_version', 'env_variable')->andReturn(collect(['MINECRAFT_VERSION' => $configured]));
         $server = Mockery::mock(Server::class)->makePartial();
         CatalogCompatibilityOverride::set($server, null, 'waterfall');
         $server->shouldReceive('variables')->andReturn($variables);
@@ -464,7 +470,9 @@ class HangarSourceSearchCacheTest extends TestCase
         ]);
         $variables = Mockery::mock(HasMany::class);
         $variables->shouldReceive('whereIn')->with('env_variable', ['MINECRAFT_VERSION', 'MC_VERSION'])->andReturnSelf();
-        $variables->shouldReceive('pluck')->with('server_value', 'env_variable')->andReturn(collect(['MINECRAFT_VERSION' => $configured]));
+        $variables->shouldReceive('select')->with('egg_variables.env_variable')->andReturnSelf();
+        $variables->shouldReceive('selectRaw')->with('COALESCE(server_variables.variable_value, egg_variables.default_value) AS effective_version')->andReturnSelf();
+        $variables->shouldReceive('pluck')->with('effective_version', 'env_variable')->andReturn(collect(['MINECRAFT_VERSION' => $configured]));
         $server = Mockery::mock(Server::class)->makePartial();
         CatalogCompatibilityOverride::set($server, $override, 'waterfall');
         $server->shouldReceive('variables')->andReturn($variables);
