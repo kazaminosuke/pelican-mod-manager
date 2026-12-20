@@ -142,8 +142,7 @@ final class ModpackDeployment
                 [$directory] = ModpackPaths::split($path);
                 $temp = '.mod-manager-next-'.$token.'-'.count($staged);
                 try {
-                    $sha256 = $this->stage($server, $repo, $directory, $temp, $path, $target[$path]);
-                    $staged[$path] = ['temp' => $temp, 'sha256' => $sha256];
+                    $staged[$path] = ['temp' => $temp, ...$this->stage($server, $repo, $directory, $temp, $path, $target[$path])];
                 } catch (ModpackException $error) {
                     if (($target[$path]['required'] ?? true) || $target[$path]['open'] !== null) {
                         throw $error;
@@ -211,11 +210,18 @@ final class ModpackDeployment
                 }
             }
 
-            $deletes = array_filter($applied, static fn (array $change): bool => $change['new'] === null);
-            if ($deletes !== []) {
+            if ($applied !== []) {
+                // Wings can report rename success when a source no longer exists.
+                // Refresh each touched directory once and check the destination
+                // against the already verified stage, without downloading it again.
                 $this->listings = [];
-                foreach (array_keys($deletes) as $path) {
-                    if ($this->entry($server, $repo, $path) !== null) {
+                foreach ($applied as $path => $change) {
+                    $entry = $this->entry($server, $repo, $path);
+                    $matches = $change['new'] === null
+                        ? $entry === null
+                        : $entry !== null && $this->regular($entry)
+                            && $this->wings->listedFileSize($entry) === $staged[$path]['bytes'];
+                    if (!$matches) {
                         throw new ModpackException("Wings did not apply [$path] with its verified content.");
                     }
                 }
@@ -540,7 +546,8 @@ final class ModpackDeployment
         return $this->inspect($server, $repo, $path)['sha256'];
     }
 
-    private function stage(Server $server, DaemonFileRepository $repo, string $directory, string $temp, string $path, array $item): string
+    /** @return array{sha256: string, bytes: int} */
+    private function stage(Server $server, DaemonFileRepository $repo, string $directory, string $temp, string $path, array $item): array
     {
         $expected = $item['hashes'];
         if ($item['sha256'] !== null) {
@@ -557,7 +564,7 @@ final class ModpackDeployment
                     $stream->close();
                 }
 
-                return $this->inspect($server, $repo, $directory.'/'.$temp, $expected, $item['size'], $jar)['sha256'];
+                return $this->inspect($server, $repo, $directory.'/'.$temp, $expected, $item['size'], $jar);
             } catch (Throwable $error) {
                 $this->wings->deleteQuietly($repo, $server, $directory, $temp);
                 throw $error;
@@ -577,7 +584,7 @@ final class ModpackDeployment
                     throw new ModpackException(trans('pelican-mod-manager::strings.modpacks.file_download_failed', ['path' => $path]), previous: $error);
                 }
 
-                return $this->inspect($server, $repo, $directory.'/'.$temp, $expected, $item['size'], $jar)['sha256'];
+                return $this->inspect($server, $repo, $directory.'/'.$temp, $expected, $item['size'], $jar);
             } catch (Throwable $error) {
                 $lastError = $error;
                 $this->wings->deleteQuietly($repo, $server, $directory, $temp);
@@ -590,6 +597,7 @@ final class ModpackDeployment
         throw $lastError ?? new ModpackException(trans('pelican-mod-manager::strings.modpacks.file_download_failed', ['path' => $path]));
     }
 
+    /** @return array{sha256: string, bytes: int} */
     private function inspect(Server $server, DaemonFileRepository $repo, string $path, array $expected = [], ?int $size = null, bool $archive = false): array
     {
         $stream = $this->wings->readStream($repo, $server, $path);
@@ -642,7 +650,7 @@ final class ModpackDeployment
                 }
             }
 
-            return $actual;
+            return ['sha256' => $actual['sha256'], 'bytes' => $bytes];
         } finally {
             $stream->close();
             if (is_resource($copy)) {

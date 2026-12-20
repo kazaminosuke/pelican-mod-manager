@@ -391,6 +391,29 @@ final class ModpackDeploymentTest extends TestCase
         self::assertSame(1, $preview['mods']['conflict']);
     }
 
+    public function test_wings_success_without_activation_aborts_update_and_restores_removals(): void
+    {
+        $wings = new DeploymentWings();
+        $store = new DeploymentInventory();
+        $service = new ModpackDeployment($wings, $store);
+        $server = new Server();
+        $repo = $this->createStub(DaemonFileRepository::class);
+        $guard = static fn () => null;
+
+        $service->run($server, $repo, $this->release('1'), ['mods/a.bin' => $this->file('old')], null, false, null, $guard);
+        $inventory = $store->data;
+        $wings->vanishBeforeMove = 'z.bin';
+        try {
+            $service->run($server, $repo, $this->release('2'), ['mods/z.bin' => $this->file('replacement')], null, false, 'backup', $guard);
+            self::fail('Missing activation must not commit the new inventory.');
+        } catch (ModpackException $error) {
+            self::assertStringContainsString('Wings did not apply [mods/z.bin]', $error->getMessage());
+        }
+
+        self::assertSame(['mods/a.bin' => 'old'], $wings->files);
+        self::assertSame($inventory, $store->data);
+    }
+
     public function test_deploy_verifies_staged_bytes_once_without_duplicate_post_move_downloads(): void
     {
         $wings = new DeploymentWings();
@@ -496,6 +519,8 @@ final class DeploymentWings extends WingsRemoteFilesystem
 
     public ?string $failMove = null;
 
+    public ?string $vanishBeforeMove = null;
+
     public function listDirectory(DaemonFileRepository $fileRepository, Server $server, string $directory): array
     {
         $prefix = $directory === '' ? '' : $directory.'/';
@@ -541,6 +566,12 @@ final class DeploymentWings extends WingsRemoteFilesystem
     {
         if ($this->failMove === $to) {
             throw new ModpackException('simulated move failure');
+        }
+        if ($this->vanishBeforeMove === $to) {
+            // Wings v1.0.0 returns success even if the source disappeared.
+            unset($this->files[$directory.'/'.$from]);
+
+            return;
         }
         $this->files[$directory.'/'.$to] = $this->files[$directory.'/'.$from];
         unset($this->files[$directory.'/'.$from]);
