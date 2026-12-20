@@ -7,8 +7,10 @@ use Illuminate\Cache\ArrayStore;
 use Illuminate\Cache\Repository as LaravelCacheRepository;
 use Illuminate\Config\Repository as LaravelConfigRepository;
 use Illuminate\Container\Container;
+use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Http\Client\Factory;
+use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Facade;
 use Illuminate\Support\Facades\Http;
@@ -16,6 +18,7 @@ use Kazaminosuke\ModManager\Contracts\SourceFetchExecutorInterface;
 use Kazaminosuke\ModManager\Enums\ModpackProvider;
 use Kazaminosuke\ModManager\Enums\ProjectType;
 use Kazaminosuke\ModManager\Exceptions\DownloadUnavailableException;
+use Kazaminosuke\ModManager\Exceptions\VersionSelectionException;
 use Kazaminosuke\ModManager\Services\InstalledOperationManager;
 use Kazaminosuke\ModManager\Services\ModpackCatalog;
 use Kazaminosuke\ModManager\Sources\AtlauncherModpackSource;
@@ -569,6 +572,52 @@ final class ModpackSearchTest extends TestCase
 
         self::assertSame('https://edge.forgecdn.net/server.zip', $source->modpackDownloadById('10', '9')['url']);
         self::assertNull($source->modpackDownloadById('10', '9'));
+    }
+
+    public function test_ftb_latest_action_reads_fresh_versions_instead_of_cached_summary(): void
+    {
+        $previousCache = app()->bound('cache') ? Cache::getFacadeRoot() : null;
+        Cache::swap(new LaravelCacheRepository(new ArrayStore()));
+        $handler = Mockery::mock(ExceptionHandler::class);
+        $handler->shouldReceive('report')->once()->with(Mockery::type(RequestException::class));
+        app()->instance(ExceptionHandler::class, $handler);
+        try {
+            $old = ['id' => 12169, 'name' => '1.0', 'released' => 1700000000];
+            $new = ['id' => 12170, 'name' => '1.1', 'released' => 1700000100];
+            Http::fake([
+                'https://api.feed-the-beast.com/v1/modpacks/public/modpack/18' => Http::sequence()
+                    ->push(['id' => 18, 'versions' => [$old]])
+                    ->push(['id' => 18, 'versions' => [$old, $new]])
+                    ->push([], 503),
+            ]);
+            $catalog = new ModpackCatalog(
+                new ModrinthSource($this->cache(new CapturingExecutor())),
+                new CurseForgeSource($this->cache(new CapturingExecutor())),
+                new FtbModpackSource(), new TechnicModpackSource(), new AtlauncherModpackSource(),
+            );
+
+            self::assertSame('12169', $catalog->versionList('ftb:18')[0]['id']);
+            self::assertSame('12169', $catalog->versionList('ftb:18')[0]['id']);
+            Http::assertSentCount(1);
+            self::assertSame('12170', $catalog->versionList('ftb:18', refresh: true)[0]['id']);
+            self::assertSame('12170', $catalog->versionList('ftb:18')[0]['id']);
+            Http::assertSentCount(2);
+
+            try {
+                $catalog->versionList('ftb:18', refresh: true);
+                self::fail('A failed refresh must not turn the old list into the current release selection.');
+            } catch (VersionSelectionException $e) {
+                self::assertSame(VersionSelectionException::UNAVAILABLE, $e->reason);
+            }
+            self::assertSame('12170', $catalog->versionList('ftb:18')[0]['id']);
+            Http::assertSentCount(3);
+        } finally {
+            if ($previousCache !== null) {
+                Cache::swap($previousCache);
+            } else {
+                Facade::clearResolvedInstance('cache');
+            }
+        }
     }
 
     private function cache(SourceFetchExecutorInterface $executor): SourceCache
