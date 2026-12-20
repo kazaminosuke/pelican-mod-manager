@@ -127,6 +127,16 @@ final class ModpackDeployment
             throw new ModpackException('Conflicting active files were preserved. Resolve the conflicts in the update preview before updating.');
         }
 
+        // Pair renamed releases by provider and project, not by filename.
+        $retiringProjects = [];
+        foreach ($plan as $path => $change) {
+            $project = $owned[$path]['project_id'] ?? null;
+            if ($change['action'] === 'delete' && $project !== null
+                && ($owned[$path]['provider'] ?? null) === ($release['provider'] ?? null)) {
+                $retiringProjects[$project] = true;
+            }
+        }
+
         $guard();
         $token = bin2hex(random_bytes(8));
         $staged = [];
@@ -145,8 +155,12 @@ final class ModpackDeployment
                 try {
                     $staged[$path] = ['temp' => $temp, ...$this->stage($server, $repo, $directory, $temp, $path, $target[$path])];
                 } catch (ModpackException $error) {
+                    // Skipping an optional download must not leave its previous release scheduled for deletion.
                     if (($target[$path]['required'] ?? true) || $target[$path]['open'] !== null) {
                         throw $error;
+                    }
+                    if (isset($retiringProjects[$target[$path]['project_id'] ?? ''])) {
+                        throw new ModpackException("Could not stage [$path]. The previously installed release was kept.", 0, $error);
                     }
                     $skippedOptional[$path] = true;
                     $plan[$path]['action'] = isset($owned[$path]) ? 'keep' : 'preserve';
