@@ -769,6 +769,46 @@ class InstalledOperationManagerTest extends TestCase
         self::assertTrue($leases->owns(42, ProjectType::Mod, $existingModToken));
     }
 
+    public function test_metadata_reset_does_not_start_when_one_queued_state_is_rejected(): void
+    {
+        $container = new Container();
+        $container->instance(ExceptionHandler::class, $this->createStub(ExceptionHandler::class));
+        Container::setInstance($container);
+        $store = new class extends ArrayStore
+        {
+            public bool $rejectModQueue = true;
+
+            public function put($key, $value, $seconds)
+            {
+                if ($this->rejectModQueue && $key === 'mod_manager_operation:v1:42:mod:scan'
+                    && ($value['status'] ?? null) === InstalledOperationState::STATUS_QUEUED) {
+                    return false;
+                }
+
+                return parent::put($key, $value, $seconds);
+            }
+        };
+        $cache = new Repository($store);
+        $leases = new InstalledOperationLease($cache);
+        $runner = PluginBackgroundRunner::fake();
+        $manager = new InstalledOperationManager($cache, new LaravelConfigRepository(), $leases, $runner);
+        $types = [ProjectType::Mod, ProjectType::Datapack];
+
+        $rejected = $manager->dispatchMetadataReset(42, $types, actorUserId: 7);
+        self::assertFalse($rejected['dispatched']);
+        self::assertSame('dispatch_failed', $rejected['reason']);
+        self::assertSame([], $runner->spawned);
+        foreach ($types as $type) {
+            self::assertFalse($leases->isHeld(42, $type));
+            self::assertSame(InstalledOperationState::STATUS_FAILED,
+                $manager->state(42, $type, InstalledOperationManager::OPERATION_SCAN)?->status);
+        }
+
+        $store->rejectModQueue = false;
+        self::assertTrue($manager->dispatchMetadataReset(42, $types, actorUserId: 7)['dispatched']);
+        self::assertCount(1, $runner->spawned);
+    }
+
     public function test_metadata_reset_starts_one_process_with_every_exact_lease_token(): void
     {
         $cache = new Repository(new ArrayStore());

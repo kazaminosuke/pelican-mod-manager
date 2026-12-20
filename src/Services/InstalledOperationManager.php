@@ -1270,11 +1270,15 @@ final class InstalledOperationManager
 
         try {
             foreach ($types as $typeValue => $type) {
-                $states[$typeValue] = $this->queue($serverId, $type, self::OPERATION_SCAN, [
+                $queued = InstalledOperationState::queued(self::OPERATION_SCAN, $serverId, $type, [
                     'force' => true,
                     'metadata_reset' => true,
                     'actor_user_id' => $actorUserId,
                 ]);
+                if (!$this->persistState($queued)) {
+                    throw new \RuntimeException('Unable to save the queued metadata-reset state.');
+                }
+                $states[$typeValue] = $queued;
             }
 
             if (!$this->runner->run(
