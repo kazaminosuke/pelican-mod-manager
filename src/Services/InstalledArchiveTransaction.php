@@ -96,6 +96,16 @@ class InstalledArchiveTransaction
         }
         $previousWasBackedUp = $oldFilename !== null && $oldFilename === $backupOriginalFilename;
 
+        // A deletion of a missing exact filename succeeds on Wings. If the
+        // old JAR was renamed outside the manager, don't report a successful
+        // update while both old and new JARs remain loadable.
+        if ($oldFilename !== null && strcasecmp($oldFilename, $newFilename) !== 0) {
+            $previous = $this->wings->findListedFile($fileRepository, $server, $folder, $oldFilename);
+            if ($previous !== null && ($previous['name'] ?? null) !== $oldFilename) {
+                throw new Exception('The installed archive filename has changed. Rescan installed files before updating.');
+            }
+        }
+
         set_time_limit(WingsRemoteFilesystem::FOREGROUND_PULL_TIMEOUT_SECONDS);
 
         // A bulk update should pay for one later reconciliation, not two

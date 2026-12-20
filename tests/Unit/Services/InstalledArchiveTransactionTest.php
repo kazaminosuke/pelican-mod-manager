@@ -167,7 +167,7 @@ class InstalledArchiveTransactionTest extends TestCase
         );
 
         self::assertSame(
-            ['list', 'foreground_pull', 'list', 'rename', 'list', 'metadata', 'delete'],
+            ['list', 'list', 'foreground_pull', 'list', 'rename', 'list', 'metadata', 'delete'],
             $wings->events,
         );
         self::assertSame(['sodium-old.jar'], $wings->deletedFilenames);
@@ -257,6 +257,28 @@ class InstalledArchiveTransactionTest extends TestCase
         self::assertSame($wings->renames[0]['to'], $wings->renames[2]['from']);
         self::assertContains('sodium.jar', $wings->quietlyDeletedFilenames);
         self::assertSame([], $wings->scanResultChanges);
+    }
+
+    public function test_update_refuses_to_leave_an_externally_case_renamed_archive_loaded(): void
+    {
+        $wings = new RecordingWingsRemoteFilesystem();
+        $wings->existingFilenames = ['Sodium-old.jar'];
+        $installed = $this->installed('sodium-old.jar');
+        $transaction = new InstalledArchiveTransaction($this->projects($wings, saved: true, installedMods: [$installed]), $wings);
+
+        try {
+            $transaction->installOrUpdate(
+                $this->server(), Mockery::mock(DaemonFileRepository::class), ProjectType::Mod,
+                $this->record(), $this->version(), $this->primaryFile(), $installed,
+            );
+            self::fail('The old archive is still loadable with a different exact name.');
+        } catch (Exception $exception) {
+            self::assertStringContainsString('Rescan installed files', $exception->getMessage());
+        }
+
+        self::assertFalse($wings->pulledInForeground);
+        self::assertSame([], $wings->committedFilenames);
+        self::assertSame(['Sodium-old.jar'], $wings->existingFilenames);
     }
 
     public function test_case_only_update_does_not_overwrite_a_second_matching_archive(): void
