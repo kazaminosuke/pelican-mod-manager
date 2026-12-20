@@ -6,8 +6,11 @@ use App\Models\Server;
 use App\Repositories\Daemon\DaemonFileRepository;
 use Exception;
 use Illuminate\Contracts\Debug\ExceptionHandler;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\RequestException;
 use Kazaminosuke\ModManager\Enums\ProjectSourceKey;
 use Kazaminosuke\ModManager\Enums\ProjectType;
+use Kazaminosuke\ModManager\Exceptions\ProjectDownloadFailedException;
 use Kazaminosuke\ModManager\Support\ArchiveSignature;
 use Kazaminosuke\ModManager\Support\InstalledMetadataDocument;
 use Kazaminosuke\ModManager\Support\InstalledMetadataReadStatus;
@@ -50,6 +53,7 @@ class InstalledArchiveTransaction
         ?InstalledMetadataWriteSession $metadataSession = null,
         ?StreamInterface $verifiedUpload = null,
     ): void {
+        $startedAt = hrtime(true);
         if (!$type->usesArchiveMetadata()) {
             throw new Exception('Resource packs must use the dedicated direct URL and SHA-1 transaction.');
         }
@@ -123,7 +127,23 @@ class InstalledArchiveTransaction
                 $stat = [];
             } else {
                 $url = $this->requiredString($primaryFile, 'url');
-                $stat = $this->wings->pullForeground($fileRepository, $server, $url, $folder, $tempFilename);
+                for ($attempt = 0; ; $attempt++) {
+                    try {
+                        $stat = $this->wings->pullForeground($fileRepository, $server, $url, $folder, $tempFilename);
+                        break;
+                    } catch (ConnectionException|RequestException $error) {
+                        // Keep the full second pull inside the existing operation lease.
+                        if ($attempt > 0 || hrtime(true) - $startedAt > 60_000_000_000
+                            || !WingsRemoteFilesystem::isTransientTransferFailure($error)) {
+                            throw new ProjectDownloadFailedException($url, $error);
+                        }
+
+                        // A lost response can leave the old pull writing in place.
+                        // Never verify or activate that same path during a retry.
+                        $this->wings->deleteQuietly($fileRepository, $server, $folder, $tempFilename);
+                        $tempFilename = $this->uniqueHiddenName('pull');
+                    }
+                }
             }
             $listed = $this->assertCompletedPull($fileRepository, $server, $folder, $tempFilename, $stat, $expectedSize);
             if ($backupOriginalFilename !== null) {

@@ -5,6 +5,7 @@ namespace Kazaminosuke\ModManager\Support;
 use App\Models\Server;
 use App\Repositories\Daemon\DaemonFileRepository;
 use Exception;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\RequestException;
 use Psr\Http\Message\StreamInterface;
 
@@ -56,6 +57,13 @@ class WingsRemoteFilesystem
         $stat = $response->json();
 
         return is_array($stat) ? $stat : [];
+    }
+
+    public static function isTransientTransferFailure(ConnectionException|RequestException $error): bool
+    {
+        // Do not immediately retry a rate limit or a permanent rejection.
+        return $error instanceof ConnectionException
+            || in_array($error->response->status(), [408, 500, 502, 503, 504], true);
     }
 
     public function move(

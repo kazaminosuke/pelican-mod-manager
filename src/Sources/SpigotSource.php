@@ -1655,7 +1655,7 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
         }
 
         if ($probe === 'rate_limited') {
-            return $this->withoutDownloadUrl($version, DownloadUnavailableException::RATE_LIMITED);
+            return $this->withoutDownloadUrl($version + ['manual_download_url' => $officialUrl], DownloadUnavailableException::RATE_LIMITED);
         }
 
         // This documented endpoint normally redirects to SpigotMC. Accept a
