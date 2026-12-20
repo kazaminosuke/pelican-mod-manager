@@ -280,40 +280,41 @@ final class ModpackInstaller
             $key = "{$file->projectId}/{$file->fileId}";
             $dependency = $dependencies[$key];
             $path = $dependency->filename === null ? null : 'mods/'.$dependency->filename;
-            if ($path !== null) {
-                $target = strtolower($path);
-                if (isset($targets[$target])) {
-                    if ($targets[$target] === $key && !isset($missing[$key])) {
-                        continue;
-                    }
-                    if ($targets[$target] !== $key) {
-                        throw new ModpackException("CurseForge dependencies target the same file [$path].");
-                    }
-                }
-                $targets[$target] = $key;
-            }
-            if ($dependency->url !== null && $path !== null) {
-                $resolved[] = $file->withDownload($path, $dependency->url, $dependency->size, $dependency->hashes);
-
-                continue;
-            }
-
+            $snapshot = null;
             try {
                 if ($path === null) {
                     throw new CurseForgeManualFileException($dependency, $dependency->reason ?? 'metadata_missing');
                 }
-                if ($dependency->canUpload()) {
-                    $uploads ??= $this->manualFiles->uploads($server, $repository);
+                if ($dependency->url !== null) {
+                    $resolvedFile = $file->withDownload($path, $dependency->url, $dependency->size, $dependency->hashes);
+                } else {
+                    if ($dependency->canUpload()) {
+                        $uploads ??= $this->manualFiles->uploads($server, $repository);
+                    }
+                    $snapshot = $this->manualFiles->verifiedSnapshot($server, $repository, $dependency, $remainingBytes, $uploads);
+                    $resolvedFile = $file->withPath($path, $snapshot->getSize(), $dependency->hashes);
                 }
-                $snapshot = $this->manualFiles->verifiedSnapshot($server, $repository, $dependency, $remainingBytes, $uploads);
-                $staged[$path] = $snapshot;
-                $remainingBytes -= $snapshot->getSize() ?? 0;
-                $resolved[] = $file->withPath($path, $snapshot->getSize(), $dependency->hashes);
             } catch (CurseForgeManualFileException $exception) {
                 $missing[$key] = $dependency->details($file->required || ($missing[$key]['required'] ?? false), $exception->reason);
                 $requiredMissing = $requiredMissing || $file->required;
                 $warnings[] = "unavailable:$key:{$exception->reason}";
+
+                continue;
             }
+
+            // Files skipped for lack of a download or verified upload do
+            // not occupy a destination. Two usable files still cannot share it.
+            $target = strtolower($path);
+            if (isset($targets[$target])) {
+                $snapshot?->close();
+                throw new ModpackException("CurseForge dependencies target the same file [$path].");
+            }
+            $targets[$target] = true;
+            if ($snapshot !== null) {
+                $staged[$path] = $snapshot;
+                $remainingBytes -= $snapshot->getSize() ?? 0;
+            }
+            $resolved[] = $resolvedFile;
         }
 
         if ($requiredMissing) {
