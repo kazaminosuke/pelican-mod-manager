@@ -122,6 +122,7 @@ class InstalledArchiveTransaction
         $activationUncertain = false;
 
         try {
+            $url = null;
             if ($verifiedUpload !== null) {
                 $this->wings->putStream($fileRepository, $server, $folder.'/'.$tempFilename, $verifiedUpload);
                 $stat = [];
@@ -145,7 +146,20 @@ class InstalledArchiveTransaction
                     }
                 }
             }
-            $listed = $this->assertCompletedPull($fileRepository, $server, $folder, $tempFilename, $stat, $expectedSize);
+            for ($attempt = 0; ; $attempt++) {
+                try {
+                    $listed = $this->assertCompletedPull($fileRepository, $server, $folder, $tempFilename, $stat, $expectedSize);
+                    break;
+                } catch (ConnectionException|RequestException $error) {
+                    if ($url === null) {
+                        throw $error;
+                    }
+                    if ($attempt > 0 || !WingsRemoteFilesystem::isTransientTransferFailure($error)) {
+                        throw new ProjectDownloadFailedException($url, $error);
+                    }
+                    // Only repeat the read; Wings already completed the transfer.
+                }
+            }
             if ($backupOriginalFilename !== null) {
                 // Remember the intended backup before making the request:
                 // Wings might complete the rename but lose its response.
