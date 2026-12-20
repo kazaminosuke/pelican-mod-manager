@@ -9,6 +9,8 @@ use Illuminate\Cache\ArrayStore;
 use Illuminate\Cache\Repository as CacheRepository;
 use Illuminate\Config\Repository as ConfigRepository;
 use Illuminate\Container\Container;
+use Illuminate\Contracts\Debug\ExceptionHandler;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Facade;
 use Kazaminosuke\ModManager\Contracts\ProjectSourceInterface;
 use Kazaminosuke\ModManager\Enums\ProjectSourceKey;
@@ -353,6 +355,30 @@ final class InstalledScanRevalidationTest extends TestCase
         $service->applyFileChangeToScanResult($server, ProjectType::Mod, 'sodium.jar', null);
 
         self::assertNull($this->cache->get($service->getHashScanCacheKey($server, ProjectType::Mod)));
+    }
+
+    public function test_scan_cache_outage_does_not_surface_as_a_managed_mutation_failure(): void
+    {
+        $service = $this->scriptedService([]);
+        $server = $this->server();
+        $key = $service->getHashScanCacheKey($server, ProjectType::Mod);
+        $failure = new \RuntimeException('Scan cache unavailable');
+        $cache = Mockery::mock(CacheRepository::class);
+        $cache->shouldReceive('get')->with($key)->once()->andThrow($failure);
+        $forgotten = [];
+        $cache->shouldReceive('forget')->with($key)->once()->andReturnUsing(function (string $cacheKey) use (&$forgotten): bool {
+            $forgotten[] = $cacheKey;
+
+            return true;
+        });
+        Cache::swap($cache);
+        $handler = Mockery::mock(ExceptionHandler::class);
+        $handler->shouldReceive('report')->with($failure)->once();
+        Container::getInstance()->instance(ExceptionHandler::class, $handler);
+
+        $service->applyFileChangeToScanResult($server, ProjectType::Mod, 'sodium.jar', null);
+
+        self::assertSame([$key], $forgotten);
     }
 
     public function test_fresh_result_is_reused_and_a_stale_one_is_revalidated(): void
