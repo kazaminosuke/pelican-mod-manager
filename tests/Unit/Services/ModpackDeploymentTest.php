@@ -391,6 +391,34 @@ final class ModpackDeploymentTest extends TestCase
         self::assertSame(1, $preview['mods']['conflict']);
     }
 
+    public function test_stale_individual_metadata_does_not_block_a_pack_after_the_old_mod_was_removed(): void
+    {
+        $wings = new DeploymentWings();
+        $wings->files['mods/.pelican-mod-manager.json'] = json_encode([
+            'installed_mods' => [[
+                'filename' => 'jei-old.jar',
+                'managed_by' => 'catalog',
+                'source' => 'curseforge',
+                'project_id' => '238222',
+            ]],
+        ], JSON_THROW_ON_ERROR);
+        $store = new DeploymentInventory();
+        $service = new ModpackDeployment($wings, $store);
+        $server = new Server();
+        $repo = $this->createStub(DaemonFileRepository::class);
+        $guard = static fn () => null;
+        $release = $this->release('2');
+        $target = ['mods/jei-new.jar' => [...$this->file("PK\x03\x04pack-jei"), 'project_id' => '238222']];
+
+        $preview = $service->run($server, $repo, $release, $target, null, true, null, $guard);
+        self::assertSame([], $preview['blocking_conflicts']);
+        self::assertSame('add', $preview['paths']['mods/jei-new.jar']);
+        $service->run($server, $repo, $release, $target, $preview['digest'], false, 'backup', $guard);
+        self::assertArrayNotHasKey('mods/jei-old.jar', $wings->files);
+        self::assertSame("PK\x03\x04pack-jei", $wings->files['mods/jei-new.jar']);
+        self::assertSame('2', $store->data['inventory']['version_id']);
+    }
+
     public function test_wings_success_without_activation_aborts_update_and_restores_removals(): void
     {
         $wings = new DeploymentWings();
