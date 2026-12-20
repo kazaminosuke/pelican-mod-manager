@@ -190,6 +190,30 @@ resource-pack-sha1={$sha1}
         );
     }
 
+    public function test_resource_pack_removal_keeps_externally_changed_settings(): void
+    {
+        $server = new Server();
+        $repository = Mockery::mock(DaemonFileRepository::class);
+        $repository->shouldReceive('setServer')->with($server)->andReturnSelf();
+        $repository->shouldReceive('getContent')->with(ResourcePackService::METADATA_FILENAME)->andReturn($this->installedPack());
+        $repository->shouldReceive('getContent')->with('server.properties')->once()
+            ->andReturn("resource-pack=https://example.test/other.zip\nresource-pack-sha1=".str_repeat('a', 40)."\n");
+        $repository->shouldNotReceive('putContent', 'deleteFiles');
+
+        $this->expectExceptionMessage('The active resource pack has changed.');
+        (new ResourcePackService())->uninstall($server, $repository, 'modrinth', 'pack-id');
+    }
+
+    private function installedPack(): string
+    {
+        return json_encode([
+            'schema_version' => 1, 'source' => 'modrinth', 'project_id' => 'pack-id', 'project_slug' => 'pack',
+            'project_title' => 'Pack', 'version_id' => 'v1', 'version_number' => '1',
+            'filename' => 'old.zip', 'url' => 'https://example.test/old.zip', 'sha1' => str_repeat('a', 40),
+            'installed_at' => '2026-07-01T00:00:00Z',
+        ], JSON_THROW_ON_ERROR);
+    }
+
     public function test_failed_metadata_delete_restores_the_original_server_properties(): void
     {
         $server = new Server();
@@ -197,7 +221,8 @@ resource-pack-sha1={$sha1}
         $ok = new Response(new PsrResponse(204));
         $old = "motd=Keep this\nresource-pack=https://example.test/old.zip\nresource-pack-sha1=".str_repeat('a', 40)."\n";
 
-        $repository->shouldReceive('setServer')->once()->with($server)->andReturnSelf();
+        $repository->shouldReceive('setServer')->twice()->with($server)->andReturnSelf();
+        $repository->shouldReceive('getContent')->once()->with(ResourcePackService::METADATA_FILENAME)->andReturn($this->installedPack());
         $repository->shouldReceive('getContent')->once()->with('server.properties')->andReturn($old);
         $repository->shouldReceive('putContent')->once()->ordered()->with('server.properties', Mockery::on(
             fn (string $content): bool => str_contains($content, 'motd=Keep this')
@@ -210,7 +235,7 @@ resource-pack-sha1={$sha1}
         $this->expectException(\Exception::class);
         $this->expectExceptionMessage(ResourcePackService::METADATA_FILENAME);
 
-        (new ResourcePackService())->uninstall($server, $repository);
+        (new ResourcePackService())->uninstall($server, $repository, 'modrinth', 'pack-id');
     }
 
     public function test_invalid_resource_pack_hash_is_rejected_before_any_wings_request(): void
