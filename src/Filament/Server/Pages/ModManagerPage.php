@@ -365,6 +365,8 @@ class ModManagerPage extends Page implements HasTable
     #[Locked]
     public ?string $datapackWorldName = null;
 
+    protected bool $datapackWorldReadFailed = false;
+
     protected static string|\BackedEnum|null $navigationIcon = 'tabler-packages';
 
     protected static ?string $slug = 'mod-manager';
@@ -2076,10 +2078,17 @@ class ModManagerPage extends Page implements HasTable
         return $this->pendingLatestVersionKeys !== [];
     }
 
-    protected function getCachedDatapackWorldName(Server $server, DaemonFileRepository $fileRepository): string
+    protected function getCachedDatapackWorldName(Server $server, DaemonFileRepository $fileRepository): ?string
     {
-        if ($this->datapackWorldName === null) {
-            $this->datapackWorldName = ModManager::getDatapackWorldName($server, $fileRepository);
+        if ($this->datapackWorldName === null && !$this->datapackWorldReadFailed) {
+            try {
+                $this->datapackWorldName = ModManager::getDatapackWorldName($server, $fileRepository);
+            } catch (Exception $exception) {
+                // A transient read should not break the page or open a
+                // guessed world. Retry on the next Livewire request.
+                $this->datapackWorldReadFailed = true;
+                report($exception);
+            }
         }
 
         return $this->datapackWorldName;
@@ -2093,9 +2102,11 @@ class ModManagerPage extends Page implements HasTable
         Server $server,
         DaemonFileRepository $fileRepository,
         ProjectType $type,
-    ): string {
+    ): ?string {
         if ($type === ProjectType::Datapack) {
-            return $this->getCachedDatapackWorldName($server, $fileRepository).'/datapacks';
+            $world = $this->getCachedDatapackWorldName($server, $fileRepository);
+
+            return $world === null ? null : $world.'/datapacks';
         }
 
         return ModManager::getProjectFolder($server, $fileRepository, $type);
@@ -4546,8 +4557,8 @@ class ModManagerPage extends Page implements HasTable
                 ->label(fn () => trans('pelican-mod-manager::strings.page.open_folder', ['folder' => $folder]))
                 ->tooltip(fn () => trans('pelican-mod-manager::strings.page.open_folder', ['folder' => $folder]))
                 ->icon('tabler-folder-open')
-                ->url(fn () => ListFiles::getUrl(['path' => $folder]), true)
-                ->visible(fn () => $type !== ProjectType::ResourcePack),
+                ->url(fn () => $folder === null ? null : ListFiles::getUrl(['path' => $folder]), true)
+                ->visible(fn () => $folder !== null && $type !== ProjectType::ResourcePack),
             Action::make('track_github_repo')
                 ->label(trans('pelican-mod-manager::strings.actions.track_github_repo'))
                 ->icon('tabler-brand-github')
@@ -5117,7 +5128,8 @@ class ModManagerPage extends Page implements HasTable
                         ...($type === ProjectType::Datapack ? [
                             TextEntry::make('world')
                                 ->label(trans('pelican-mod-manager::strings.page.world'))
-                                ->state(fn (DaemonFileRepository $fileRepository) => $this->getCachedDatapackWorldName($server, $fileRepository))
+                                ->state(fn (DaemonFileRepository $fileRepository) => $this->getCachedDatapackWorldName($server, $fileRepository)
+                                    ?? trans('pelican-mod-manager::strings.page.unknown'))
                                 ->badge()
                                 ->size(TextSize::Large),
                         ] : []),

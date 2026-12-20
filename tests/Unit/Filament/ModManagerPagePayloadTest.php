@@ -4,8 +4,11 @@ namespace Kazaminosuke\ModManager\Tests\Unit\Filament;
 
 use App\Models\Server;
 use App\Repositories\Daemon\DaemonFileRepository;
+use GuzzleHttp\Psr7\Response;
 use Illuminate\Config\Repository as LaravelConfigRepository;
 use Illuminate\Container\Container;
+use Illuminate\Contracts\Debug\ExceptionHandler;
+use Illuminate\Http\Client\RequestException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Facade;
 use Illuminate\Translation\ArrayLoader;
@@ -16,6 +19,7 @@ use Kazaminosuke\ModManager\Enums\ProjectOperation;
 use Kazaminosuke\ModManager\Enums\ProjectSourceKey;
 use Kazaminosuke\ModManager\Enums\ProjectType;
 use Kazaminosuke\ModManager\Filament\Server\Pages\ModManagerPage;
+use Kazaminosuke\ModManager\Repositories\InstalledMetadataRepository;
 use Kazaminosuke\ModManager\Repositories\ServerModManagerSettingRepository;
 use Kazaminosuke\ModManager\Services\InstalledOperationManager;
 use Kazaminosuke\ModManager\Services\InstalledProjectService;
@@ -24,6 +28,7 @@ use Kazaminosuke\ModManager\Support\InstalledMetadataReadResult;
 use Kazaminosuke\ModManager\Support\InstalledMetadataReadStatus;
 use Kazaminosuke\ModManager\Support\InstalledOperationState;
 use Kazaminosuke\ModManager\Support\InstalledScanResult;
+use Kazaminosuke\ModManager\Support\ProjectSourceRegistry;
 use Kazaminosuke\ModManager\Support\ServerModManagerSettings;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\Url;
@@ -104,7 +109,7 @@ final class TestableModManagerPage extends ModManagerPage
         return $this->shouldSkipInstalledOperationPollRender($previousOperation, $state);
     }
 
-    public function displayProjectFolderForTest(Server $server, DaemonFileRepository $fileRepository, ProjectType $type): string
+    public function displayProjectFolderForTest(Server $server, DaemonFileRepository $fileRepository, ProjectType $type): ?string
     {
         return $this->getDisplayProjectFolder($server, $fileRepository, $type);
     }
@@ -325,6 +330,44 @@ class ModManagerPagePayloadTest extends TestCase
             'custom-world/datapacks',
             $page->displayProjectFolderForTest(new Server(), $fileRepository, ProjectType::Datapack),
         );
+    }
+
+    public function test_datapack_header_handles_unavailable_world_and_uninstall_stops_before_delete(): void
+    {
+        $previousContainer = Container::getInstance();
+        $previousFacadeApplication = Facade::getFacadeApplication();
+        $container = new Container();
+        $metadata = Mockery::mock(InstalledMetadataRepository::class);
+        $metadata->shouldNotReceive('read');
+        $service = new InstalledProjectService(Mockery::mock(ProjectSourceRegistry::class), $metadata);
+        $server = new Server();
+        $files = Mockery::mock(DaemonFileRepository::class);
+        $files->shouldNotReceive('deleteFiles');
+        $files->shouldReceive('setServer')->with($server)->twice()->andReturnSelf();
+        $httpFailure = new RequestException(
+            new \Illuminate\Http\Client\Response(new Response(503)),
+        );
+        $files->shouldReceive('getContent')->with('server.properties')->twice()->andThrow($httpFailure);
+        $handler = Mockery::mock(ExceptionHandler::class);
+        $handler->shouldReceive('report')->with(Mockery::on(fn (\Exception $error): bool => $error->getPrevious() === $httpFailure))->once();
+        $container->instance(InstalledProjectService::class, $service);
+        $container->instance(ExceptionHandler::class, $handler);
+        Container::setInstance($container);
+        Facade::setFacadeApplication($container);
+
+        try {
+            $page = new TestableModManagerPage();
+            self::assertNull($page->displayProjectFolderForTest($server, $files, ProjectType::Datapack));
+            self::assertNull($page->displayProjectFolderForTest($server, $files, ProjectType::Datapack));
+
+            $this->expectExceptionMessage('Unable to verify installed project metadata');
+            $uninstall = new \ReflectionMethod(ModManagerPage::class, 'performUninstall');
+            $uninstall->invoke($page, $server, $files, ['untracked' => true, 'title' => 'test.zip'], ProjectType::Datapack);
+        } finally {
+            Facade::clearResolvedInstance(InstalledProjectService::class);
+            Container::setInstance($previousContainer);
+            Facade::setFacadeApplication($previousFacadeApplication);
+        }
     }
 
     public function test_cached_installed_tab_badge_reads_current_scan_count(): void

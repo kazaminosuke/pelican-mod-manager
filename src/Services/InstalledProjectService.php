@@ -8,6 +8,7 @@ use Closure;
 use Exception;
 use GuzzleHttp\Promise\Utils as PromiseUtils;
 use GuzzleHttp\Utils as HttpUtils;
+use Illuminate\Contracts\Filesystem\FileNotFoundException;
 use Illuminate\Http\Client\Promises\LazyPromise;
 use Illuminate\Http\Client\Response as HttpClientResponse;
 use Illuminate\Support\Facades\Cache;
@@ -475,8 +476,10 @@ class InstalledProjectService
     {
         try {
             $content = $fileRepository->setServer($server)->getContent('server.properties');
-        } catch (Exception $exception) {
+        } catch (FileNotFoundException) {
             return null;
+        } catch (Exception $exception) {
+            throw new Exception('Unable to read the datapack world from server.properties.', previous: $exception);
         }
 
         if (empty($content)) {
