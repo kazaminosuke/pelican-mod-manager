@@ -67,7 +67,15 @@ final class AtlauncherModpackSource
      */
     public function versions(string $safeName): array
     {
-        $pack = $this->fetch($safeName);
+        return $this->versionsFromPack($this->fetch($safeName));
+    }
+
+    /**
+     * @param  array<string, mixed>  $pack
+     * @return list<array{id: string, label: string, minecraft: ?string}>
+     */
+    private function versionsFromPack(array $pack): array
+    {
         $versions = [];
         foreach (is_array($pack['versions'] ?? null) ? $pack['versions'] : [] as $version) {
             if (!is_array($version)) {
@@ -104,7 +112,7 @@ final class AtlauncherModpackSource
 
         $minecraft = null;
         $selected = null;
-        foreach ($this->versions($safeName) as $version) {
+        foreach ($this->versionsFromPack($pack) as $version) {
             if ($versionId === null || $versionId === '' || $version['id'] === $versionId) {
                 $selected = $version;
                 $minecraft = $version['minecraft'];
