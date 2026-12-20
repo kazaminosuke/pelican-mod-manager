@@ -243,17 +243,30 @@ class InstalledProjectService
         bool $addedExisted = false,
     ): void {
         $cacheKey = $this->getHashScanCacheKey($server, $type);
-        $cached = InstalledScanResult::fromCache(Cache::get($cacheKey));
+        try {
+            $cached = InstalledScanResult::fromCache(Cache::get($cacheKey));
+            if ($cached === null) {
+                return;
+            }
 
-        if ($cached === null) {
-            return;
+            if (Cache::put(
+                $cacheKey,
+                $cached->withFileChange($addedFilename, $removedFilename, $addedExisted)->toCachePayload(),
+                now()->addDays(self::HASH_SCAN_CACHE_DAYS),
+            )) {
+                return;
+            }
+        } catch (Throwable $exception) {
+            report($exception);
         }
 
-        Cache::put(
-            $cacheKey,
-            $cached->withFileChange($addedFilename, $removedFilename, $addedExisted)->toCachePayload(),
-            now()->addDays(self::HASH_SCAN_CACHE_DAYS),
-        );
+        // A scan snapshot is expendable. Do not report the completed Wings
+        // mutation as failed, and invalidate the stale entry if possible.
+        try {
+            Cache::forget($cacheKey);
+        } catch (Throwable $exception) {
+            report($exception);
+        }
     }
 
     /**

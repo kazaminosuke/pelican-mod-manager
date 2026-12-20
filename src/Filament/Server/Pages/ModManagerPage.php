@@ -2455,17 +2455,17 @@ class ModManagerPage extends Page implements HasTable
             ->deleteFiles('/', [$folder.'/'.$safeFilename])
             ->throw();
 
+        $metadataRemoved = true;
+        if (!empty($record['project_id'])) {
+            $metadataRemoved = ModManager::removeModMetadata($server, $fileRepository, $record['project_id'], $type, $sourceKey);
+        }
+
         // Reflect only the removed file; this runs under the operation lease.
         ModManager::applyFileChangeToScanResult($server, $type, null, $safeFilename);
         $this->refreshInstalledScanDataReady();
         $this->unknownFiles = array_values(
             array_filter($this->unknownFiles, fn (string $filename) => strtolower($filename) !== strtolower($safeFilename))
         );
-
-        $metadataRemoved = true;
-        if (!empty($record['project_id'])) {
-            $metadataRemoved = ModManager::removeModMetadata($server, $fileRepository, $record['project_id'], $type, $sourceKey);
-        }
 
         if (!$metadataRemoved) {
             Log::warning('Failed to remove mod metadata after successful file deletion', [
