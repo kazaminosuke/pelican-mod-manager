@@ -15,6 +15,7 @@ use Kazaminosuke\ModManager\Sources\CurseForgeSource;
 use Kazaminosuke\ModManager\Support\CurseForgeFile;
 use Kazaminosuke\ModManager\Support\WingsRemoteFilesystem;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\StreamInterface;
 use ZipArchive;
@@ -393,7 +394,10 @@ final class ModpackDeploymentTest extends TestCase
         self::assertSame('2', $store->data['inventory']['files'][$newPath]['file_id']);
     }
 
-    public function test_mirror_fallback_recovers_from_wrong_primary_file_and_optional_failures_skip_cleanly(): void
+    #[TestWith([false, false])]
+    #[TestWith([true, false])]
+    #[TestWith([true, true])]
+    public function test_staged_download_failure_skips_only_an_optional_file(bool $verifyTimeout, bool $required): void
     {
         $wings = new DeploymentWings();
         $store = new DeploymentInventory();
@@ -409,8 +413,13 @@ final class ModpackDeploymentTest extends TestCase
 
         $wings->downloadFiles[$primaryUrl] = $wrongMod;
         $wings->downloadFiles[$mirrorUrl] = $expectedMod;
-        $wings->missingDownload = $brokenOptionalUrl;
-        $wings->downloadFiles[$brokenOptionalUrl] = "PK\x03\x04unused";
+        $optionalContents = "PK\x03\x04unused";
+        $wings->downloadFiles[$brokenOptionalUrl] = $optionalContents;
+        if ($verifyTimeout) {
+            $wings->verificationTimeoutContents = $optionalContents;
+        } else {
+            $wings->missingDownload = $brokenOptionalUrl;
+        }
 
         $target = [
             'mods/rftools.jar' => [
@@ -435,13 +444,26 @@ final class ModpackDeploymentTest extends TestCase
                 'open' => null,
                 'url' => $brokenOptionalUrl,
                 'fallback_urls' => [],
-                'required' => false,
+                'required' => $required,
             ],
         ];
 
+        if ($required) {
+            $this->expectException(ModpackException::class);
+            $this->expectExceptionMessage('Failed to read [mods/optional.jar].');
+            try {
+                $service->run($server, $repo, $this->release('1'), $target, null, false, null, static fn () => null);
+            } finally {
+                self::assertSame([], $wings->files, 'Even the successfully staged mirror is not activated.');
+                self::assertNull($store->data['inventory']);
+            }
+
+            return;
+        }
+
         $result = $service->run($server, $repo, $this->release('1'), $target, null, false, null, static fn () => null);
         self::assertSame($expectedMod, $wings->files['mods/rftools.jar']);
-        self::assertArrayNotHasKey('mods/optional.jar', $wings->files);
+        self::assertSame(['mods/rftools.jar' => $expectedMod], $wings->files);
         self::assertSame(['unavailable-optional:mods/optional.jar'], $result['warnings']);
         self::assertArrayHasKey('mods/rftools.jar', $store->data['inventory']['files']);
         self::assertArrayNotHasKey('mods/optional.jar', $store->data['inventory']['files']);
@@ -622,6 +644,8 @@ final class DeploymentWings extends WingsRemoteFilesystem
 
     public ?string $interruptedDownload = null;
 
+    public ?string $verificationTimeoutContents = null;
+
     public function pullForeground(DaemonFileRepository $fileRepository, Server $server, string $url, string $directory, string $filename): array
     {
         $bytes = $this->downloadFiles[$url];
@@ -668,6 +692,10 @@ final class DeploymentWings extends WingsRemoteFilesystem
         $this->reads++;
         if (!isset($this->files[$path])) {
             throw new ModpackException("Missing file $path");
+        }
+
+        if ($this->files[$path] === $this->verificationTimeoutContents) {
+            throw new ConnectionException('simulated Wings read timeout while verifying a staged download');
         }
 
         return Utils::streamFor($this->files[$path]);
