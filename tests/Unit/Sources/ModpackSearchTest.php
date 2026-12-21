@@ -393,6 +393,28 @@ final class ModpackSearchTest extends TestCase
         Http::assertSentCount(1);
     }
 
+    #[TestWith(['{"status":"success","packs":{}}', true])]
+    #[TestWith(['{"status":"success","packs":[]}', false])]
+    public function test_ftb_catalog_requires_a_json_array_even_when_no_packs_are_present(string $body, bool $error): void
+    {
+        app()->instance(ExceptionHandler::class, $this->createStub(ExceptionHandler::class));
+        Http::preventStrayRequests();
+        Http::fake([
+            'api.feed-the-beast.com/v1/modpacks/public/modpack/search/*' => Http::response($body, 200, ['Content-Type' => 'application/json']),
+        ]);
+        $cache = $this->cache(new CapturingExecutor());
+        $catalog = new ModpackCatalog(
+            new ModrinthSource($cache), new CurseForgeSource($cache),
+            new FtbModpackSource(), new TechnicModpackSource(), new AtlauncherModpackSource(),
+        );
+
+        $result = $catalog->searchPage(new Server(), ModpackProvider::Ftb, 'demo', 1);
+
+        self::assertSame($error, $result['error']);
+        self::assertSame([], $result['hits']);
+        Http::assertSentCount(1);
+    }
+
     public function test_ftb_catalog_search_batches_summary_reads_and_preserves_result_order(): void
     {
         $repository = new class(new ArrayStore()) extends LaravelCacheRepository
