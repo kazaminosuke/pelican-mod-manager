@@ -393,6 +393,55 @@ final class ModpackSearchTest extends TestCase
         Http::assertSentCount(1);
     }
 
+    public function test_ftb_catalog_search_batches_summary_reads_and_preserves_result_order(): void
+    {
+        $repository = new class(new ArrayStore()) extends LaravelCacheRepository
+        {
+            public array $reads = [];
+
+            public function get($key, $default = null): mixed
+            {
+                $this->reads[] = 'get';
+
+                return parent::get($key, $default);
+            }
+
+            public function many(array $keys)
+            {
+                $this->reads[] = $keys;
+
+                return parent::many($keys);
+            }
+        };
+        Cache::swap($repository);
+        Http::preventStrayRequests();
+        $prefix = 'https://api.feed-the-beast.com/v1/modpacks/public/modpack/';
+        $pack = fn (int $id) => ['status' => 'success', 'id' => $id, 'name' => "Pack $id", 'versions' => [
+            ['id' => 1, 'name' => '1.0', 'released' => 1, 'private' => false, 'targets' => []],
+        ]];
+        Http::fake([
+            $prefix.'search/*' => Http::response(['status' => 'success', 'packs' => [6, 5, 6]]),
+            $prefix.'5' => Http::response($pack(5)),
+            $prefix.'6' => Http::response($pack(6)),
+        ]);
+        $repository->put('mod-manager:ftb-summary:v2:5', $pack(5), 60);
+        $cache = $this->cache(new CapturingExecutor());
+        $catalog = new ModpackCatalog(
+            new ModrinthSource($cache), new CurseForgeSource($cache),
+            new FtbModpackSource(), new TechnicModpackSource(), new AtlauncherModpackSource(),
+        );
+
+        for ($pass = 0; $pass < 2; $pass++) {
+            $results = $catalog->searchPage(new Server(), ModpackProvider::Ftb, 'demo', 1);
+            self::assertFalse($results['error']);
+            self::assertSame(['6', '5'], array_column($results['hits'], 'project_id'));
+        }
+
+        $keys = ['mod-manager:ftb-summary:v2:6', 'mod-manager:ftb-summary:v2:5'];
+        self::assertSame([$keys, $keys], $repository->reads);
+        Http::assertSentCount(3); // Two searches; only the uncached pack needed its detail request.
+    }
+
     public function test_curseforge_modpack_search_uses_the_modpack_class(): void
     {
         $executor = new CapturingExecutor();
