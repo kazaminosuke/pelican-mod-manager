@@ -24,7 +24,9 @@ final class ServerProperties
             if (preg_match(self::RESOURCE_PACK_LINE, $line, $matches) === 1) {
                 $key = $matches[2];
                 try {
-                    $values[$key] = self::decodeValue(trim($matches[4] ?? ''));
+                    // The separator already consumes leading whitespace. Java
+                    // Properties preserves trailing spaces and tabs in the value.
+                    $values[$key] = self::decodeValue($matches[4] ?? '');
                 } catch (\InvalidArgumentException|\JsonException) {
                     // A malformed override cannot preserve an earlier value.
                     unset($values[$key]);
