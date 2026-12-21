@@ -78,6 +78,22 @@ final class TechnicModpackSource
 
     public function describe(string $slug, ?string $versionId = null): ?ModpackDescriptor
     {
+        return $this->loadRecommendedPack($slug, $versionId, resolveMinecraft: true);
+    }
+
+    /** @return list<array{id: string, label: string}> */
+    public function versionOptions(string $slug): array
+    {
+        $pack = $this->loadRecommendedPack($slug, null, resolveMinecraft: false);
+        if ($pack === null || $pack->versionId === null) {
+            return [];
+        }
+
+        return [['id' => $pack->versionId, 'label' => $pack->versionName ?? $pack->versionId]];
+    }
+
+    private function loadRecommendedPack(string $slug, ?string $versionId, bool $resolveMinecraft): ?ModpackDescriptor
+    {
         $slug = trim($slug);
         if ($slug === '' || preg_match('/^[A-Za-z0-9._-]+$/', $slug) !== 1) {
             return null;
@@ -151,7 +167,7 @@ final class TechnicModpackSource
             title: $title,
             versionId: $version,
             versionName: $version,
-            minecraftVersion: $this->solderMinecraft($pack, $slug, $version, $displayVersion),
+            minecraftVersion: $resolveMinecraft ? $this->solderMinecraft($pack, $slug, $version, $displayVersion) : null,
             loader: null,
             loaderVersion: null,
             iconUrl: is_string($icon) && str_starts_with($icon, 'https://') ? $icon : null,

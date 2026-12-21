@@ -352,7 +352,7 @@ final class ModpackCatalog
                 ProjectSourceKey::Modrinth->value => $this->modrinth->listModpackVersions($projectId),
                 ProjectSourceKey::CurseForge->value => $this->curseForge->listModpackVersions($projectId),
                 ModpackProvider::Ftb->value => $this->ftb->versions($projectId, $refresh),
-                ModpackProvider::Technic->value => $this->technicVersions($projectId),
+                ModpackProvider::Technic->value => $this->technic->versionOptions($projectId),
                 ModpackProvider::Atlauncher->value => $this->atlauncher->versions($projectId),
                 default => [],
             };
@@ -456,17 +456,6 @@ final class ModpackCatalog
 
         return $url === null ? null : ['version_id' => $versionId, 'version_number' => $versionId,
             'filename' => 'ftb-'.$packId.'-'.$versionId.'.json', 'url' => $url];
-    }
-
-    /** @return list<array{id: string, label: string}> */
-    private function technicVersions(string $projectId): array
-    {
-        $pack = $this->technic->describe($projectId);
-        if ($pack === null || $pack->versionId === null) {
-            return [];
-        }
-
-        return [['id' => $pack->versionId, 'label' => $pack->versionName ?? $pack->versionId]];
     }
 
     private function describeModrinth(Server $server, string $projectId, ?string $versionId): ?ModpackDescriptor
