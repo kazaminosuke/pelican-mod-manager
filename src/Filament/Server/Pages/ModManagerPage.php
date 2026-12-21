@@ -1692,7 +1692,12 @@ class ModManagerPage extends Page implements HasTable
             if ($type === ProjectType::ResourcePack) {
                 $generation = CacheVersion::hydration($server);
                 $cacheKey = "installed_metadata_display:v3:{$server->id}:resourcepack:{$generation}";
-                $cached = Cache::get($cacheKey);
+                try {
+                    $cached = Cache::get($cacheKey);
+                } catch (Throwable $exception) {
+                    report($exception);
+                    $cached = null;
+                }
 
                 if (is_array($cached)) {
                     $this->installedModsMetadata = $cached;
@@ -1706,7 +1711,6 @@ class ModManagerPage extends Page implements HasTable
                         $this->installedFilesCount = $installed === null ? 0 : 1;
                         $this->installedScanDataReady = true;
                         $this->installedMetadataReadFailed = false;
-                        Cache::put($cacheKey, $this->installedModsMetadata, InstalledOperationManager::DIRECTORY_PROBE_INTERVAL_SECONDS);
                     } catch (Exception $exception) {
                         if (function_exists('report') && app()->bound(ExceptionHandler::class)) {
                             report($exception);
@@ -1715,6 +1719,15 @@ class ModManagerPage extends Page implements HasTable
                         $this->installedFilesCount = -1;
                         $this->installedScanDataReady = false;
                         $this->installedMetadataReadFailed = true;
+                    }
+
+                    if ($this->installedScanDataReady) {
+                        try {
+                            Cache::put($cacheKey, $this->installedModsMetadata, InstalledOperationManager::DIRECTORY_PROBE_INTERVAL_SECONDS);
+                        } catch (Throwable $exception) {
+                            // An advisory cache failure does not invalidate the Wings read.
+                            report($exception);
+                        }
                     }
                 }
 
