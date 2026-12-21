@@ -1055,6 +1055,36 @@ final class ModpackSearchTest extends TestCase
         self::assertSame([], $technicPage['hits'][0]['loaders']);
     }
 
+    public function test_technic_version_selector_skips_solder_metadata_needed_only_for_planning(): void
+    {
+        Http::preventStrayRequests();
+        Http::fake([
+            'api.technicpack.net/modpack/tekkit-legends*' => Http::response([
+                'name' => 'tekkit-legends', 'minecraft' => '1.4.7', 'version' => '1.1.1',
+                'solder' => 'https://solder.technicpack.net/api/',
+                'serverPackUrl' => 'https://servers.technicpack.net/Technic/servers/tekkit-legends/Tekkit_Legends_Server_v1.1.1.zip',
+            ]),
+            'solder.technicpack.net/api/modpack/tekkit-legends/1.1.1' => Http::response(['minecraft' => '1.7.10']),
+        ]);
+        $cache = $this->cache(new CapturingExecutor());
+        $catalog = new ModpackCatalog(
+            new ModrinthSource($cache), new CurseForgeSource($cache),
+            new FtbModpackSource(), new TechnicModpackSource(), new AtlauncherModpackSource(),
+        );
+
+        $versions = $catalog->versionList('technic:tekkit-legends');
+        self::assertSame(['1.1.1'], array_column($versions, 'id'));
+        self::assertSame(['1.1.1'], array_column($versions, 'label'));
+        Http::assertSentCount(1);
+
+        self::assertSame($versions, $catalog->versionList('technic:tekkit-legends', refresh: true));
+        Http::assertSentCount(2);
+        $plan = $catalog->describe(new Server(), 'technic', 'tekkit-legends', '1.1.1');
+        self::assertSame('1.7.10', $plan?->minecraftVersion);
+        self::assertSame(['MODPACK_VERSION' => '1.1.1'], $plan?->variables);
+        Http::assertSentCount(4);
+    }
+
     public function test_technic_search_keeps_the_first_hit_for_each_slug(): void
     {
         Http::preventStrayRequests();
