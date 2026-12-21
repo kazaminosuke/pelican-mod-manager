@@ -41,8 +41,22 @@ final class InstalledMetadataIndex
         }
 
         $prefix = $this->prefix($server, $type, $generation);
-        if ($this->cache->get($prefix.':ready') === true) {
-            return $this->readEntries($prefix, $identities);
+        $readyKey = $prefix.':ready';
+        $keysByIdentity = [];
+        foreach ($identities as $identity) {
+            $keysByIdentity[$identity] = $this->entryKey($prefix, $identity);
+        }
+
+        $cached = $this->cache->many([$readyKey, ...array_values($keysByIdentity)]);
+        if (($cached[$readyKey] ?? null) === true) {
+            $entries = [];
+            foreach ($keysByIdentity as $identity => $key) {
+                if (is_array($cached[$key] ?? null)) {
+                    $entries[$identity] = $cached[$key];
+                }
+            }
+
+            return $entries;
         }
 
         $result = $load();
@@ -103,29 +117,6 @@ final class InstalledMetadataIndex
         // The marker is deliberately last. Readers never observe a partially
         // published generation as complete.
         $this->cache->put($prefix.':ready', true, self::CACHE_SECONDS);
-    }
-
-    /**
-     * @param array<int, string> $identities
-     * @return array<string, array<string, mixed>>
-     */
-    private function readEntries(string $prefix, array $identities): array
-    {
-        $keysByIdentity = [];
-        foreach ($identities as $identity) {
-            $keysByIdentity[$identity] = $this->entryKey($prefix, $identity);
-        }
-
-        $cached = $this->cache->many(array_values($keysByIdentity));
-        $entries = [];
-
-        foreach ($keysByIdentity as $identity => $key) {
-            if (is_array($cached[$key] ?? null)) {
-                $entries[$identity] = $cached[$key];
-            }
-        }
-
-        return $entries;
     }
 
     /**
