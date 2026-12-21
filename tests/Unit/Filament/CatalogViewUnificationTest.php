@@ -992,39 +992,7 @@ final class CatalogViewUnificationTest extends TestCase
     public function test_resource_pack_poll_renders_a_read_failure_and_recovery_of_the_same_pack(?string $displayCacheFailure): void
     {
         $this->freezeTime();
-        $store = new class extends ArrayStore
-        {
-            public ?string $failure = null;
-
-            public int $failures = 0;
-
-            public function get($key)
-            {
-                $this->failDisplayOperation($key, 'get');
-
-                return parent::get($key);
-            }
-
-            public function put($key, $value, $seconds)
-            {
-                $this->failDisplayOperation($key, 'put');
-
-                return parent::put($key, $value, $seconds);
-            }
-
-            private function failDisplayOperation(string $key, string $operation): void
-            {
-                if ($this->failure === $operation && str_starts_with($key, 'installed_metadata_display:v3:')) {
-                    $this->failures++;
-
-                    throw new \RuntimeException('Fixture display cache failure');
-                }
-            }
-        };
-        $store->failure = $displayCacheFailure;
-        Cache::extend('resource-pack-fixture', static fn () => new Repository($store));
-        config(['cache.stores.array.driver' => 'resource-pack-fixture']);
-        Cache::forgetDriver('array');
+        $stopCacheFailure = $this->failDisplayCache('installed_metadata_display:v3:', $displayCacheFailure);
 
         $this->fakeCatalogSources();
         $this->configureServerPanelFor(ProjectType::ResourcePack);
@@ -1058,9 +1026,8 @@ final class CatalogViewUnificationTest extends TestCase
         $heading = trans('pelican-mod-manager::strings.table.empty.installed_error_heading');
         $page->assertSet('installedScanDataReady', true)->assertSee('Sodium')->assertDontSee($heading);
         if ($displayCacheFailure !== null) {
-            self::assertGreaterThan(0, $store->failures);
+            self::assertGreaterThan(0, $stopCacheFailure());
         }
-        $store->failure = null;
 
         $isAvailable = false;
         $this->travel(InstalledOperationManager::DIRECTORY_PROBE_INTERVAL_SECONDS + 1)->seconds();
@@ -1068,6 +1035,74 @@ final class CatalogViewUnificationTest extends TestCase
 
         $isAvailable = true;
         $page->call('pollInstalledChanges')->assertSet('installedScanDataReady', true)->assertSee('Sodium')->assertDontSee($heading);
+    }
+
+    #[TestWith(['get'])]
+    #[TestWith(['put'])]
+    public function test_installed_archives_stay_visible_when_their_display_cache_fails(string $operation): void
+    {
+        $stopCacheFailure = $this->failDisplayCache('installed_metadata_display:v2:', $operation);
+        $this->fakeCatalogSources();
+        $this->bindStubDaemonFileRepository(includeInstalledMetadata: true);
+        $this->configureServerPanelFor(ProjectType::Mod);
+        $server = Filament::getTenant();
+        assert($server instanceof Server);
+        $service = app(InstalledProjectService::class);
+        $fingerprint = $service->probeDirectory($server, app(DaemonFileRepository::class), ProjectType::Mod);
+        $scan = InstalledScanResult::success([], 2, directoryFingerprint: $fingerprint);
+        cache()->put($service->getHashScanCacheKey($server, ProjectType::Mod), $scan->toCachePayload(), 3600);
+
+        Livewire::test(ModManagerPage::class)->set('activeTab', 'installed')->call('loadTable')
+            ->assertSet('pollInstalledOperations', false)->assertSee('Sodium')
+            ->assertDontSee(trans('pelican-mod-manager::strings.table.empty.installed_error_heading'));
+        self::assertGreaterThan(0, $stopCacheFailure());
+        self::assertNotContains(BackgroundJob::SCAN, array_column(app(PluginBackgroundRunner::class)->spawned, 'type'));
+    }
+
+    /** @return \Closure(): int Disable the injected failure and return its hit count. */
+    private function failDisplayCache(string $prefix, ?string $operation): \Closure
+    {
+        $store = new class($prefix, $operation) extends ArrayStore
+        {
+            public function __construct(private readonly string $prefix, public ?string $failure)
+            {
+                parent::__construct();
+            }
+
+            public int $failures = 0;
+
+            public function get($key)
+            {
+                $this->failDisplayOperation($key, 'get');
+
+                return parent::get($key);
+            }
+
+            public function put($key, $value, $seconds)
+            {
+                $this->failDisplayOperation($key, 'put');
+
+                return parent::put($key, $value, $seconds);
+            }
+
+            private function failDisplayOperation(string $key, string $operation): void
+            {
+                if ($this->failure === $operation && str_starts_with($key, $this->prefix)) {
+                    $this->failures++;
+
+                    throw new \RuntimeException('Fixture display cache failure');
+                }
+            }
+        };
+        Cache::extend('installed-display-fixture', static fn () => new Repository($store));
+        config(['cache.stores.array.driver' => 'installed-display-fixture']);
+        Cache::forgetDriver('array');
+
+        return static function () use ($store): int {
+            $store->failure = null;
+
+            return $store->failures;
+        };
     }
 
     #[TestWith(['another-release'])]
