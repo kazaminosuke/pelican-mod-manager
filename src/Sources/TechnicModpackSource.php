@@ -44,16 +44,18 @@ final class TechnicModpackSource
         }
 
         $descriptors = [];
+        $seen = [];
         foreach (array_slice($payload->modpacks, 0, 12) as $hit) {
             if (!is_string($hit->slug ?? null)) {
                 continue;
             }
 
             $slug = trim($hit->slug);
-            if ($slug === '' || !preg_match('/^[A-Za-z0-9._-]+$/', $slug)) {
+            if ($slug === '' || isset($seen[$slug]) || !preg_match('/^[A-Za-z0-9._-]+$/', $slug)) {
                 continue;
             }
 
+            $seen[$slug] = true;
             $descriptors[] = new ModpackDescriptor(
                 provider: ModpackProvider::Technic->value,
                 id: $slug,
