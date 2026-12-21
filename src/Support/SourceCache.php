@@ -663,6 +663,14 @@ final class SourceCache
         }
     }
 
+    /** Whether non-fresh search results are subject to a failed-refresh cooldown. */
+    public function hasSearchRefreshFailure(SourceFetchSpec $spec): bool
+    {
+        $entry = $this->readEntry($spec);
+
+        return ($entry === null || $entry['fresh_until'] <= time()) && $this->hasFailureMarker($spec);
+    }
+
     private function hasFailureMarker(SourceFetchSpec $spec): bool
     {
         return $this->activeFailureMarker($spec) !== null;
