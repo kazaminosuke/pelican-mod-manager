@@ -28,7 +28,7 @@ final class CachedSearchOperations
         $result = is_array($result) ? $result : $this->emptyResult();
 
         if (($result['hits'] ?? []) === [] && (int) ($result['total_hits'] ?? 0) === 0
-            && $this->cache->peek($spec)['retry_delayed']) {
+            && $this->cache->hasSearchRefreshFailure($spec)) {
             $result['error'] = true;
         }
 
@@ -36,7 +36,7 @@ final class CachedSearchOperations
     }
 
     /**
-     * A provider outage on a cold search is different from a successful
+     * A provider outage without usable search rows is different from a successful
      * search with no results. Preserve stale/partial rows and the normal
      * render budget; consult the failure marker only for an empty result.
      *
