@@ -42,15 +42,15 @@ final class FtbModpackSource
             ->timeout(8)
             ->connectTimeout(3)
             ->get(self::SEARCH, ['term' => $query])
-            ->throw()
-            ->json();
+            ->throw();
+        $payload = json_decode($response->body());
 
-        if (!is_array($response['packs'] ?? null) || !array_is_list($response['packs'])) {
+        if (!is_array($payload->packs ?? null)) {
             throw new ModpackException('FTB returned an invalid catalog response.');
         }
 
         $ids = [];
-        foreach (array_slice($response['packs'], 0, 6) as $id) {
+        foreach (array_slice($payload->packs, 0, 6) as $id) {
             if (self::isId($id)) {
                 $ids[(string) $id] = (string) $id;
             }
