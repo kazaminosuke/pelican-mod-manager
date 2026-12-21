@@ -18,10 +18,13 @@ use Filament\Support\Facades\FilamentView;
 use Filament\Tables\Table;
 use Filament\Tables\View\TablesRenderHook;
 use GuzzleHttp\Psr7\Response;
+use Illuminate\Cache\ArrayStore;
+use Illuminate\Cache\Repository;
 use Illuminate\Foundation\Testing\TestCase;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Cookie;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
@@ -983,9 +986,46 @@ final class CatalogViewUnificationTest extends TestCase
         self::assertNotContains(BackgroundJob::SCAN, array_column(app(PluginBackgroundRunner::class)->spawned, 'type'));
     }
 
-    public function test_resource_pack_poll_renders_a_read_failure_and_recovery_of_the_same_pack(): void
+    #[TestWith([null])]
+    #[TestWith(['get'])]
+    #[TestWith(['put'])]
+    public function test_resource_pack_poll_renders_a_read_failure_and_recovery_of_the_same_pack(?string $displayCacheFailure): void
     {
         $this->freezeTime();
+        $store = new class extends ArrayStore
+        {
+            public ?string $failure = null;
+
+            public int $failures = 0;
+
+            public function get($key)
+            {
+                $this->failDisplayOperation($key, 'get');
+
+                return parent::get($key);
+            }
+
+            public function put($key, $value, $seconds)
+            {
+                $this->failDisplayOperation($key, 'put');
+
+                return parent::put($key, $value, $seconds);
+            }
+
+            private function failDisplayOperation(string $key, string $operation): void
+            {
+                if ($this->failure === $operation && str_starts_with($key, 'installed_metadata_display:v3:')) {
+                    $this->failures++;
+
+                    throw new \RuntimeException('Fixture display cache failure');
+                }
+            }
+        };
+        $store->failure = $displayCacheFailure;
+        Cache::extend('resource-pack-fixture', static fn () => new Repository($store));
+        config(['cache.stores.array.driver' => 'resource-pack-fixture']);
+        Cache::forgetDriver('array');
+
         $this->fakeCatalogSources();
         $this->configureServerPanelFor(ProjectType::ResourcePack);
         $server = Filament::getTenant();
@@ -1017,6 +1057,10 @@ final class CatalogViewUnificationTest extends TestCase
         $page = Livewire::test(MinecraftResourcePackPage::class)->set('activeTab', 'installed')->call('loadTable');
         $heading = trans('pelican-mod-manager::strings.table.empty.installed_error_heading');
         $page->assertSet('installedScanDataReady', true)->assertSee('Sodium')->assertDontSee($heading);
+        if ($displayCacheFailure !== null) {
+            self::assertGreaterThan(0, $store->failures);
+        }
+        $store->failure = null;
 
         $isAvailable = false;
         $this->travel(InstalledOperationManager::DIRECTORY_PROBE_INTERVAL_SECONDS + 1)->seconds();
