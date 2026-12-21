@@ -34,6 +34,7 @@ use Kazaminosuke\ModManager\Support\ProjectSourceRegistry;
 use Kazaminosuke\ModManager\Support\SourceCache;
 use Kazaminosuke\ModManager\Support\SourceFetchExecutor;
 use Kazaminosuke\ModManager\Support\SpigotFileIndex;
+use Kazaminosuke\ModManager\Tests\Support\InstalledDirectoryTransport;
 use Mockery;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
@@ -79,6 +80,12 @@ class ScanPerformanceAndResilienceTest extends TestCase
         $requests = [];
         Http::fake(static function (HttpClientRequest $request) use ($bytes, $status, $changedSize, &$requests) {
             parse_str(parse_url($request->url(), PHP_URL_QUERY), $query);
+            if (isset($query['directory'])) {
+                return Http::response(array_map(
+                    static fn (string $name, string $contents) => ['name' => $name, 'size' => strlen($contents), 'modified' => 'now', 'file' => true],
+                    array_keys($bytes), array_values($bytes),
+                ));
+            }
             $name = basename($query['file']);
             $requests[$name] = ($requests[$name] ?? 0) + 1;
 
@@ -106,10 +113,7 @@ class ScanPerformanceAndResilienceTest extends TestCase
         $server->forceFill(['id' => 130, 'uuid' => 'server-test']);
         $files = Mockery::mock(DaemonFileRepository::class);
         $files->shouldReceive('setServer')->with($server)->andReturnSelf();
-        $files->shouldReceive('getDirectory')->with('mods')->andReturn(array_map(
-            static fn (string $name, string $contents) => ['name' => $name, 'size' => strlen($contents), 'modified' => 'now', 'file' => true],
-            array_keys($bytes), array_values($bytes),
-        ));
+
         $files->shouldReceive('getHttpClient')->andReturnUsing(static fn () => Http::baseUrl('https://wings.example'));
 
         $result = $service->scanAndImportModsResult($server, $files, ProjectType::Mod);
@@ -437,6 +441,7 @@ class ScanPerformanceAndResilienceTest extends TestCase
 
         $fileRepository = Mockery::mock(DaemonFileRepository::class);
         $fileRepository->shouldReceive('setServer')->with($server)->andReturnSelf();
+        $fileRepository->shouldReceive('getHttpClient')->andReturn(InstalledDirectoryTransport::fromListings($fileRepository));
         $fileRepository->shouldReceive('getDirectory')->with('plugins')->andReturn([[
             'name' => 'SpigotSample.jar',
             'size' => strlen($spigotJarBytes),
@@ -537,6 +542,7 @@ class ScanPerformanceAndResilienceTest extends TestCase
         }
         $files = Mockery::mock(DaemonFileRepository::class);
         $files->shouldReceive('setServer')->andReturnSelf();
+        $files->shouldReceive('getHttpClient')->andReturn(InstalledDirectoryTransport::fromListings($files));
         $files->shouldReceive('getDirectory')->with('plugins')->andReturn($listing);
 
         self::assertTrue($service->scanAndImportModsResult($server, $files, ProjectType::Plugin)->successful);
@@ -620,6 +626,7 @@ class ScanPerformanceAndResilienceTest extends TestCase
         $server->forceFill(['id' => 126]);
         $files = Mockery::mock(DaemonFileRepository::class);
         $files->shouldReceive('setServer')->with($server)->andReturnSelf();
+        $files->shouldReceive('getHttpClient')->andReturn(InstalledDirectoryTransport::fromListings($files));
         $files->shouldReceive('getDirectory')->with('plugins')->andReturn($listing);
         if ($mismatch) {
             $replacement = $this->buildJar('Changed', '1.2.3', 'Tester');
@@ -703,6 +710,7 @@ class ScanPerformanceAndResilienceTest extends TestCase
         $server->forceFill(['id' => 126]);
         $files = Mockery::mock(DaemonFileRepository::class);
         $files->shouldReceive('setServer')->with($server)->andReturnSelf();
+        $files->shouldReceive('getHttpClient')->andReturn(InstalledDirectoryTransport::fromListings($files));
         $files->shouldReceive('getDirectory')->with('plugins')->andReturn($listing);
         // A complete valid response for a newer archive at the same path.
         $service->nextRetryStream = Utils::streamFor($this->buildJar('Replacement', '2.0.0', 'A different author'.str_repeat('!', 64)));

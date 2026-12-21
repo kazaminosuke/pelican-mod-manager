@@ -2,6 +2,7 @@
 
 namespace Kazaminosuke\ModManager\Tests\Unit\Services;
 
+use App\Models\Node;
 use App\Models\Server;
 use App\Repositories\Daemon\DaemonFileRepository;
 use Closure;
@@ -12,6 +13,7 @@ use Illuminate\Container\Container;
 use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Filesystem\FileNotFoundException;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\Factory;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Facade;
 use Kazaminosuke\ModManager\Contracts\ProjectSourceInterface;
@@ -30,6 +32,7 @@ use Kazaminosuke\ModManager\Support\InstalledScanResult;
 use Kazaminosuke\ModManager\Support\PluginBackgroundRunner;
 use Kazaminosuke\ModManager\Support\ProjectSourceRegistry;
 use Kazaminosuke\ModManager\Support\WingsRemoteFilesystem;
+use Kazaminosuke\ModManager\Tests\Support\InstalledDirectoryTransport;
 use Mockery;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
@@ -67,6 +70,28 @@ final class InstalledScanRevalidationTest extends TestCase
         Mockery::close();
 
         parent::tearDown();
+    }
+
+    public function test_probe_and_scan_reject_a_non_list_wings_directory_response(): void
+    {
+        $scan = $this->scanFixture(lookupCalls: 0);
+        $server = $scan['server'];
+        $server->uuid = 'server-test';
+        $server->setRelation('node', new Node());
+        $http = new Factory();
+        $http->preventStrayRequests();
+        $http->fakeSequence('https://wings.invalid/api/servers/server-test/files/list-directory?directory=mods')
+            ->push('[]', 200)->push('{}', 200)->push('{}', 200);
+        $repo = $this->getMockBuilder(DaemonFileRepository::class)->disableOriginalConstructor()
+            ->onlyMethods(['getHttpClient'])->getMock();
+        $repo->expects(self::exactly(3))->method('getHttpClient')->willReturn($http->baseUrl('https://wings.invalid'));
+        $valid = $scan['service']->probeDirectory($server, $repo, ProjectType::Mod);
+        self::assertNotNull($valid);
+        self::assertNull($scan['service']->probeDirectory($server, $repo, ProjectType::Mod));
+        $result = $scan['service']->scanAndImportModsResult($server, $repo, ProjectType::Mod);
+        self::assertFalse($result->successful);
+        self::assertSame('wings_directory_invalid', $result->failure);
+        $http->assertSentCount(3);
     }
 
     public function test_unchanged_folder_is_reconciled_without_hashing_lookups_or_a_write(): void
@@ -110,6 +135,7 @@ final class InstalledScanRevalidationTest extends TestCase
         $scan = $this->scanFixture(lookupCalls: 1);
         $server = $scan['server'];
         $files = $scan['files'];
+        $files->shouldReceive('getHttpClient')->andReturn(InstalledDirectoryTransport::fromListings($files));
         $files->shouldReceive('getDirectory')->with('plugins')->times(3)->andReturn(
             [],
             [['name' => 'Added.JAR', 'file' => true, 'size' => 30, 'modified' => 'now']],
@@ -221,6 +247,7 @@ final class InstalledScanRevalidationTest extends TestCase
         $changed[1]['modified'] = '2026-09-01T00:00:00Z';
         $files = Mockery::mock(DaemonFileRepository::class);
         $files->shouldReceive('setServer')->andReturnSelf();
+        $files->shouldReceive('getHttpClient')->andReturn(InstalledDirectoryTransport::fromListings($files));
         $files->shouldReceive('getDirectory')->with('mods')->times(3)->andReturn($response, $changed);
 
         self::assertSame($previous->directoryFingerprint, $service->probeDirectory($scan['server'], $files, ProjectType::Mod));
@@ -243,6 +270,7 @@ final class InstalledScanRevalidationTest extends TestCase
         $previous = $service->scanAndImportModsResult($scan['server'], $scan['files'], ProjectType::Mod);
         $files = Mockery::mock(DaemonFileRepository::class);
         $files->shouldReceive('setServer')->andReturnSelf();
+        $files->shouldReceive('getHttpClient')->andReturn(InstalledDirectoryTransport::fromListings($files));
         $files->shouldReceive('getDirectory')->with('mods')->andReturn([]);
 
         self::assertNotSame($previous->directoryFingerprint, $service->probeDirectory($scan['server'], $files, ProjectType::Mod));
@@ -268,6 +296,7 @@ final class InstalledScanRevalidationTest extends TestCase
             $files = Mockery::mock(DaemonFileRepository::class);
             $files->shouldReceive('setServer')->with($server)->andReturnSelf();
             $files->shouldReceive('getContent')->once()->with('server.properties')->andReturn($properties);
+            $files->shouldReceive('getHttpClient')->andReturn(InstalledDirectoryTransport::fromListings($files));
             $files->shouldReceive('getDirectory')->once()->with('survival/datapacks')->andReturn([]);
 
             self::assertSame('survival/datapacks', $service->getProjectFolder($server, $files, ProjectType::Datapack));
@@ -283,6 +312,7 @@ final class InstalledScanRevalidationTest extends TestCase
         $files->shouldReceive('setServer')->andReturnSelf();
         $files->shouldReceive('getContent')->once()->with('server.properties')
             ->andReturn('level-name=\u68EE\ \uD83D\uDE80');
+        $files->shouldReceive('getHttpClient')->andReturn(InstalledDirectoryTransport::fromListings($files));
         $files->shouldReceive('getDirectory')->with('森 🚀/datapacks')->andReturn([]);
 
         self::assertSame('森 🚀/datapacks', $service->getProjectFolder($server, $files, ProjectType::Datapack));
@@ -341,6 +371,7 @@ final class InstalledScanRevalidationTest extends TestCase
         $files = Mockery::mock(DaemonFileRepository::class);
         $files->shouldReceive('setServer')->andReturnSelf();
         $files->shouldReceive('getContent')->once()->with('server.properties')->andReturn("level-name=myworld\n");
+        $files->shouldReceive('getHttpClient')->andReturn(InstalledDirectoryTransport::fromListings($files));
         $files->shouldReceive('getDirectory')->with('myworld/datapacks')->times(4)->andReturn(
             [],
             [['name' => 'not-a-pack.jar'], ['name' => 'folder.zip', 'file' => false]],
@@ -360,6 +391,7 @@ final class InstalledScanRevalidationTest extends TestCase
         $server = $this->server();
         $files = Mockery::mock(DaemonFileRepository::class);
         $files->shouldReceive('setServer')->andReturnSelf();
+        $files->shouldReceive('getHttpClient')->andReturn(InstalledDirectoryTransport::fromListings($files));
         $files->shouldReceive('getDirectory')->with('plugins')->times(6)->andReturn(
             [['name' => 'plugin.jar', 'size' => 10]],
             [['name' => 'plugin.jar', 'size' => '10']],
@@ -501,6 +533,7 @@ final class InstalledScanRevalidationTest extends TestCase
                 ...(in_array($case, ['changed-before', 'stale'], true) ? [] : [$after]),
                 $after,
             ];
+            $files->shouldReceive('getHttpClient')->andReturn(InstalledDirectoryTransport::fromListings($files));
             $files->shouldReceive('getDirectory')->with('mods')->times(count($listingSnapshots))->andReturn(...$listingSnapshots);
             $fingerprint = $service->probeDirectory($server, $files, ProjectType::Mod);
             $cacheKey = $service->getHashScanCacheKey($server, ProjectType::Mod);
@@ -554,6 +587,7 @@ final class InstalledScanRevalidationTest extends TestCase
                 'incomplete-before' => [['name' => 'outside.jar']],
                 default => [$outside],
             };
+            $files->shouldReceive('getHttpClient')->andReturn(InstalledDirectoryTransport::fromListings($files));
             $files->shouldReceive('getDirectory')->with('mods')->andReturn($before, $after);
             $cacheKey = $service->getHashScanCacheKey($server, ProjectType::Mod);
             $fingerprint = $service->probeDirectory($server, $files, ProjectType::Mod);
@@ -796,6 +830,7 @@ final class InstalledScanRevalidationTest extends TestCase
         $server = $this->server();
         $files = Mockery::mock(DaemonFileRepository::class);
         $files->shouldReceive('setServer')->andReturnSelf();
+        $files->shouldReceive('getHttpClient')->andReturn(InstalledDirectoryTransport::fromListings($files));
         $files->shouldReceive('getDirectory')->with('mods')->andReturn([
             ['name' => 'sodium.jar', 'size' => 10, 'modified' => '2026-07-01T00:00:00Z', 'file' => true, ...($listingChanges['sodium.jar'] ?? [])],
             ['name' => 'mystery.jar', 'size' => 20, 'modified' => '2026-07-02T00:00:00Z', 'file' => true, ...($listingChanges['mystery.jar'] ?? [])],
