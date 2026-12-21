@@ -45,6 +45,8 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
 
     private const OPERATION_LATEST = 'latest';
 
+    private const CACHE_LATEST_REPOSITORY = 'latest_repository';
+
     private const OPERATION_PROJECT = 'project';
 
     private const OPERATION_RELEASES = 'releases';
@@ -260,27 +262,57 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
         }
 
         [$requestsByRepository, $repositories, $unresolved] = $this->groupRequestsByRepository($requests);
-        $versions = [];
-        $failures = [];
+        $entries = [];
+        foreach ($repositories as $key => $repository) {
+            $entries[$key] = $this->latestRepositorySpec($repository['key']);
+        }
 
-        if ($repositories !== []) {
-            ksort($repositories);
+        $knownVersions = [];
+        $knownRepositories = [];
+        foreach ($this->sourceCache->peekMany($entries) as $key => $entry) {
+            if (!$entry['fresh']) {
+                continue;
+            }
+
+            $knownRepositories[$key] = $requestsByRepository[$key];
+            if (is_array($entry['data'])) {
+                $knownVersions[$key] = $entry['data'];
+            }
+            unset($repositories[$key], $requestsByRepository[$key]);
+        }
+
+        $result = new LatestVersionLookupResult(unresolvedKeys: $unresolved);
+        $result = $result->merge($this->distributeLatestPayload($knownRepositories, ['versions' => $knownVersions]));
+        if ($repositories === []) {
+            return $result;
+        }
+
+        ksort($repositories);
+        try {
+            // Do not re-cache reused rows as part of a new batch; their
+            // remaining freshness must not be extended by a different selection.
             $payload = $this->sourceCache->latestForAction(
                 $this->spec(self::OPERATION_LATEST, [
                     'repositories' => array_values($repositories),
                 ]),
             );
-            $result = $this->distributeLatestPayload($requestsByRepository, $payload);
-            $versions = $result->versions();
-            $unresolved = array_merge($unresolved, $result->unresolvedKeys());
-            $failures = $result->failures();
+        } catch (Throwable $exception) {
+            if ($knownRepositories === []) {
+                throw $exception;
+            }
+
+            return $result->merge(LatestVersionLookupResult::failed(
+                array_merge(...array_values($requestsByRepository)),
+                'Latest-version check unavailable.',
+            ));
         }
 
-        return new LatestVersionLookupResult(
-            versionsByKey: $versions,
-            unresolvedKeys: $unresolved,
-            failuresByKey: $failures,
-        );
+        return $result->merge($this->distributeLatestPayload($requestsByRepository, $payload));
+    }
+
+    private function latestRepositorySpec(string $key): SourceFetchSpec
+    {
+        return $this->spec(self::CACHE_LATEST_REPOSITORY, ['repository' => $key]);
     }
 
     /**
@@ -626,6 +658,18 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
                 $unresolved[] = $repositoryKey;
             }
         }
+
+        $entries = [];
+        $failures = $resolved->failures();
+        foreach (array_keys($repositories) as $repositoryKey) {
+            if (!isset($failures[$this->getKey()->value.':'.$repositoryKey])) {
+                $entries[] = [
+                    'spec' => $this->latestRepositorySpec($repositoryKey),
+                    'data' => $versions[$repositoryKey] ?? null,
+                ];
+            }
+        }
+        $this->sourceCache->primeMany($entries, CacheProfile::InstalledLatest);
 
         $result = ['versions' => $versions, 'unresolved' => $unresolved];
 
