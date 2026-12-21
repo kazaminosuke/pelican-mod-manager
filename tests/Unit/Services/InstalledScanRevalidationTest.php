@@ -654,6 +654,42 @@ final class InstalledScanRevalidationTest extends TestCase
         self::assertSame(2, $service->scanExecutions);
     }
 
+    #[TestWith([true, false])]
+    #[TestWith([false, true])]
+    public function test_scan_that_cannot_reuse_a_result_does_not_read_the_result_cache(bool $force, bool $revalidate): void
+    {
+        $service = $this->scriptedService([InstalledScanResult::success(['new.jar'], 1)]);
+        $server = $this->server();
+        $key = $service->getHashScanCacheKey($server, ProjectType::Mod);
+        $store = new class extends ArrayStore
+        {
+            /** @var list<string> */
+            public array $reads = [];
+
+            public function get($key): mixed
+            {
+                $this->reads[] = $key;
+
+                return parent::get($key);
+            }
+        };
+        $cache = new CacheRepository($store);
+        Cache::swap($cache);
+
+        $result = $service->scanAndImportModsResult(
+            $server,
+            Mockery::mock(DaemonFileRepository::class),
+            ProjectType::Mod,
+            force: $force,
+            revalidate: $revalidate,
+        );
+
+        self::assertTrue($result->successful);
+        self::assertSame(1, $service->scanExecutions);
+        self::assertNotContains($key, $store->reads);
+        self::assertSame(['new.jar'], InstalledScanResult::fromCache($cache->get($key))?->unknownFiles);
+    }
+
     public function test_partial_failure_stays_displayable_but_is_revalidated(): void
     {
         $service = $this->scriptedService([

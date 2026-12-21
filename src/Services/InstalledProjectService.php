@@ -147,11 +147,12 @@ class InstalledProjectService
 
         $this->assertArchiveMetadataType($resolvedType);
         $cacheKey = $this->getHashScanCacheKey($server, $resolvedType);
-        $cachedResult = InstalledScanResult::fromCache(Cache::get($cacheKey));
+        $mayReuseResult = !$force && !$revalidate;
+        $cachedResult = $mayReuseResult ? InstalledScanResult::fromCache(Cache::get($cacheKey)) : null;
         $scanExecuted = false;
         $this->hashScanWingsGetCount = 0;
 
-        if (!$force && !$revalidate && $cachedResult?->isFresh()) {
+        if ($cachedResult?->isFresh()) {
             $result = $cachedResult;
         } else {
             $lock = Cache::lock($cacheKey.':lock', self::HASH_SCAN_LOCK_SECONDS);
@@ -160,9 +161,9 @@ class InstalledProjectService
                 $result = InstalledScanResult::failed('scan_in_progress');
             } else {
                 try {
-                    $cachedAfterLock = InstalledScanResult::fromCache(Cache::get($cacheKey));
+                    $cachedAfterLock = $mayReuseResult ? InstalledScanResult::fromCache(Cache::get($cacheKey)) : null;
 
-                    if (!$force && !$revalidate && $cachedAfterLock?->isFresh()) {
+                    if ($cachedAfterLock?->isFresh()) {
                         $result = $cachedAfterLock;
                     } else {
                         $scanExecuted = true;
