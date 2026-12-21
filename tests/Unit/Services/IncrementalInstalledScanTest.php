@@ -307,6 +307,7 @@ class IncrementalInstalledScanTest extends TestCase
         self::assertSame(['sodium'], array_column($resolved['installed'], 'project_id'));
         self::assertSame($known['file_signature'], $resolved['installed'][0]['file_signature'], 'A replacement must remain eligible for retry.');
         self::assertSame(['mystery.jar'], array_column($resolved['unresolved'], 'filename'));
+        self::assertArrayHasKey('last_checked_at', $resolved['unresolved'][0], 'A failed hash must not defer an unrelated authoritative miss.');
     }
 
     public function test_authoritative_miss_without_lookup_failure_demotes_known_entry(): void
