@@ -917,6 +917,29 @@ final class ModpackSearchTest extends TestCase
         self::assertSame([], $technicPage['hits'][0]['loaders']);
     }
 
+    public function test_technic_search_keeps_the_first_hit_for_each_slug(): void
+    {
+        Http::preventStrayRequests();
+        Http::fake(['api.technicpack.net/search*' => Http::response(['modpacks' => [
+            ['slug' => 'tekkit-2', 'name' => 'Tekkit 2'],
+            ['slug' => ' tekkit-2 ', 'name' => 'Duplicate'],
+            ['slug' => 'tekkit-classic', 'name' => 'Tekkit Classic'],
+        ]])]);
+        $cache = $this->cache(new CapturingExecutor());
+        $catalog = new ModpackCatalog(
+            new ModrinthSource($cache), new CurseForgeSource($cache),
+            new FtbModpackSource(), new TechnicModpackSource(), new AtlauncherModpackSource(),
+        );
+
+        $result = $catalog->searchPage(new Server(), ModpackProvider::Technic, 'tekkit', 1);
+
+        self::assertFalse($result['error']);
+        self::assertSame(['technic:tekkit-2', 'technic:tekkit-classic'], array_column($result['hits'], 'key'));
+        self::assertSame(['Tekkit 2', 'Tekkit Classic'], array_column($result['hits'], 'title'));
+        self::assertSame(2, $result['total_hits']);
+        Http::assertSentCount(1);
+    }
+
     public function test_technic_search_distinguishes_invalid_responses_from_no_matches(): void
     {
         $handler = Mockery::mock(ExceptionHandler::class);
