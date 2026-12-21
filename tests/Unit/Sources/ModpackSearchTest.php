@@ -415,6 +415,61 @@ final class ModpackSearchTest extends TestCase
         Http::assertSentCount(1);
     }
 
+    #[TestWith([true])]
+    #[TestWith([false])]
+    public function test_ftb_catalog_keeps_successful_results_during_summary_cache_outage(bool $rejectRead): void
+    {
+        $store = new class($rejectRead) extends ArrayStore
+        {
+            public function __construct(private readonly bool $rejectRead)
+            {
+                parent::__construct();
+            }
+
+            public function many(array $keys)
+            {
+                if ($this->rejectRead) {
+                    throw new \RuntimeException('Summary cache read unavailable');
+                }
+
+                return parent::many($keys);
+            }
+
+            public function put($key, $value, $seconds)
+            {
+                if (!$this->rejectRead && $key === 'mod-manager:ftb-summary:v2:6') {
+                    throw new \RuntimeException('Summary cache write unavailable');
+                }
+
+                return parent::put($key, $value, $seconds);
+            }
+        };
+        Cache::swap(new LaravelCacheRepository($store));
+        app()->instance(ExceptionHandler::class, $this->createStub(ExceptionHandler::class));
+        Http::preventStrayRequests();
+        $prefix = 'https://api.feed-the-beast.com/v1/modpacks/public/modpack/';
+        $pack = fn (int $id) => ['status' => 'success', 'id' => $id, 'name' => "Pack $id", 'versions' => [
+            ['id' => 1, 'name' => '1.0', 'released' => 1, 'private' => false, 'targets' => []],
+        ]];
+        Http::fake([
+            $prefix.'search/*' => Http::response(['status' => 'success', 'packs' => [6, 5]]),
+            $prefix.'5' => Http::response($pack(5)),
+            $prefix.'6' => Http::response($pack(6)),
+        ]);
+        $cache = $this->cache(new CapturingExecutor());
+        $catalog = new ModpackCatalog(
+            new ModrinthSource($cache), new CurseForgeSource($cache),
+            new FtbModpackSource(), new TechnicModpackSource(), new AtlauncherModpackSource(),
+        );
+
+        $results = $catalog->searchPage(new Server(), ModpackProvider::Ftb, 'demo', 1);
+
+        self::assertFalse($results['error']);
+        self::assertSame(['6', '5'], array_column($results['hits'], 'project_id'));
+        Http::assertSentCount(3);
+        self::assertSame($pack(5), Cache::get('mod-manager:ftb-summary:v2:5'));
+    }
+
     public function test_ftb_catalog_search_batches_summary_reads_and_preserves_result_order(): void
     {
         $repository = new class(new ArrayStore()) extends LaravelCacheRepository

@@ -61,7 +61,12 @@ final class FtbModpackSource
 
         $packs = $pending = [];
         $unavailable = false;
-        $summaries = Cache::many(array_map(self::summaryKey(...), array_values($ids)));
+        try {
+            $summaries = Cache::many(array_map(self::summaryKey(...), array_values($ids)));
+        } catch (Throwable $exception) {
+            report($exception);
+            $summaries = [];
+        }
         foreach ($ids as $id) {
             $pack = $summaries[self::summaryKey($id)] ?? null;
             if (is_array($pack)) {
@@ -95,7 +100,11 @@ final class FtbModpackSource
                 }
                 if ($pack !== []) {
                     $packs[$id] = $pack;
-                    Cache::put(self::summaryKey($id), $pack, 60);
+                    try {
+                        Cache::put(self::summaryKey($id), $pack, 60);
+                    } catch (Throwable $exception) {
+                        report($exception);
+                    }
                 }
             }
         }
