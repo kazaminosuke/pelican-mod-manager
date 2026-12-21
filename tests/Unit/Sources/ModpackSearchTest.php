@@ -415,6 +415,39 @@ final class ModpackSearchTest extends TestCase
         Http::assertSentCount(1);
     }
 
+    #[TestWith([503, [], true, false, 2])]
+    #[TestWith([502, [], false, true, 2])]
+    #[TestWith([429, ['Retry-After' => '30'], false, true, 1])]
+    #[TestWith([503, ['Retry-After' => '30'], false, true, 1])]
+    #[TestWith([404, [], false, true, 1])]
+    public function test_ftb_retries_a_temporary_search_failure_only_once(
+        int $status,
+        array $headers,
+        bool $recovers,
+        bool $error,
+        int $requests,
+    ): void {
+        app()->instance(ExceptionHandler::class, $this->createStub(ExceptionHandler::class));
+        Http::preventStrayRequests();
+        $url = 'https://api.feed-the-beast.com/v1/modpacks/public/modpack/search/8?term=demo';
+        Http::fake([
+            $url => Http::sequence()
+                ->push([], $status, $headers)
+                ->push($recovers ? ['packs' => []] : [], $recovers ? 200 : 503),
+        ]);
+        $cache = $this->cache(new CapturingExecutor());
+        $catalog = new ModpackCatalog(
+            new ModrinthSource($cache), new CurseForgeSource($cache),
+            new FtbModpackSource(), new TechnicModpackSource(), new AtlauncherModpackSource(),
+        );
+
+        $result = $catalog->searchPage(new Server(), ModpackProvider::Ftb, 'demo', 1);
+
+        self::assertSame($error, $result['error']);
+        self::assertSame([], $result['hits']);
+        Http::assertSentCount($requests);
+    }
+
     #[TestWith([true])]
     #[TestWith([false])]
     public function test_ftb_catalog_keeps_successful_results_during_summary_cache_outage(bool $rejectRead): void

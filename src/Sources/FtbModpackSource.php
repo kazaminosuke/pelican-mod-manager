@@ -2,7 +2,9 @@
 
 namespace Kazaminosuke\ModManager\Sources;
 
+use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\Pool;
+use Illuminate\Http\Client\RequestException;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
@@ -41,6 +43,18 @@ final class FtbModpackSource
         $response = UpstreamHttp::json()
             ->timeout(8)
             ->connectTimeout(3)
+            ->retry(2, 100, static function (Throwable $exception, PendingRequest $request): bool {
+                if (!$exception instanceof RequestException
+                    || !in_array($exception->response->status(), [502, 503, 504], true)
+                    || $exception->response->header('Retry-After') !== '') {
+                    return false;
+                }
+
+                // Keep a single retry short on this interactive GET.
+                $request->timeout(2)->connectTimeout(2);
+
+                return true;
+            })
             ->get(self::SEARCH, ['term' => $query])
             ->throw();
         $payload = json_decode($response->body());
