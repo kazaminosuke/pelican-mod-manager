@@ -57,6 +57,7 @@ use Kazaminosuke\ModManager\Support\InstalledScanResult;
 use Kazaminosuke\ModManager\Support\LatestVersionLookupResult;
 use Kazaminosuke\ModManager\Support\PluginBackgroundRunner;
 use Kazaminosuke\ModManager\Support\WingsRemoteFilesystem;
+use Kazaminosuke\ModManager\Tests\Support\InstalledDirectoryTransport;
 use Kazaminosuke\ModManager\Tests\Unit\Services\DeploymentWings;
 use Livewire\Livewire;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -1787,6 +1788,7 @@ final class CatalogViewUnificationTest extends TestCase
 
         $repo = $this->createStub(DaemonFileRepository::class);
         $repo->method('setServer')->willReturnSelf();
+        $repo->method('getHttpClient')->willReturn(InstalledDirectoryTransport::fromListings($repo));
         $repo->method('getDirectory')->willReturnCallback(
             static function (string $path = '/') use ($includeInstalledMetadata, $metadataJson): array {
                 if (!$includeInstalledMetadata) {

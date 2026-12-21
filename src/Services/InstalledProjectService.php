@@ -542,16 +542,38 @@ class InstalledProjectService
 
         try {
             $folder = $this->getProjectFolder($server, $fileRepository, $type);
-            $listing = $fileRepository->setServer($server)->getDirectory($folder);
+            $listing = $this->readInstalledDirectory($server, $fileRepository, $folder);
         } catch (Throwable $exception) {
             report($exception);
 
             return null;
         }
 
-        $files = $this->archiveListing($listing, $type);
+        $files = $listing === null ? null : $this->archiveListing($listing, $type);
 
         return $files === null ? null : $this->directoryFingerprint($folder, $files);
+    }
+
+    /** @return list<mixed>|null */
+    private function readInstalledDirectory(Server $server, DaemonFileRepository $files, string $folder): ?array
+    {
+        $response = $files->setServer($server)->getHttpClient()
+            ->get("/api/servers/{$server->uuid}/files/list-directory", ['directory' => $folder]);
+        $response->throw();
+        if ($response->status() !== 200) {
+            throw new Exception('Unable to read the installed directory.');
+        }
+
+        // Panel's getDirectory() decodes both [] and {} into a PHP array.
+        // Only a genuine JSON array proves the directory contents.
+        $body = $response->body();
+        if (!str_starts_with(ltrim($body), '[')) {
+            return null;
+        }
+
+        $rows = json_decode($body, true);
+
+        return is_array($rows) && array_is_list($rows) ? $rows : null;
     }
 
     /**
@@ -668,14 +690,14 @@ class InstalledProjectService
 
         try {
             $folder = $this->getProjectFolder($server, $fileRepository, $type);
-            $directoryContents = $fileRepository->setServer($server)->getDirectory($folder);
+            $directoryContents = $this->readInstalledDirectory($server, $fileRepository, $folder);
         } catch (Exception $exception) {
             report($exception);
 
             return InstalledScanResult::failed('wings_directory_unavailable');
         }
 
-        $diskFiles = $this->archiveListing($directoryContents, $type);
+        $diskFiles = $directoryContents === null ? null : $this->archiveListing($directoryContents, $type);
         if ($diskFiles === null) {
             return InstalledScanResult::failed('wings_directory_invalid');
         }
