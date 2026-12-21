@@ -1264,10 +1264,12 @@ class InstalledProjectService
     ): array {
         $installed = [];
         $unresolved = [];
+        $providerFailed = $lookupFailures !== [];
+        $hashFailureByFilename = $providerFailed ? [] : array_fill_keys($hashFailures, true);
 
         foreach ($remainingFilenames as $filename) {
             $key = strtolower($filename);
-            $transient = $this->isTransientScanIdentificationFailure($filename, $hashFailures, $lookupFailures);
+            $transient = $providerFailed || isset($hashFailureByFilename[$filename]);
             $existingInstalled = $installedByFilename[$key] ?? null;
 
             if ($transient && is_array($existingInstalled)) {
@@ -1314,15 +1316,6 @@ class InstalledProjectService
             'installed' => $installed,
             'unresolved' => $unresolved,
         ];
-    }
-
-    /**
-     * @param  array<int, string>  $hashFailures
-     * @param  array<int, string>  $lookupFailures
-     */
-    protected function isTransientScanIdentificationFailure(string $filename, array $hashFailures, array $lookupFailures): bool
-    {
-        return in_array($filename, $hashFailures, true) || $lookupFailures !== [];
     }
 
     /**
