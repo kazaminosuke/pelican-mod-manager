@@ -2750,7 +2750,7 @@ class ModManagerPage extends Page implements HasTable
      */
     protected function applyInstalledSearch(array $installedMods, array $unknownFiles, ?string $search): array
     {
-        if (!$search) {
+        if ($search === null || $search === '') {
             return [
                 'mods' => array_values($installedMods),
                 'unknown' => array_values($unknownFiles),

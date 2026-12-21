@@ -891,6 +891,29 @@ final class CatalogViewUnificationTest extends TestCase
             ->assertDontSee($heading);
     }
 
+    public function test_installed_search_treats_zero_as_a_nonempty_query(): void
+    {
+        $this->fakeCatalogSources();
+        $this->bindStubDaemonFileRepository(
+            includeInstalledMetadata: true,
+            transformMetadata: static fn (string $json): string => str_replace('"sodium-cf"', '"lithium0"', $json),
+        );
+        $this->configureServerPanelFor(ProjectType::Mod);
+        $server = Filament::getTenant();
+        assert($server instanceof Server);
+        $service = app(InstalledProjectService::class);
+        $fingerprint = $service->probeDirectory($server, app(DaemonFileRepository::class), ProjectType::Mod);
+        $scan = InstalledScanResult::success(['local0.jar', 'unmatched.jar'], 4, directoryFingerprint: $fingerprint);
+        cache()->put($service->getHashScanCacheKey($server, ProjectType::Mod), $scan->toCachePayload(), 3600);
+
+        Livewire::test(ModManagerPage::class)->set('activeTab', 'installed')->call('loadTable')
+            ->assertSee('Sodium')->assertSee('Lithium')->assertSee('unmatched.jar')
+            ->set('tableSearch', '0')->call('loadTable')
+            ->assertSee('Lithium')->assertSee('local0.jar')->assertDontSee('Sodium')->assertDontSee('unmatched.jar')
+            ->set('tableSearch', '')->call('loadTable')
+            ->assertSee('Sodium')->assertSee('unmatched.jar');
+    }
+
     public function test_idle_installed_poll_rechecks_versions_only_after_the_latest_cache_lifetime(): void
     {
         $this->freezeTime();
