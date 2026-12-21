@@ -916,7 +916,7 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
         }
 
         if ($project === null) {
-            throw new SourceFetchNotFoundException("Spigot resource [$projectId] was not found.");
+            throw new Exception("Invalid Spigot project response for [$projectId]: missing project ID.");
         }
 
         if (ltrim($project['project_id'], '0') !== ltrim($projectId, '0')) {
