@@ -76,8 +76,12 @@ class ModpackInventory
                 }
                 $value = json_decode($body, true);
 
-                return is_array($value) && is_string($value['provider'] ?? null) && is_string($value['pack_id'] ?? null)
-                    ? $value : [];
+                if (!is_array($value) || !is_string($value['provider'] ?? null) || !is_string($value['pack_id'] ?? null)
+                    || trim($value['provider']) === '' || trim($value['pack_id']) === '') {
+                    throw new ModpackException('The legacy modpack inventory marker is invalid.');
+                }
+
+                return $value;
             } finally {
                 $stream->close();
             }

@@ -78,6 +78,24 @@ final class ModpackInventoryTest extends TestCase
         self::assertSame($expected, $inventory->legacy($server, $repo));
     }
 
+    public function test_invalid_legacy_marker_does_not_hide_the_installed_pack_after_it_is_repaired(): void
+    {
+        $expected = ['provider' => 'modrinth', 'pack_id' => 'pack'];
+        $body = json_encode($expected, JSON_THROW_ON_ERROR);
+        [$server, $repo, $wings] = $this->inventoryFixture(strlen($body), 2);
+        $wings->shouldReceive('readStream')->twice()->with($repo, $server, '.mod-manager-modpack.json')
+            ->andReturn(Utils::streamFor(str_pad('{"provider":"modrinth"}', strlen($body))), Utils::streamFor($body));
+
+        $inventory = new ModpackInventory();
+        try {
+            $inventory->legacy($server, $repo);
+            self::fail('A present but invalid marker must not be treated as absent.');
+        } catch (ModpackException $exception) {
+            self::assertStringContainsString('invalid', $exception->getMessage());
+        }
+        self::assertSame($expected, $inventory->legacy($server, $repo));
+    }
+
     private function inventoryFixture(int $size, int $reads): array
     {
         $server = new Server();
