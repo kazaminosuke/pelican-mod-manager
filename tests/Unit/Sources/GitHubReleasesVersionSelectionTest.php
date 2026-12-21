@@ -159,6 +159,53 @@ class GitHubReleasesVersionSelectionTest extends TestCase
         self::assertSame(2048, $versions[0]['files'][0]['size']);
     }
 
+    public function test_latest_release_lookup_reuses_fresh_repositories_across_different_batches(): void
+    {
+        Http::fake([
+            'https://api.github.com/repos/example/first/releases*' => Http::response([
+                ['tag_name' => 'v1', 'assets' => [$this->asset('first.jar')]],
+            ]),
+            'https://api.github.com/repos/example/empty/releases*' => Http::response([]),
+            'https://api.github.com/repos/example/new/releases*' => Http::response([
+                ['tag_name' => 'v2', 'assets' => [$this->asset('new.jar')]],
+            ]),
+        ]);
+        [$first, $empty, $alias, $new] = array_map(
+            static fn (string $project) => new LatestVersionLookupRequest(ProjectSourceKey::GitHubReleases->value, $project),
+            ['example/first', 'example/empty', 'Example/First', 'example/new'],
+        );
+        $server = new Server();
+        $this->source->lookupLatestVersions([$first, $empty], $server, ProjectType::Plugin);
+        $second = $this->source->lookupLatestVersions([$alias, $empty, $new], $server, ProjectType::Plugin);
+
+        self::assertSame('v1', $second->version($alias->key())['id'] ?? null);
+        self::assertSame('v2', $second->version($new->key())['id'] ?? null);
+        self::assertSame([$empty->key()], $second->unresolvedKeys());
+        Http::assertSentCount(3);
+    }
+
+    public function test_latest_release_lookup_keeps_warm_rows_when_missing_batch_is_in_cooldown(): void
+    {
+        app()->instance(ExceptionHandler::class, $this->createStub(ExceptionHandler::class));
+        Http::fake([
+            'https://api.github.com/repos/example/warm/releases*' => Http::response([
+                ['tag_name' => 'v1', 'assets' => [$this->asset('plugin.jar')]],
+            ]),
+            'https://api.github.com/repos/example/failing/releases*' => Http::response(null, 503),
+        ]);
+        $warm = new LatestVersionLookupRequest(ProjectSourceKey::GitHubReleases->value, 'example/warm');
+        $failing = new LatestVersionLookupRequest(ProjectSourceKey::GitHubReleases->value, 'example/failing');
+        $server = new Server();
+        $this->source->lookupLatestVersions([$warm], $server, ProjectType::Plugin);
+        $this->source->lookupLatestVersions([$failing], $server, ProjectType::Plugin);
+
+        $mixed = $this->source->lookupLatestVersions([$warm, $failing], $server, ProjectType::Plugin);
+
+        self::assertSame('v1', $mixed->version($warm->key())['id'] ?? null);
+        self::assertArrayHasKey($failing->key(), $mixed->failures());
+        Http::assertSentCount(2);
+    }
+
     public function test_graphql_latest_ignores_zero_byte_jar_assets(): void
     {
         config()->set('pelican-mod-manager.github_token', 'fixture-token');
