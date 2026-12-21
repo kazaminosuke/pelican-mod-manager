@@ -23,6 +23,7 @@ use Kazaminosuke\ModManager\Support\LatestVersionLookupResult;
 use Kazaminosuke\ModManager\Support\ProjectIconUrl;
 use Kazaminosuke\ModManager\Support\SourceCache;
 use Kazaminosuke\ModManager\Support\SourceFetchSpec;
+use stdClass;
 use Throwable;
 
 /**
@@ -811,10 +812,10 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
                         'query' => $query,
                         'variables' => $variables,
                     ])
-                    ->json();
+                    ->object();
 
-                if (!is_array($response) || !is_array($response['data'] ?? null)) {
-                    $message = is_array($response) ? ($response['errors'][0]['message'] ?? null) : null;
+                if (!($response->data ?? null) instanceof stdClass) {
+                    $message = $response->errors[0]->message ?? null;
 
                     throw new Exception(is_string($message) ? $message : 'Invalid GitHub GraphQL response');
                 }
@@ -828,7 +829,7 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
                 continue;
             }
 
-            $errorsByAlias = $this->graphQlErrorsByAlias($response['errors'] ?? []);
+            $errorsByAlias = $this->graphQlErrorsByAlias(is_array($response->errors ?? null) ? $response->errors : []);
 
             foreach ($aliases as $alias => $repositoryKey) {
                 if (isset($errorsByAlias[$alias])) {
@@ -837,14 +838,26 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
                     continue;
                 }
 
-                $repository = $response['data'][$alias] ?? null;
-                if (!is_array($repository)) {
+                $data = $response->data;
+                if (property_exists($data, $alias) && $data->{$alias} === null) {
                     $this->recordUnresolved($unresolved, $requestsByRepository[$repositoryKey]);
 
                     continue;
                 }
 
-                $version = $this->latestNormalizedGraphQlVersion($repository);
+                $repository = $data->{$alias} ?? null;
+                $nodes = $repository->releases->nodes ?? null;
+                if (!$repository instanceof stdClass || !is_array($nodes)) {
+                    $this->recordFailure(
+                        $failures,
+                        $requestsByRepository[$repositoryKey],
+                        "Invalid GitHub GraphQL release list for repository $repositoryKey",
+                    );
+
+                    continue;
+                }
+
+                $version = $this->latestNormalizedGraphQlVersion($nodes);
                 if ($version === null) {
                     $this->recordUnresolved($unresolved, $requestsByRepository[$repositoryKey]);
 
@@ -1043,13 +1056,13 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
         $messages = [];
 
         foreach ($errors as $error) {
-            if (!is_array($error)) {
+            if (!$error instanceof stdClass) {
                 continue;
             }
 
-            $alias = $error['path'][0] ?? null;
+            $alias = $error->path[0] ?? null;
             if (is_string($alias)) {
-                $messages[$alias] = (string) ($error['message'] ?? 'GitHub GraphQL lookup failed');
+                $messages[$alias] = (string) ($error->message ?? 'GitHub GraphQL lookup failed');
             }
         }
 
@@ -1057,40 +1070,40 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
     }
 
     /**
-     * @param array<string, mixed> $repository
+     * @param  array<int, mixed>  $nodes
      * @return array<string, mixed>|null
      */
-    protected function latestNormalizedGraphQlVersion(array $repository): ?array
+    protected function latestNormalizedGraphQlVersion(array $nodes): ?array
     {
-        foreach ($repository['releases']['nodes'] ?? [] as $release) {
-            if (!is_array($release) || ($release['isDraft'] ?? false)) {
+        foreach ($nodes as $release) {
+            if (!$release instanceof stdClass || ($release->isDraft ?? false)) {
                 continue;
             }
 
             $assets = [];
-            foreach ($release['releaseAssets']['nodes'] ?? [] as $asset) {
-                if (!is_array($asset)) {
+            foreach ($release->releaseAssets->nodes ?? [] as $asset) {
+                if (!$asset instanceof stdClass) {
                     continue;
                 }
 
                 $assets[] = [
-                    'name' => $asset['name'] ?? '',
-                    'browser_download_url' => $asset['downloadUrl'] ?? null,
-                    'download_count' => $asset['downloadCount'] ?? 0,
-                    'size' => $asset['size'] ?? null,
-                    'digest' => $asset['digest'] ?? null,
+                    'name' => $asset->name ?? '',
+                    'browser_download_url' => $asset->downloadUrl ?? null,
+                    'download_count' => $asset->downloadCount ?? 0,
+                    'size' => $asset->size ?? null,
+                    'digest' => $asset->digest ?? null,
                 ];
             }
 
             $normalized = $this->normalizeVersion([
-                'id' => $release['databaseId'] ?? '',
-                'tag_name' => $release['tagName'] ?? '',
-                'name' => $release['name'] ?? '',
-                'body' => $release['description'] ?? null,
-                'draft' => $release['isDraft'] ?? false,
-                'prerelease' => $release['isPrerelease'] ?? false,
-                'created_at' => $release['createdAt'] ?? null,
-                'published_at' => $release['publishedAt'] ?? null,
+                'id' => $release->databaseId ?? '',
+                'tag_name' => $release->tagName ?? '',
+                'name' => $release->name ?? '',
+                'body' => $release->description ?? null,
+                'draft' => $release->isDraft ?? false,
+                'prerelease' => $release->isPrerelease ?? false,
+                'created_at' => $release->createdAt ?? null,
+                'published_at' => $release->publishedAt ?? null,
                 'assets' => $assets,
             ]);
 

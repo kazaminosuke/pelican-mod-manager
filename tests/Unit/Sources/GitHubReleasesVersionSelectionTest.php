@@ -179,6 +179,28 @@ class GitHubReleasesVersionSelectionTest extends TestCase
         Http::assertSent(fn ($request): bool => str_contains($request['query'], 'size'));
     }
 
+    public function test_malformed_graphql_rows_do_not_look_like_repositories_without_releases(): void
+    {
+        config()->set('pelican-mod-manager.github_token', 'fixture-token');
+        Http::fake(['https://api.github.com/graphql' => Http::response(['data' => [
+            'repository_0' => ['releases' => ['nodes' => (object) []]],
+            'repository_1' => ['releases' => ['nodes' => []]],
+            'repository_2' => null,
+            // repository_3 was omitted rather than explicitly null.
+            'repository_4' => ['releases' => null],
+        ]])]);
+
+        $requests = array_map(
+            static fn (string $name) => new LatestVersionLookupRequest(ProjectSourceKey::GitHubReleases->value, 'example/'.$name),
+            ['bad', 'empty', 'missing', 'omitted', 'unavailable'],
+        );
+        $latest = $this->source->lookupLatestVersions($requests, new Server(), ProjectType::Plugin);
+
+        self::assertSame([$requests[0]->key(), $requests[3]->key(), $requests[4]->key()], array_keys($latest->failures()));
+        self::assertSame([$requests[1]->key(), $requests[2]->key()], $latest->unresolvedKeys());
+        Http::assertSentCount(1);
+    }
+
     #[TestWith([false])]
     #[TestWith([true])]
     #[TestWith([false, true])]
