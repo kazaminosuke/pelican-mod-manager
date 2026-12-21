@@ -1672,6 +1672,27 @@ class ModManagerPage extends Page implements HasTable
         return $clampedPage;
     }
 
+    private function readInstalledDisplayCache(string $key): mixed
+    {
+        try {
+            return Cache::get($key);
+        } catch (Throwable $exception) {
+            report($exception);
+
+            return null;
+        }
+    }
+
+    private function writeInstalledDisplayCache(string $key, int|\DateTimeInterface $ttl): void
+    {
+        try {
+            Cache::put($key, $this->installedModsMetadata, $ttl);
+        } catch (Throwable $exception) {
+            // An advisory cache failure does not invalidate the Wings read.
+            report($exception);
+        }
+    }
+
     /** @return array<int, array{source: string, project_id: string, project_slug: string, project_title: string, version_id: string, version_number: string, filename: string, installed_at: string}> */
     protected function getInstalledModsMetadata(): array
     {
@@ -1692,12 +1713,7 @@ class ModManagerPage extends Page implements HasTable
             if ($type === ProjectType::ResourcePack) {
                 $generation = CacheVersion::hydration($server);
                 $cacheKey = "installed_metadata_display:v3:{$server->id}:resourcepack:{$generation}";
-                try {
-                    $cached = Cache::get($cacheKey);
-                } catch (Throwable $exception) {
-                    report($exception);
-                    $cached = null;
-                }
+                $cached = $this->readInstalledDisplayCache($cacheKey);
 
                 if (is_array($cached)) {
                     $this->installedModsMetadata = $cached;
@@ -1722,12 +1738,7 @@ class ModManagerPage extends Page implements HasTable
                     }
 
                     if ($this->installedScanDataReady) {
-                        try {
-                            Cache::put($cacheKey, $this->installedModsMetadata, InstalledOperationManager::DIRECTORY_PROBE_INTERVAL_SECONDS);
-                        } catch (Throwable $exception) {
-                            // An advisory cache failure does not invalidate the Wings read.
-                            report($exception);
-                        }
+                        $this->writeInstalledDisplayCache($cacheKey, InstalledOperationManager::DIRECTORY_PROBE_INTERVAL_SECONDS);
                     }
                 }
 
@@ -1747,7 +1758,7 @@ class ModManagerPage extends Page implements HasTable
             $generation = CacheVersion::hydration($server);
             $typeKey = $type instanceof ProjectType ? $type->value : 'unknown';
             $cacheKey = "installed_metadata_display:v2:{$server->id}:{$typeKey}:{$generation}";
-            $cached = Cache::get($cacheKey);
+            $cached = $this->readInstalledDisplayCache($cacheKey);
             $cacheHit = is_array($cached);
             $metadataStatus = 'cache';
             $canPrimeIndex = $cacheHit;
@@ -1773,7 +1784,7 @@ class ModManagerPage extends Page implements HasTable
                 // metadata document unconditionally and so doubles as a
                 // manual refresh for that case.
                 if ($metadataResult->isAuthoritative()) {
-                    Cache::put($cacheKey, $this->installedModsMetadata, now()->addHour());
+                    $this->writeInstalledDisplayCache($cacheKey, now()->addHour());
                     $canPrimeIndex = true;
                 }
             }
