@@ -214,21 +214,21 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
         }
 
         $choices = [];
-        foreach (array_slice($versions, 0, 25) as $version) {
+        foreach ($versions as $version) {
             if (!is_array($version)) {
                 continue;
             }
 
-            $id = trim((string) ($version['id'] ?? ''));
-            $number = trim((string) ($version['version_number'] ?? ''));
-            if ($id === '' || $number === '') {
+            $id = is_string($version['id'] ?? null) ? trim($version['id']) : '';
+            $number = is_string($version['version_number'] ?? null) ? trim($version['version_number']) : '';
+            if (preg_match('/^[A-Za-z0-9]+$/D', $id) !== 1 || $number === '') {
                 continue;
             }
 
             $gameVersions = is_array($version['game_versions'] ?? null) ? $version['game_versions'] : [];
             $loaders = is_array($version['loaders'] ?? null) ? $version['loaders'] : [];
-            $minecraft = count($gameVersions) === 1 ? trim((string) $gameVersions[0]) : null;
-            $loader = count($loaders) === 1 ? ModpackLoader::normalize($loaders[0]) : null;
+            $minecraft = count($gameVersions) === 1 && is_string($gameVersions[0] ?? null) ? trim($gameVersions[0]) : null;
+            $loader = count($loaders) === 1 && is_string($loaders[0] ?? null) ? ModpackLoader::normalize($loaders[0]) : null;
             $label = $number;
             if ($minecraft !== null && $minecraft !== '') {
                 $label .= ' · '.$minecraft;
@@ -248,6 +248,14 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
                 'minecraft' => $minecraft !== '' ? $minecraft : null,
                 'loader' => $loader,
             ];
+
+            if (count($choices) === 25) {
+                break;
+            }
+        }
+
+        if ($versions !== [] && $choices === []) {
+            throw new Exception('Modrinth modpack version list contained no valid releases.');
         }
 
         return $choices;

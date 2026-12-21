@@ -125,6 +125,38 @@ final class ModpackCatalogTableTest extends TestCase
         Http::assertSentCount(11);
     }
 
+    public function test_malformed_modrinth_modpack_rows_do_not_clear_a_healthy_version_preview(): void
+    {
+        Http::fake([
+            'https://api.modrinth.com/v2/project/OnePack/version?*' => Http::sequence()
+                ->push([['id' => 'MRv1', 'version_number' => 'one']])
+                ->push([['error' => 'missing version data'], null])
+                ->push([
+                    ['id' => ['bad'], 'version_number' => 'broken'],
+                    ['id' => 'MRbad', 'version_number' => ['broken']],
+                    ['id' => 'MRv2', 'version_number' => 'two', 'game_versions' => ['legacy' => '1.20.1'], 'loaders' => ['legacy' => 'fabric']],
+                    ['id' => 'MRv3', 'version_number' => 'three', 'game_versions' => ['1.21.1'], 'loaders' => ['fabric']],
+                ]),
+        ]);
+        $catalog = app(ModpackCatalog::class);
+        $selection = 'modrinth:OnePack';
+
+        self::assertSame(['MRv1'], array_column($catalog->versionList($selection), 'id'));
+        try {
+            $catalog->versionList($selection, refresh: true);
+            self::fail('An entirely malformed version list must not masquerade as an empty release list.');
+        } catch (VersionSelectionException $exception) {
+            self::assertSame(VersionSelectionException::UNAVAILABLE, $exception->reason);
+        }
+
+        self::assertSame(['MRv1'], array_column($catalog->versionList($selection), 'id'));
+        $mixed = $catalog->versionList($selection, refresh: true);
+        self::assertSame(['MRv2', 'MRv3'], array_column($mixed, 'id'));
+        self::assertSame([null, '1.21.1'], array_column($mixed, 'minecraft'));
+        self::assertSame([null, 'fabric'], array_column($mixed, 'loader'));
+        Http::assertSentCount(3);
+    }
+
     public function test_modpack_versions_modal_distinguishes_outage_from_no_releases(): void
     {
         $providerAvailable = false;
