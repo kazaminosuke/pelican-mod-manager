@@ -259,13 +259,14 @@ final class ModpackCatalogTable extends Component implements HasActions, HasSche
                 $requestedPage = $page;
                 // Providers without server-side paging return one bounded list.
                 $page = $hasFilters ? min(ModpackCatalog::CATALOG_PAGE_LIMIT, max(1, $page)) : 1;
-                $result = $this->searchPage($provider, (string) ($search ?? ''), $page, $minecraft, $loader);
+                $server = $this->resolveServer();
+                $result = $this->searchPage($server, $provider, (string) ($search ?? ''), $page, $minecraft, $loader);
                 if (!$result['error']) {
                     $lastPage = max(1, (int) ceil($result['total_hits'] / ModpackCatalog::PAGE_SIZE));
                     if ($page > $lastPage) {
                         $page = $lastPage;
                         if ($result['total_hits'] > 0) {
-                            $result = $this->searchPage($provider, (string) ($search ?? ''), $page, $minecraft, $loader);
+                            $result = $this->searchPage($server, $provider, (string) ($search ?? ''), $page, $minecraft, $loader);
                         }
                     }
                 }
@@ -885,13 +886,13 @@ final class ModpackCatalogTable extends Component implements HasActions, HasSche
      * @return array{hits: list<array<string, mixed>>, total_hits: int, error: bool}
      */
     private function searchPage(
+        Server $server,
         ModpackProvider $provider,
         string $query,
         int $page,
         ?string $minecraft,
         ?string $loader,
     ): array {
-        $server = $this->resolveServer();
         $cacheKey = 'modpack-catalog-table:'.hash('sha256', serialize([
             $server->getKey(),
             $provider->value,
