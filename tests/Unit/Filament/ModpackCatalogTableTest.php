@@ -577,6 +577,40 @@ final class ModpackCatalogTableTest extends TestCase
             && str_contains($request['facets'], 'versions:1.21.4'));
     }
 
+    public function test_server_catalog_reuses_server_lookup_when_a_page_is_corrected(): void
+    {
+        Schema::create('servers', fn ($table) => $table->id());
+        DB::table('servers')->insert(['id' => 10]);
+        Http::fake([
+            'api.modrinth.com/v2/tag/game_version' => Http::response([]),
+            'api.modrinth.com/v2/search*' => static fn ($request) => Http::response([
+                'hits' => (int) $request['offset'] === 0 ? [['project_id' => 'OnePack', 'title' => 'Remaining pack']] : [],
+                'total_hits' => 1,
+            ]),
+        ]);
+        $table = Livewire::test(ModpackCatalogTable::class, [
+            'mode' => ModpackCatalogTable::MODE_SERVER,
+            'serverId' => 10,
+            'provider' => ModpackProvider::Modrinth->value,
+            'targetStatePath' => 'data.mm_project',
+        ]);
+        $pageName = $table->instance()->getTablePaginationPageName();
+
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+        try {
+            $table->call('setPage', 2, $pageName)
+                ->assertSee('Remaining pack')
+                ->assertSet('paginators.'.$pageName, 1);
+
+            self::assertCount(1, array_filter(DB::getQueryLog(), static fn (array $row): bool => str_contains($row['query'], 'from "servers"')));
+        } finally {
+            DB::disableQueryLog();
+            DB::flushQueryLog();
+        }
+        Http::assertSent(static fn ($request): bool => str_contains($request->url(), '/search') && (int) $request['offset'] === ModpackCatalog::PAGE_SIZE);
+    }
+
     public function test_modpack_catalog_distinguishes_cold_provider_failure_from_zero_matches(): void
     {
         Http::fake([
