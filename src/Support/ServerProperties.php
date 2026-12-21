@@ -10,9 +10,9 @@ namespace Kazaminosuke\ModManager\Support;
  */
 final class ServerProperties
 {
-    // Java Properties keys are case-sensitive. Plain keys can be followed
-    // by '=', ':', or horizontal whitespace (or have an empty value).
-    private const RESOURCE_PACK_LINE = '/^([ \t\f]*)(resource-pack(?:-sha1)?)(?:([ \t\f]*[=:][ \t\f]*|[ \t\f]+)(.*))?$/D';
+    // Scan the key and separator before decoding: escaped whitespace and
+    // delimiters belong to the key, and the original spelling is kept on writes.
+    private const PROPERTY_LINE = '/^([ \t\f]*)((?:\\\\.|[^ \t\f=:\\\\])+)(?:([ \t\f]*[=:][ \t\f]*|[ \t\f]+)(.*))?$/D';
 
     private const HORIZONTAL_WHITESPACE = " \t\f";
 
@@ -21,8 +21,7 @@ final class ServerProperties
     {
         $values = [];
         foreach (self::logicalLines(preg_split('/\r\n|\n|\r/', $content) ?: []) as [$line]) {
-            if (preg_match(self::RESOURCE_PACK_LINE, $line, $matches) === 1) {
-                $key = $matches[2];
+            if (preg_match(self::PROPERTY_LINE, $line, $matches) === 1 && ($key = self::resourcePackKey($matches[2])) !== null) {
                 try {
                     // The separator already consumes leading whitespace. Java
                     // Properties preserves trailing spaces and tabs in the value.
@@ -35,6 +34,19 @@ final class ServerProperties
         }
 
         return $values;
+    }
+
+    private static function resourcePackKey(string $key): ?string
+    {
+        if (str_contains($key, '\\')) {
+            try {
+                $key = self::decodeValue($key);
+            } catch (\InvalidArgumentException|\JsonException) {
+                return null;
+            }
+        }
+
+        return $key === 'resource-pack' || $key === 'resource-pack-sha1' ? $key : null;
     }
 
     /** @return iterable<string> Continued property records with comments omitted. */
@@ -89,14 +101,13 @@ final class ServerProperties
 
         $unterminated = false;
         foreach (self::logicalLines($lines) as $index => [$line, $lastIndex, $openAtEnd]) {
-            if (preg_match(self::RESOURCE_PACK_LINE, $line, $matches) !== 1) {
+            if (preg_match(self::PROPERTY_LINE, $line, $matches) !== 1 || ($key = self::resourcePackKey($matches[2])) === null) {
                 $unterminated = $openAtEnd;
 
                 continue;
             }
 
-            $key = $matches[2];
-            $lines[$index] = $matches[1].$key.($matches[3] ?? '=').$values[$key];
+            $lines[$index] = $matches[1].$matches[2].($matches[3] ?? '=').$values[$key];
             for ($continuation = $index + 1; $continuation <= $lastIndex; $continuation++) {
                 unset($lines[$continuation]);
             }

@@ -7,6 +7,19 @@ use PHPUnit\Framework\TestCase;
 
 final class ServerPropertiesTest extends TestCase
 {
+    public function test_escaped_target_keys_are_updated_without_changing_their_spelling(): void
+    {
+        $content = "motd=Keep\nresource-pack=https://example.test/first.zip\nresource\\u002dpack : https://example.test/second.zip\nresource\\-pack-sha1=oldhash\nresource\\ pack=unrelated\n";
+        self::assertSame([
+            'resource-pack' => 'https://example.test/second.zip',
+            'resource-pack-sha1' => 'oldhash',
+        ], ServerProperties::resourcePackValues($content));
+
+        $cleared = ServerProperties::withResourcePack($content, null, null);
+        self::assertSame("motd=Keep\nresource-pack=\nresource\\u002dpack : \nresource\\-pack-sha1=\nresource\\ pack=unrelated\n", $cleared);
+        self::assertSame(['resource-pack' => '', 'resource-pack-sha1' => ''], ServerProperties::resourcePackValues($cleared));
+    }
+
     public function test_updates_existing_values_without_reordering_unrelated_lines(): void
     {
         $content = "# Keep this comment\r\nlevel-name=world\r\nresource-pack = old\r\nresource-pack-sha1=oldhash\r\n";
