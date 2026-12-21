@@ -1786,7 +1786,10 @@ class SpigotSourceTest extends TestCase
         Http::assertSentCount(2);
     }
 
-    public function test_wrong_official_spigot_project_does_not_replace_cached_metadata(): void
+    #[TestWith([200, ['id' => '43', 'title' => 'Unrelated'], false])]
+    #[TestWith([200, ['error' => 'Temporarily unavailable'], false])]
+    #[TestWith([404, ['error' => 'Not found'], true])]
+    public function test_spigot_project_refresh_does_not_replace_cached_metadata_on_missing_or_invalid_response(int $status, array $payload, bool $completed): void
     {
         $repo = new LaravelCacheRepository(new ArrayStore());
         $source = null;
@@ -1797,10 +1800,10 @@ class SpigotSourceTest extends TestCase
         $executor->shouldReceive('emptyResult')->andReturn(null);
         $cache = new SourceCache($repo, new InstalledOperationManager($repo, app('config')), $executor);
         $source = new SpigotSource($cache);
-        $respond = 201;
+        $first = true;
         Http::preventStrayRequests();
-        Http::fake(['*spigotmc.org/*' => static function () use (&$respond) {
-            return $respond === 201 ? Http::response(['id' => '42', 'title' => 'Original']) : Http::response(['id' => '43', 'title' => 'Unrelated'], $respond);
+        Http::fake(['*spigotmc.org/*' => static function () use (&$first, $status, $payload) {
+            return $first ? Http::response(['id' => '42', 'title' => 'Original']) : Http::response($payload, $status);
         }]);
         self::assertSame('Original', $source->getProject('42')['title'] ?? null);
         $method = new \ReflectionMethod($source, 'projectSpec');
@@ -1808,8 +1811,8 @@ class SpigotSourceTest extends TestCase
         $entry = $repo->get($spec->cacheKey());
         $entry['fresh_until'] = time() - 1;
         $repo->put($spec->cacheKey(), $entry, 300);
-        $respond = 200;
-        self::assertFalse($cache->revalidate($spec, CacheProfile::ProjectMetadata));
+        $first = false;
+        self::assertSame($completed, $cache->revalidate($spec, CacheProfile::ProjectMetadata));
         self::assertSame('Original', $source->peekProject('42', false)['data']['title'] ?? null);
         Http::assertSentCount(2);
     }
