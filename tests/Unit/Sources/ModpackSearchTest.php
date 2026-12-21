@@ -458,6 +458,34 @@ final class ModpackSearchTest extends TestCase
         self::assertSame(4, $executor->spec->arguments['params']['modLoaderType']);
     }
 
+    public function test_catalog_search_batches_curseforge_title_hints_without_reordering_hits(): void
+    {
+        $hits = [
+            ['project_id' => '10', 'title' => 'Old title'],
+            ['project_id' => '20', 'title' => 'Another pack'],
+            ['project_id' => '10', 'title' => 'Current title'],
+            ['project_id' => '30'],
+        ];
+        $cache = $this->cache(new CapturingExecutor(['hits' => $hits, 'total_hits' => 4]));
+        $catalog = new ModpackCatalog(
+            new ModrinthSource($cache),
+            new CurseForgeSource($cache),
+            new FtbModpackSource(), new TechnicModpackSource(), new AtlauncherModpackSource(),
+        );
+        Cache::swap(new LaravelCacheRepository(new ArrayStore()));
+        Cache::shouldReceive('putMany')->once()->with([
+            'mod-manager:cf-title:10' => 'Current title',
+            'mod-manager:cf-title:20' => 'Another pack',
+        ], 600)->andReturn(false);
+        Cache::shouldReceive('put')->never();
+
+        $result = $catalog->searchPage(new Server(), ModpackProvider::CurseForge, '', 1);
+
+        self::assertFalse($result['error']);
+        self::assertSame(4, $result['total_hits']);
+        self::assertSame(['Old title', 'Another pack', 'Current title', ''], array_column($result['hits'], 'title'));
+    }
+
     public function test_catalog_search_survives_an_advisory_curseforge_title_cache_write_failure(): void
     {
         $executor = new CapturingExecutor(['hits' => [['project_id' => '10', 'title' => 'Pack']], 'total_hits' => 1]);
@@ -468,7 +496,7 @@ final class ModpackSearchTest extends TestCase
             new FtbModpackSource(), new TechnicModpackSource(), new AtlauncherModpackSource(),
         );
         Cache::swap(new LaravelCacheRepository(new ArrayStore()));
-        Cache::shouldReceive('put')->once()->with('mod-manager:cf-title:10', 'Pack', 600)
+        Cache::shouldReceive('putMany')->once()->with(['mod-manager:cf-title:10' => 'Pack'], 600)
             ->andThrow(new \RuntimeException('Temporary advisory cache outage'));
 
         $result = $catalog->searchPage(new Server(), ModpackProvider::CurseForge, '', 1);

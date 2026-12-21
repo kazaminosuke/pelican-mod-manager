@@ -103,6 +103,7 @@ final class ModpackCatalog
         }
 
         $hits = [];
+        $titleHints = [];
         foreach ($result['hits'] as $hit) {
             if (!is_array($hit) || blank($hit['project_id'] ?? null)) {
                 continue;
@@ -129,14 +130,18 @@ final class ModpackCatalog
                 ? trim($hit['author'])
                 : null;
 
-            if ($provider === ModpackProvider::CurseForge && $hit['title'] !== '' && app()->bound('cache')) {
-                try {
-                    Cache::put('mod-manager:cf-title:'.$hit['project_id'], $hit['title'], 600);
-                } catch (Throwable) {
-                    // This display hint must not discard valid search results.
-                }
+            if ($provider === ModpackProvider::CurseForge && $hit['title'] !== '') {
+                $titleHints['mod-manager:cf-title:'.$hit['project_id']] = $hit['title'];
             }
             $hits[] = $hit;
+        }
+
+        if ($titleHints !== [] && app()->bound('cache')) {
+            try {
+                Cache::putMany($titleHints, 600);
+            } catch (Throwable) {
+                // These display hints must not discard valid search results.
+            }
         }
 
         return ['hits' => $hits, 'total_hits' => min((int) $result['total_hits'], self::CATALOG_PAGE_LIMIT * self::PAGE_SIZE), 'error' => ($result['error'] ?? false) === true];
