@@ -1085,6 +1085,37 @@ final class ModpackSearchTest extends TestCase
         Http::assertSentCount(4);
     }
 
+    #[TestWith(['{}'])]
+    #[TestWith(['{"name":true}'])]
+    #[TestWith(['{"name":"  "}'])]
+    public function test_technic_version_selector_distinguishes_invalid_details_from_a_missing_pack(string $invalidBody): void
+    {
+        $handler = $this->createMock(ExceptionHandler::class);
+        $handler->expects(self::once())->method('report')->with(self::isInstanceOf(ModpackException::class));
+        Container::getInstance()->instance(ExceptionHandler::class, $handler);
+        Http::preventStrayRequests();
+        Http::fakeSequence('api.technicpack.net/modpack/tekkit-legends*')
+            ->push(['error' => 'Modpack does not exist'], 404)
+            ->push($invalidBody, 200, ['Content-Type' => 'application/json'])
+            ->push(['name' => 'tekkit-legends', 'version' => '1.1.1']);
+        $cache = $this->cache(new CapturingExecutor());
+        $catalog = new ModpackCatalog(
+            new ModrinthSource($cache), new CurseForgeSource($cache),
+            new FtbModpackSource(), new TechnicModpackSource(), new AtlauncherModpackSource(),
+        );
+
+        self::assertSame([], $catalog->versionList('technic:tekkit-legends'));
+        try {
+            $catalog->versionList('technic:tekkit-legends', refresh: true);
+            self::fail('An invalid Technic response was accepted as a valid version result.');
+        } catch (VersionSelectionException $exception) {
+            self::assertSame(VersionSelectionException::UNAVAILABLE, $exception->reason);
+        }
+
+        self::assertSame(['recommended'], array_column($catalog->versionList('technic:tekkit-legends', refresh: true), 'id'));
+        Http::assertSentCount(3);
+    }
+
     public function test_technic_search_keeps_the_first_hit_for_each_slug(): void
     {
         Http::preventStrayRequests();

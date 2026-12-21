@@ -108,8 +108,8 @@ final class TechnicModpackSource
         }
         $pack = $response->throw()->json();
 
-        if (!is_array($pack) || trim((string) ($pack['name'] ?? '')) === '') {
-            return null;
+        if (!is_array($pack) || !is_string($pack['name'] ?? null) || trim($pack['name']) === '') {
+            throw new ModpackException('Technic returned invalid pack details.');
         }
 
         $serverPackUrl = is_string($pack['serverPackUrl'] ?? null) ? $pack['serverPackUrl'] : '';
