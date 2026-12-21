@@ -71,9 +71,17 @@ final class ResourcePackService
     {
         $installed = $this->getInstalled($server, $fileRepository);
 
-        return $installed !== null && $this->matchesActiveSettings($server, $fileRepository, $installed)
-            ? $installed
-            : null;
+        if ($installed === null) {
+            return null;
+        }
+
+        try {
+            return $this->matchesActiveSettings($server, $fileRepository, $installed) ? $installed : null;
+        } catch (FileNotFoundException) {
+            // A retained metadata document is not active if there is no
+            // server.properties. Transport failures must still surface.
+            return null;
+        }
     }
 
     /** @param  array<string, mixed>  $installed  Previously read, validated metadata. */

@@ -20,6 +20,7 @@ use Filament\Tables\View\TablesRenderHook;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Cache\ArrayStore;
 use Illuminate\Cache\Repository;
+use Illuminate\Contracts\Filesystem\FileNotFoundException;
 use Illuminate\Foundation\Testing\TestCase;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\UploadedFile;
@@ -1031,10 +1032,15 @@ final class CatalogViewUnificationTest extends TestCase
             'filename' => 'pack.zip', 'url' => $url, 'sha1' => $sha1,
             'installed_at' => '2026-07-01T00:00:00Z',
         ], JSON_THROW_ON_ERROR);
-        $isAvailable = true;
-        $repo->method('getContent')->willReturnCallback(static function (string $path) use (&$isAvailable, $metadata, $url, $sha1): string {
-            if (!$isAvailable && $path === ResourcePackService::METADATA_FILENAME) {
+        $unavailablePath = null;
+        $propertiesMissing = false;
+        $repo->method('getContent')->willReturnCallback(static function (string $path) use (&$unavailablePath, &$propertiesMissing, $metadata, $url, $sha1): string {
+            if ($path === $unavailablePath) {
                 throw new \RuntimeException('Fixture Wings timeout');
+            }
+
+            if ($propertiesMissing && $path === 'server.properties') {
+                throw new FileNotFoundException('Fixture server.properties missing');
             }
 
             return match ($path) {
@@ -1052,11 +1058,18 @@ final class CatalogViewUnificationTest extends TestCase
             self::assertGreaterThan(0, $stopCacheFailure());
         }
 
-        $isAvailable = false;
-        $this->travel(InstalledOperationManager::DIRECTORY_PROBE_INTERVAL_SECONDS + 1)->seconds();
-        $page->call('pollInstalledChanges')->assertSet('installedScanDataReady', false)->assertSee($heading);
+        foreach ([ResourcePackService::METADATA_FILENAME, 'server.properties'] as $unavailablePath) {
+            $this->travel(InstalledOperationManager::DIRECTORY_PROBE_INTERVAL_SECONDS + 1)->seconds();
+            $page->call('pollInstalledChanges')->assertSet('installedScanDataReady', false)->assertSee($heading);
+        }
 
-        $isAvailable = true;
+        $unavailablePath = null;
+        $propertiesMissing = true;
+        $page->call('pollInstalledChanges')
+            ->assertSet('installedScanDataReady', true)->assertDontSee('Sodium')->assertDontSee($heading);
+
+        $propertiesMissing = false;
+        $this->travel(InstalledOperationManager::DIRECTORY_PROBE_INTERVAL_SECONDS + 1)->seconds();
         $page->call('pollInstalledChanges')->assertSet('installedScanDataReady', true)->assertSee('Sodium')->assertDontSee($heading);
     }
 
