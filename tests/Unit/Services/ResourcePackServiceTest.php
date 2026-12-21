@@ -207,7 +207,7 @@ resource-pack-sha1=$sha1
             'filename' => 'pack.zip', 'url' => 'https://example.test/pack.zip', 'sha1' => $sha1,
             'installed_at' => '2026-07-01T00:00:00Z',
         ], JSON_THROW_ON_ERROR));
-        $repository->shouldReceive('getContent')->with('server.properties')->times(6)->andReturn(
+        $repository->shouldReceive('getContent')->with('server.properties')->times(8)->andReturn(
             "resource-pack=https\\://example.test/pack.zip\r\nresource-pack-sha1={$sha1}\r\n",
             "resource-pack=https://example.test/different.zip\nresource-pack-sha1={$sha1}\n",
             "resource-pack=https://example.test/pack.zip\nresource-pack-sha1=".str_repeat('b', 40),
@@ -217,6 +217,8 @@ resource-pack-sha1=$sha1
  pack.zip
 resource-pack-sha1={$sha1}
 ",
+            "resource-pack=https\\u003a//example.test/pack.zip\nresource-pack-sha1={$sha1}\n",
+            "resource-pack=https://example.test/pack.zip\nresource-pack=https\\u00zz//example.test/pack.zip\nresource-pack-sha1={$sha1}\n",
         );
         $packs = new ResourcePackService();
 
@@ -226,6 +228,8 @@ resource-pack-sha1={$sha1}
         self::assertNull($packs->getActive($server, $repository));
         self::assertSame('id', $packs->getActive($server, $repository)['project_id']);
         self::assertSame('id', $packs->getActive($server, $repository)['project_id']);
+        self::assertSame('id', $packs->getActive($server, $repository)['project_id'] ?? null);
+        self::assertNull($packs->getActive($server, $repository));
     }
 
     public function test_get_installed_treats_missing_metadata_as_null(): void

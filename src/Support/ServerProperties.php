@@ -22,8 +22,13 @@ final class ServerProperties
         $values = [];
         foreach (self::logicalLines(preg_split('/\r\n|\n|\r/', $content) ?: []) as [$line]) {
             if (preg_match(self::RESOURCE_PACK_LINE, $line, $matches) === 1) {
-                // Java Properties re-escapes delimiters when Minecraft saves.
-                $values[$matches[2]] = strtr(trim($matches[4] ?? ''), ['\\:' => ':', '\\=' => '=', '\\\\' => '\\']);
+                $key = $matches[2];
+                try {
+                    $values[$key] = self::decodeValue(trim($matches[4] ?? ''));
+                } catch (\InvalidArgumentException|\JsonException) {
+                    // A malformed override cannot preserve an earlier value.
+                    unset($values[$key]);
+                }
             }
         }
 
