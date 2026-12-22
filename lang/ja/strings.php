@@ -297,6 +297,8 @@ return [
         'spigot_not_tested' => 'このSpigotプロジェクトの動作確認済み一覧に Minecraft :minecraft はありません。一覧はプロジェクト全体のもので、個別のリリースが非対応という意味ではありません。',
         'plugin_not_listed' => ':target への対応表記はありませんが、動作する可能性があります。「バージョン選択」でほかの版を確認してください。',
         'unverified' => '配布元に :target への対応表記がありません。動作する可能性はありますが、互換性は未確認です。変更履歴を確認してからインストールしてください。',
+        'loader_unconfirmed' => '配布元はこのビルドの対応環境を :listed としており、:loader への対応は明示していません。通常は :loader でも動作しますが、互換性は保証できません。',
+        'loader_unconfirmed_installed' => ':name :version をインストールしました。配布元の対応表記は :listed で、:loader への対応は明示されていないため、互換性は保証できません。',
         'change' => 'この版に変更',
         'change_description' => ':old_version → :new_version。導入済みの版を置き換えます。',
         'confirm' => '互換性が未確認の :version をインストールしますか？',

@@ -102,6 +102,7 @@ use Kazaminosuke\ModManager\Support\InstalledMetadataReadStatus;
 use Kazaminosuke\ModManager\Support\InstalledOperationLease;
 use Kazaminosuke\ModManager\Support\InstalledOperationState;
 use Kazaminosuke\ModManager\Support\InstalledScanResult;
+use Kazaminosuke\ModManager\Support\LoaderCompatibility;
 use Kazaminosuke\ModManager\Support\MinecraftVersionResolver;
 use Kazaminosuke\ModManager\Support\ProjectIconUrl;
 use Kazaminosuke\ModManager\Support\ProjectOperationAuthorizer;
@@ -2218,6 +2219,29 @@ class ModManagerPage extends Page implements HasTable
      *
      * @throws Exception
      */
+    /**
+     * The warning for a build whose distributor lists only a loader this
+     * server can also run (a Fabric build on Quilt, a Spigot plugin on
+     * Paper), or null when the build names the server's own loader.
+     *
+     * @param array<string, mixed> $versionData
+     */
+    protected function loaderConfirmationWarning(array $versionData, Server $server, ProjectType $type, ?string $key = null, array $replace = []): ?string
+    {
+        $listed = LoaderCompatibility::buildLoaders($versionData);
+        $loader = $listed !== null ? $type->getLoaderSlug($server) : null;
+        if ($listed === null || LoaderCompatibility::confirmation($type, $loader, $listed) !== LoaderCompatibility::UNCONFIRMED) {
+            return null;
+        }
+
+        $label = static fn (string $value): string => MinecraftLoader::tryFrom($value)?->getLabel() ?? Str::headline($value);
+
+        return trans('pelican-mod-manager::strings.version.'.($key ?? 'loader_unconfirmed'), $replace + [
+            'loader' => $label((string) $loader),
+            'listed' => implode(', ', array_map($label, $listed)),
+        ]);
+    }
+
     protected function latestInstallableVersion(
         ProjectSourceInterface $source,
         string $projectId,
@@ -2232,18 +2256,31 @@ class ModManagerPage extends Page implements HasTable
 
         $blocked = [];
         $manualVersion = null;
+        $unconfirmed = null;
 
         foreach ($versions as $version) {
             $reason = $version['download_unavailable'] ?? null;
             if (DownloadUnavailableException::isSupportedReason($reason)) {
                 $blocked[(string) $reason] = true;
             } elseif (ProjectPrimaryFile::fromVersion($version) !== null) {
-                return $version;
+                // One click installs the newest build that names this
+                // server's loader; a compatible-only build is the fallback.
+                $listed = LoaderCompatibility::buildLoaders($version);
+                if ($listed === null || LoaderCompatibility::confirmation($type, $type->getLoaderSlug($server), $listed) !== LoaderCompatibility::UNCONFIRMED) {
+                    return $version;
+                }
+                $unconfirmed ??= $version;
+
+                continue;
             }
 
             if ($source instanceof CurseForgeSource && $type === ProjectType::Mod) {
                 $manualVersion ??= $version;
             }
+        }
+
+        if ($unconfirmed !== null) {
+            return $unconfirmed;
         }
 
         if ($manualVersion !== null) {
@@ -3632,6 +3669,9 @@ class ModManagerPage extends Page implements HasTable
                                 ->state($warning);
                         }
 
+                        /** @var Server $dialogServer */
+                        $dialogServer = Filament::getTenant();
+                        $dialogType = static::detectProjectType($dialogServer);
                         foreach ($selection->versions as $versionIndex => $versionData) {
                             $sectionComponents = [
                                 TextEntry::make('type_' . $versionIndex)
@@ -3659,6 +3699,16 @@ class ModManagerPage extends Page implements HasTable
                                 $sectionComponents[] = TextEntry::make('game_versions_' . $versionIndex)
                                     ->label(trans('pelican-mod-manager::strings.table.filters.minecraft_version'))
                                     ->state(implode(', ', $listed) ?: trans('pelican-mod-manager::strings.page.unknown'));
+                            }
+
+                            $loaderWarning = $selection->unverified || $dialogType === null
+                                ? null
+                                : $this->loaderConfirmationWarning($versionData, $dialogServer, $dialogType);
+                            if ($loaderWarning !== null) {
+                                $sectionComponents[] = TextEntry::make('loader_unconfirmed_' . $versionIndex)
+                                    ->hiddenLabel()
+                                    ->color('warning')
+                                    ->state($loaderWarning);
                             }
 
                             if (!empty($versionData['changelog'])) {
@@ -3801,6 +3851,15 @@ class ModManagerPage extends Page implements HasTable
                                         ? trans('pelican-mod-manager::strings.version.no_file')
                                         : null;
                                 }
+                                if ($loaderWarning !== null && $installedMod === null) {
+                                    $headerAction
+                                        ->color('warning')
+                                        ->requiresConfirmation()
+                                        ->modalHeading(trans('pelican-mod-manager::strings.version.confirm', [
+                                            'version' => $versionData['version_number'] ?? $versionData['id'],
+                                        ]))
+                                        ->modalDescription($loaderWarning);
+                                }
                                 if ($installedMod !== null) {
                                     $change = trans('pelican-mod-manager::strings.version.change');
                                     $summary = trans('pelican-mod-manager::strings.version.change_description', [
@@ -3811,7 +3870,7 @@ class ModManagerPage extends Page implements HasTable
                                         ->requiresConfirmation()
                                         ->modalHeading($change)
                                         ->modalSubmitActionLabel($change)
-                                        ->modalDescription(trim($summary.' '.($warning ?? $spigotWarning ?? '')));
+                                        ->modalDescription(trim($summary.' '.($warning ?? $loaderWarning ?? $spigotWarning ?? '')));
                                 }
                                 $sectionIcon = null;
                                 $sectionIconColor = null;
@@ -3899,13 +3958,17 @@ class ModManagerPage extends Page implements HasTable
                             $this->forgetInstalledModsMetadata();
                             $this->forgetVersionCaches();
 
+                            $loaderWarning = $this->loaderConfirmationWarning($latestVersion, $server, $type, 'loader_unconfirmed_installed', [
+                                'name' => $record['title'],
+                                'version' => $latestVersion['version_number'],
+                            ]);
                             Notification::make()
                                 ->title(trans('pelican-mod-manager::strings.notifications.install_success'))
-                                ->body(trans('pelican-mod-manager::strings.notifications.install_success_body', [
+                                ->body($loaderWarning ?? trans('pelican-mod-manager::strings.notifications.install_success_body', [
                                     'name' => $record['title'],
                                     'version' => $latestVersion['version_number'],
                                 ]))
-                                ->success()
+                                ->status($loaderWarning !== null ? 'warning' : 'success')
                                 ->send();
                         } catch (Exception $exception) {
                             $this->forgetInstalledModsMetadata();
@@ -3933,10 +3996,17 @@ class ModManagerPage extends Page implements HasTable
                         $installedMod = $this->getInstalledMod($record['project_id'], $sourceKey);
                         $latestVersion = $this->getCachedLatestVersion($record['project_id'], $sourceKey);
 
-                        return trans('pelican-mod-manager::strings.modals.update_description', [
+                        /** @var Server $server */
+                        $server = Filament::getTenant();
+                        $type = static::detectProjectType($server);
+                        $loaderWarning = $latestVersion !== null && $type !== null
+                            ? $this->loaderConfirmationWarning($latestVersion, $server, $type)
+                            : null;
+
+                        return trim(trans('pelican-mod-manager::strings.modals.update_description', [
                             'old_version' => $installedMod['version_number'] ?? 'unknown',
                             'new_version' => $latestVersion['version_number'] ?? 'unknown',
-                        ]);
+                        ]).' '.($loaderWarning ?? ''));
                     })
                     ->action(function (array $record, DaemonFileRepository $fileRepository) {
                         $sourceKey = ProjectSourceKey::tryFrom($record['source'] ?? '') ?? ProjectSourceKey::Modrinth;

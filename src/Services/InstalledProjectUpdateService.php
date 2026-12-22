@@ -11,6 +11,7 @@ use Kazaminosuke\ModManager\Enums\ProjectType;
 use Kazaminosuke\ModManager\Exceptions\InstalledOperationOwnershipLostException;
 use Kazaminosuke\ModManager\Support\InstalledMetadataWriteSession;
 use Kazaminosuke\ModManager\Support\LatestVersionLookupResult;
+use Kazaminosuke\ModManager\Support\LoaderCompatibility;
 use Kazaminosuke\ModManager\Support\ProjectPrimaryFile;
 use Throwable;
 
@@ -46,6 +47,15 @@ final class InstalledProjectUpdateService
 
         $installedMods = $metadata->document->installedMods();
         $total = count($installedMods);
+        // Resolved once, and only if a candidate lists its loaders.
+        $resolvedLoader = [];
+        $loader = static function () use ($server, $type, &$resolvedLoader): ?string {
+            if ($resolvedLoader === []) {
+                $resolvedLoader = [$type->getLoaderSlug($server)];
+            }
+
+            return $resolvedLoader[0];
+        };
         $result = $this->versions->lookupInstalled($installedMods, $server, $type);
         $updated = 0;
         $failed = 0;
@@ -70,7 +80,10 @@ final class InstalledProjectUpdateService
                     throw new Exception('Invalid latest version data.');
                 }
 
-                if ($latestVersion === null || $status !== InstalledUpdateStatus::Available) {
+                if ($latestVersion === null || $status !== InstalledUpdateStatus::Available
+                    // Never trade a build that names this server's loader for
+                    // one that only lists a compatible loader without review.
+                    || LoaderCompatibility::lowersConfirmation($type, $loader, $installedMod, $latestVersion)) {
                     $skipped++;
                 } else {
                     $this->installVersion($server, $fileRepository, $type, $installedMod, $latestVersion, $metadataSession, $assertOwnership);
