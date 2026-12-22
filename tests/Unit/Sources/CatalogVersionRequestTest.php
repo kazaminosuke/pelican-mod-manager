@@ -408,6 +408,33 @@ class CatalogVersionRequestTest extends TestCase
         Http::assertSent(static fn ($request): bool => $request['hashes'] === [$sharedFile, $unmatchedFile]);
     }
 
+    public function test_curseforge_quilt_servers_also_list_fabric_files_without_other_loaders(): void
+    {
+        $server = new Server();
+        CatalogCompatibilityOverride::set($server, '1.21.4', 'quilt');
+        $file = static fn (int $id, array $loaders): array => [
+            'id' => $id, 'modId' => 42, 'displayName' => "file $id", 'fileName' => "demo-$id.jar",
+            'gameVersions' => ['1.21.4', ...$loaders], 'downloadUrl' => "https://edge.forgecdn.net/files/$id/demo.jar",
+            'fileDate' => "2026-12-0{$id}T00:00:00Z",
+        ];
+        Http::fake(['https://api.curseforge.com/v1/mods/42/files*' => Http::response(['data' => [
+            $file(1, ['Quilt']), $file(2, ['Fabric']), $file(3, ['Forge']),
+        ]])]);
+        $cache = new Repository(new ArrayStore());
+        $executor = Mockery::mock(SourceFetchExecutorInterface::class);
+        $source = new CurseForgeSource(new SourceCache($cache, new InstalledOperationManager($cache, app('config')), $executor));
+        $executor->allows('fetch')->andReturnUsing(fn (SourceFetchSpec $spec, float $timeout): mixed => $source->fetchSourceData($spec, $timeout));
+
+        $versions = $source->getVersionsAuthoritatively('42', $server, ProjectType::Mod);
+
+        self::assertSame(['2', '1'], array_column($versions, 'id'));
+        Http::assertSent(static function ($request): bool {
+            parse_str((string) parse_url($request->url(), PHP_URL_QUERY), $query);
+
+            return !isset($query['modLoaderType']) && !isset($query['_loaders']) && $query['gameVersion'] === '1.21.4';
+        });
+    }
+
     public static function providerVersions(): array
     {
         return [
