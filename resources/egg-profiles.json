@@ -9,7 +9,8 @@
                     "3885c37c-f1da-4979-860d-4c200a8ca564"
                 ],
                 "update_url_contains": [
-                    "egg-always-auth.json"
+                    "egg-always-auth.json",
+                    "proxy/java/alwaysauth/egg-pterodactyl-always-auth.json"
                 ],
                 "name_aliases": [
                     "alwaysauth"
@@ -35,7 +36,8 @@
                     "306019ab-6a62-4fa8-953c-c2ac499c6736"
                 ],
                 "update_url_contains": [
-                    "java/technic/attack-of-the-bteam/egg-attack-of-the-b--team.json"
+                    "java/technic/attack-of-the-bteam/egg-attack-of-the-b--team.json",
+                    "java/technic/attack-of-the-bteam/egg-pterodactyl-attack-of-the-b--team.json"
                 ],
                 "name_aliases": [
                     "attackofthebteam"
@@ -60,7 +62,8 @@
                     "0474df64-2339-4aef-86ce-2507e91aca78"
                 ],
                 "update_url_contains": [
-                    "java/technic/blightfall/egg-blightfall.json"
+                    "java/technic/blightfall/egg-blightfall.json",
+                    "java/technic/blightfall/egg-pterodactyl-blightfall.json"
                 ],
                 "name_aliases": [
                     "blightfall"
@@ -85,7 +88,8 @@
                     "9e6b409e-4028-4947-aea8-50a2c404c271"
                 ],
                 "update_url_contains": [
-                    "proxy/java/bungeecord/egg-bungeecord.yaml"
+                    "proxy/java/bungeecord/egg-bungeecord.yaml",
+                    "proxy/java/bungeecord/pterodactyl-egg-bungeecord.json"
                 ],
                 "name_aliases": [
                     "bungeecord"
@@ -111,7 +115,8 @@
                     "fdcfdcb0-10ae-44e3-b027-a3b5562f89a8"
                 ],
                 "update_url_contains": [
-                    "java/cuberite/egg-cuberite.json"
+                    "java/cuberite/egg-cuberite.json",
+                    "java/cuberite/egg-pterodactyl-cuberite.json"
                 ],
                 "name_aliases": [
                     "cuberite"
@@ -139,7 +144,8 @@
                 ],
                 "update_url_contains": [
                     "java/curseforge/egg-curse-forge-generic.json",
-                    "java/curseforge/egg-curse-forge-generic.yaml"
+                    "java/curseforge/egg-curse-forge-generic.yaml",
+                    "java/curseforge/egg-pterodactyl-curse-forge-generic.json"
                 ],
                 "name_aliases": [
                     "curseforgegeneric"
@@ -166,7 +172,8 @@
                     "78b02ebb-fec8-49c5-943c-ca4aa117b693"
                 ],
                 "update_url_contains": [
-                    "java/fabric/egg-fabric.yaml"
+                    "java/fabric/egg-fabric.yaml",
+                    "java/fabric/egg-pterodactyl-fabric.json"
                 ],
                 "name_aliases": [
                     "fabric"
@@ -221,7 +228,8 @@
                     "389b8f68-2fc4-4e5b-92ea-b8a0eadee0c4"
                 ],
                 "update_url_contains": [
-                    "java/ftb/outdated/egg-feed-the-beast.json"
+                    "java/ftb/outdated/egg-feed-the-beast.json",
+                    "java/ftb/outdated/egg-pterodactyl-feed-the-beast.json"
                 ],
                 "name_aliases": [
                     "feedthebeast"
@@ -251,7 +259,9 @@
                     "09414ef6-cd47-496e-ba13-920a8215144c"
                 ],
                 "update_url_contains": [
-                    "java/folia/egg-folia.yaml"
+                    "java/folia/egg-folia.yaml",
+                    "java/folia/egg-folia.json",
+                    "java/folia/egg-pterodactyl-folia.json"
                 ],
                 "name_aliases": [
                     "folia"
@@ -290,7 +300,8 @@
                     "d6018085-eecc-42bf-bf8c-51ea45a69ace"
                 ],
                 "update_url_contains": [
-                    "java/forge/egg-forge-minecraft.yaml"
+                    "java/forge/egg-forge-minecraft.yaml",
+                    "java/forge/pterodactyl-egg-forge-minecraft.json"
                 ],
                 "name_aliases": [
                     "forgeminecraft",
@@ -322,7 +333,8 @@
                     "e60a9de8-a0b1-4d97-b4e2-6568f048668d"
                 ],
                 "update_url_contains": [
-                    "java/ftb/outdated/egg-f-t-b-modpacks-ch-server.json"
+                    "java/ftb/outdated/egg-f-t-b-modpacks-ch-server.json",
+                    "java/ftb/outdated/egg-pterodactyl-f-t-b-modpacks-ch-server.json"
                 ],
                 "name_aliases": [
                     "ftbmodpackschserver"
@@ -350,7 +362,8 @@
                     "2b6a3998-25d3-4c93-8f68-7a293fb39998"
                 ],
                 "update_url_contains": [
-                    "java/ftb/outdated/egg-f-t-b-revelation.json"
+                    "java/ftb/outdated/egg-f-t-b-revelation.json",
+                    "java/ftb/outdated/egg-pterodactyl-f-t-b-revelation.json"
                 ],
                 "name_aliases": [
                     "ftbrevelation"
@@ -375,7 +388,8 @@
                     "e60a9de8-a0b1-4d97-b4e2-6568f048668d"
                 ],
                 "update_url_contains": [
-                    "java/ftb/egg-f-t-b-server.json"
+                    "java/ftb/egg-f-t-b-server.json",
+                    "java/ftb/egg-pterodactyl-f-t-b-server.json"
                 ],
                 "name_aliases": [
                     "ftbserver"
@@ -403,7 +417,8 @@
                     "0b0b94ea-aff2-49c0-80a0-736c1717f82e"
                 ],
                 "update_url_contains": [
-                    "java/glowstone/egg-glowstone.json"
+                    "java/glowstone/egg-glowstone.json",
+                    "java/glowstone/egg-pterodactyl-glowstone.json"
                 ],
                 "name_aliases": [
                     "glowstone"
@@ -435,7 +450,8 @@
                     "6ef2bba9-b43b-47a5-9ee6-0a811ce6e3ba"
                 ],
                 "update_url_contains": [
-                    "bedrock/gomint/egg-go-mint.json"
+                    "bedrock/gomint/egg-go-mint.json",
+                    "bedrock/gomint/egg-pterodactyl-go-mint.json"
                 ],
                 "name_aliases": [
                     "gomint"
@@ -456,7 +472,8 @@
                     "1224574b-36f5-497a-ae4e-fa3d3278033e"
                 ],
                 "update_url_contains": [
-                    "java/technic/hexxit/egg-hexxit.json"
+                    "java/technic/hexxit/egg-hexxit.json",
+                    "java/technic/hexxit/egg-pterodactyl-hexxit.json"
                 ],
                 "name_aliases": [
                     "hexxit"
@@ -481,7 +498,8 @@
                     "3460601a-bb6e-41b8-8394-77e69c174dd1"
                 ],
                 "update_url_contains": [
-                    "java/ketting/egg-ketting.json"
+                    "java/ketting/egg-ketting.json",
+                    "java/ketting/egg-pterodactyl-ketting.json"
                 ],
                 "name_aliases": [
                     "ketting"
@@ -510,7 +528,8 @@
                     "fa5489c3-4170-449f-a9cb-167530eacb20"
                 ],
                 "update_url_contains": [
-                    "java/krypton/egg-krypton.json"
+                    "java/krypton/egg-krypton.json",
+                    "java/krypton/egg-pterodactyl-krypton.json"
                 ],
                 "name_aliases": [
                     "krypton"
@@ -536,7 +555,8 @@
                     "44f91767-0288-4352-a62f-945db51ab922"
                 ],
                 "update_url_contains": [
-                    "java/limbo/egg-limbo.json"
+                    "java/limbo/egg-limbo.json",
+                    "java/limbo/egg-pterodactyl-limbo.json"
                 ],
                 "name_aliases": [
                     "limbo"
@@ -561,7 +581,8 @@
                     "d93b1b76-8435-4404-9a7b-309b6b069b9e"
                 ],
                 "update_url_contains": [
-                    "bedrock/LiteLoader-bedrock/egg-liteloader-bedrock-dedicated-server.json"
+                    "bedrock/LiteLoader-bedrock/egg-liteloader-bedrock-dedicated-server.json",
+                    "bedrock/LiteLoader-bedrock/egg-pterodactyl-liteloader-bedrock-dedicated-server.json"
                 ],
                 "name_aliases": [
                     "liteloaderbedrockdedicatedserver"
@@ -593,7 +614,8 @@
                     "5a2d29b8-666c-4a84-8ef3-44b29ceebf24"
                 ],
                 "update_url_contains": [
-                    "java/magma/egg-magma.json"
+                    "java/magma/egg-magma.json",
+                    "java/magma/egg-pterodactyl-magma.json"
                 ],
                 "name_aliases": [
                     "magma"
@@ -622,7 +644,8 @@
                     "04befa18-37cf-41e9-b04d-89b3578bba6d"
                 ],
                 "update_url_contains": [
-                    "java/modrinth/egg-modrinth-generic.json"
+                    "java/modrinth/egg-modrinth-generic.json",
+                    "java/modrinth/egg-pterodactyl-modrinth-generic.json"
                 ],
                 "name_aliases": [
                     "modrinthgeneric"
@@ -648,7 +671,9 @@
                     "4f2bddcc-90ce-4cac-8ad7-fafa0d91381b"
                 ],
                 "update_url_contains": [
-                    "java/mohist/egg-mohist.yaml"
+                    "java/mohist/egg-mohist.yaml",
+                    "java/mohist/egg-mohist-m-c.yaml",
+                    "java/mohist/egg-pterodactyl-mohist.json"
                 ],
                 "name_aliases": [
                     "mohistmc",
@@ -685,7 +710,8 @@
                     "e12bdbe9-1c97-4198-bc6a-e67538ade8ab"
                 ],
                 "update_url_contains": [
-                    "java/nanolimbo/egg-nano-limbo.json"
+                    "java/nanolimbo/egg-nano-limbo.json",
+                    "java/nanolimbo/egg-pterodactyl-nano-limbo.json"
                 ],
                 "name_aliases": [
                     "nanolimbo"
@@ -712,7 +738,8 @@
                     "e23e092f-b803-4f34-82cf-2d6518c6351a"
                 ],
                 "update_url_contains": [
-                    "java/neoforge/egg-neo-forge.json"
+                    "java/neoforge/egg-neo-forge.json",
+                    "java/neoforge/egg-pterodactyl-neo-forge.json"
                 ],
                 "name_aliases": [
                     "neoforge"
@@ -740,7 +767,8 @@
                     "5669130a-d4a2-4a80-88b6-9edd2d9484bc"
                 ],
                 "update_url_contains": [
-                    "bedrock/nukkit/egg-nukkit.json"
+                    "bedrock/nukkit/egg-nukkit.json",
+                    "bedrock/nukkit/egg-pterodactyl-nukkit.json"
                 ],
                 "name_aliases": [
                     "nukkit"
@@ -768,7 +796,8 @@
                     "150956be-4164-4086-9057-631ae95505e9"
                 ],
                 "update_url_contains": [
-                    "java/paper/egg-paper.yaml"
+                    "java/paper/egg-paper.yaml",
+                    "java/paper/pterodactyl-egg-paper.json"
                 ],
                 "name_aliases": [
                     "paper"
@@ -806,7 +835,8 @@
                     "4c3baab1-67ad-48c7-8acd-eb3deaa0a462"
                 ],
                 "update_url_contains": [
-                    "bedrock/pocketmine_mp/egg-pocketmine-m-p.json"
+                    "bedrock/pocketmine_mp/egg-pocketmine-m-p.json",
+                    "bedrock/pocketmine_mp/egg-pterodactyl-pocketmine-m-p.json"
                 ],
                 "name_aliases": [
                     "pocketminemp"
@@ -831,7 +861,8 @@
                     "27250406-1acf-4dce-b39f-3413cc290b64"
                 ],
                 "update_url_contains": [
-                    "bedrock/PowerNukkitX/egg-power-nukkit-x.json"
+                    "bedrock/PowerNukkitX/egg-power-nukkit-x.json",
+                    "bedrock/PowerNukkitX/egg-pterodactyl-power-nukkit-x.json"
                 ],
                 "name_aliases": [
                     "powernukkitx"
@@ -857,7 +888,8 @@
                     "49adec15-ccfe-45c3-ac3f-2fc20582739d"
                 ],
                 "update_url_contains": [
-                    "java/purpur/egg-purpur.yaml"
+                    "java/purpur/egg-purpur.yaml",
+                    "java/purpur/egg-pterodactyl-purpur.json"
                 ],
                 "name_aliases": [
                     "purpur"
@@ -886,7 +918,8 @@
                     "92364e41-07ba-43fd-b33e-2f655cd7ef61"
                 ],
                 "update_url_contains": [
-                    "crossplay/purpur-geysermc-floodgate/egg-purpur--geyser--floodgate.json"
+                    "crossplay/purpur-geysermc-floodgate/egg-purpur--geyser--floodgate.json",
+                    "crossplay/purpur-geysermc-floodgate/egg-pterodactyl-purpur--geyser--floodgate.json"
                 ],
                 "name_aliases": [
                     "purpurgeyserfloodgate",
@@ -916,7 +949,8 @@
                     "dff33655-6e6a-4430-accf-e5aea04c2912"
                 ],
                 "update_url_contains": [
-                    "java/quilt/egg-quilt.yaml"
+                    "java/quilt/egg-quilt.yaml",
+                    "java/quilt/egg-pterodactyl-quilt.json"
                 ],
                 "name_aliases": [
                     "quilt"
@@ -944,7 +978,8 @@
                     "48808ad8-616f-4f13-91fb-29bfeca3afc7"
                 ],
                 "update_url_contains": [
-                    "java/spigot/egg-spigot.yaml"
+                    "java/spigot/egg-spigot.yaml",
+                    "java/spigot/egg-pterodactyl-spigot.json"
                 ],
                 "name_aliases": [
                     "spigot"
@@ -973,7 +1008,8 @@
                     "f0d2f88f-1ff3-42a0-b03f-ac44c5571e6d"
                 ],
                 "update_url_contains": [
-                    "java/spongevanilla/egg-sponge.yaml"
+                    "java/spongevanilla/egg-sponge.yaml",
+                    "java/spongevanilla/egg-pterodactyl-sponge-vanilla.json"
                 ],
                 "name_aliases": [
                     "sponge",
@@ -1008,7 +1044,8 @@
                     "405f10e2-7950-4a35-9b66-48af0ec3aaa1"
                 ],
                 "update_url_contains": [
-                    "java/spongeforge/egg-sponge-forge.json"
+                    "java/spongeforge/egg-sponge-forge.json",
+                    "java/spongeforge/egg-pterodactyl-sponge-forge.json"
                 ],
                 "name_aliases": [
                     "spongeforge"
@@ -1035,7 +1072,8 @@
                     "cbcfe400-b57a-4790-b56f-d3233113208c"
                 ],
                 "update_url_contains": [
-                    "java/technic/Tekkit/egg-tekkit.json"
+                    "java/technic/Tekkit/egg-tekkit.json",
+                    "java/technic/Tekkit/egg-pterodactyl-tekkit.json"
                 ],
                 "name_aliases": [
                     "tekkit"
@@ -1060,7 +1098,8 @@
                     "81bf842b-5647-4c83-9254-523b6f8308fb"
                 ],
                 "update_url_contains": [
-                    "java/technic/Tekkit-2/egg-tekkit2.json"
+                    "java/technic/Tekkit-2/egg-tekkit2.json",
+                    "java/technic/Tekkit-2/egg-pterodactyl-tekkit2.json"
                 ],
                 "name_aliases": [
                     "tekkit2"
@@ -1085,7 +1124,8 @@
                     "80be7c9e-a4a0-4d9c-889c-8702caae6557"
                 ],
                 "update_url_contains": [
-                    "java/technic/tekkit-classic/egg-tekkit-classic.json"
+                    "java/technic/tekkit-classic/egg-tekkit-classic.json",
+                    "java/technic/tekkit-classic/egg-pterodactyl-tekkit-classic.json"
                 ],
                 "name_aliases": [
                     "tekkitclassic"
@@ -1110,7 +1150,8 @@
                     "12643d14-fca6-4f3e-93ed-048d82d711ce"
                 ],
                 "update_url_contains": [
-                    "java/technic/tekkit-legends/egg-tekkit-legends.json"
+                    "java/technic/tekkit-legends/egg-tekkit-legends.json",
+                    "java/technic/tekkit-legends/egg-pterodactyl-tekkit-legends.json"
                 ],
                 "name_aliases": [
                     "tekkitlegends"
@@ -1135,7 +1176,8 @@
                     "c22ea4db-1541-490c-8ee6-296e61d97a1e"
                 ],
                 "update_url_contains": [
-                    "java/technic/tekkit-smp/egg-tekkit-smp.json"
+                    "java/technic/tekkit-smp/egg-tekkit-smp.json",
+                    "java/technic/tekkit-smp/egg-pterodactyl-tekkit-smp.json"
                 ],
                 "name_aliases": [
                     "tekkitsmp"
@@ -1161,7 +1203,8 @@
                     "2b61c1f4-7b41-486d-8dfa-5365aa38d0a6"
                 ],
                 "update_url_contains": [
-                    "java/technic/the-1-12-2-pack/egg-the1-12-2-pack.json"
+                    "java/technic/the-1-12-2-pack/egg-the1-12-2-pack.json",
+                    "java/technic/the-1-12-2-pack/egg-pterodactyl-the1-12-2-pack.json"
                 ],
                 "name_aliases": [
                     "the1122pack"
@@ -1186,7 +1229,8 @@
                     "7e410751-0e25-457d-b09f-a19e640f2d69"
                 ],
                 "update_url_contains": [
-                    "java/technic/the-1-7-10-pack/egg-the1-7-10-pack.json"
+                    "java/technic/the-1-7-10-pack/egg-the1-7-10-pack.json",
+                    "java/technic/the-1-7-10-pack/egg-pterodactyl-the1-7-10-pack.json"
                 ],
                 "name_aliases": [
                     "the1710pack"
@@ -1211,7 +1255,8 @@
                     "fce95d08-d726-438c-a1d3-28798071bd91"
                 ],
                 "update_url_contains": [
-                    "proxy/java/travertine/egg-travertine.json"
+                    "proxy/java/travertine/egg-travertine.json",
+                    "proxy/java/travertine/egg-pterodactyl-travertine.json"
                 ],
                 "name_aliases": [
                     "travertine"
@@ -1241,7 +1286,8 @@
                     "9ac39f3d-0c34-4d93-8174-c52ab9e6c57b"
                 ],
                 "update_url_contains": [
-                    "java/vanilla/egg-vanilla-minecraft.yaml"
+                    "java/vanilla/egg-vanilla-minecraft.yaml",
+                    "java/vanilla/pterodactyl-egg-vanilla-minecraft.json"
                 ],
                 "name_aliases": [
                     "vanillaminecraft",
@@ -1270,7 +1316,8 @@
                     "a03036b8-8c1b-4c8a-80be-018baad3dcaf"
                 ],
                 "update_url_contains": [
-                    "bedrock/bedrock/egg-vanilla-bedrock.json"
+                    "bedrock/bedrock/egg-vanilla-bedrock.json",
+                    "bedrock/bedrock/egg-pterodactyl-vanilla-bedrock.json"
                 ],
                 "name_aliases": [
                     "vanillabedrock"
@@ -1309,7 +1356,8 @@
                     "121d13de-82d1-41c5-bd32-a6ef3663d616"
                 ],
                 "update_url_contains": [
-                    "bedrock/bedrock/egg-vanilla-bedrock-a-r-m64.json"
+                    "bedrock/bedrock/egg-vanilla-bedrock-a-r-m64.json",
+                    "bedrock/bedrock/egg-pterodactyl-vanilla-bedrock-a-r-m64.json"
                 ],
                 "name_aliases": [
                     "vanillabedrockarm64"
@@ -1339,7 +1387,8 @@
                     "afa9c224-ffa4-4a12-ac65-028599a78113"
                 ],
                 "update_url_contains": [
-                    "java/vanillacord/egg-vanilla-cord.json"
+                    "java/vanillacord/egg-vanilla-cord.json",
+                    "java/vanillacord/egg-pterodactyl-vanilla-cord.json"
                 ],
                 "name_aliases": [
                     "vanillacord"
@@ -1365,7 +1414,8 @@
                     "44d20b6d-0a20-4144-a96c-71d214b3c850"
                 ],
                 "update_url_contains": [
-                    "proxy/java/velocity/egg-velocity.json"
+                    "proxy/java/velocity/egg-velocity.json",
+                    "proxy/java/velocity/egg-pterodactyl-velocity.json"
                 ],
                 "name_aliases": [
                     "velocity"
@@ -1401,7 +1451,8 @@
                     "0113f159-afd3-449d-a0cf-36d1ae827a3b"
                 ],
                 "update_url_contains": [
-                    "proxy/java/viaaas/egg-v-i-aaa-s.json"
+                    "proxy/java/viaaas/egg-v-i-aaa-s.json",
+                    "proxy/java/viaaas/egg-pterodactyl-v-i-aaa-s.json"
                 ],
                 "name_aliases": [
                     "viaaas"
@@ -1427,7 +1478,8 @@
                     "39774149-12b1-4ef9-8945-bdb51bdfe442"
                 ],
                 "update_url_contains": [
-                    "proxy/java/viaproxy/egg-via-proxy.json"
+                    "proxy/java/viaproxy/egg-via-proxy.json",
+                    "proxy/java/viaproxy/egg-pterodactyl-via-proxy.json"
                 ],
                 "name_aliases": [
                     "viaproxy"
@@ -1453,7 +1505,8 @@
                     "81c981cb-b851-4085-91a6-abdb2c8c71a7"
                 ],
                 "update_url_contains": [
-                    "proxy/cross_platform/waterdog/egg-waterdog.json"
+                    "proxy/cross_platform/waterdog/egg-waterdog.json",
+                    "proxy/cross_platform/waterdog/egg-pterodactyl-waterdog.json"
                 ],
                 "name_aliases": [
                     "waterdog"
@@ -1479,7 +1532,8 @@
                     "793c40ea-b8df-4b88-90fe-b2b5a7103e43"
                 ],
                 "update_url_contains": [
-                    "proxy/bedrock/waterdog_pe/egg-waterdog-p-e.json"
+                    "proxy/bedrock/waterdog_pe/egg-waterdog-p-e.json",
+                    "proxy/bedrock/waterdog_pe/egg-pterodactyl-waterdog-p-e.json"
                 ],
                 "name_aliases": [
                     "waterdogpe"
@@ -1505,7 +1559,8 @@
                     "7e22f851-3cf5-4ea8-8542-049e4f6939ba"
                 ],
                 "update_url_contains": [
-                    "proxy/java/waterfall/egg-waterfall.yaml"
+                    "proxy/java/waterfall/egg-waterfall.yaml",
+                    "proxy/java/waterfall/egg-pterodactyl-waterfall.json"
                 ],
                 "name_aliases": [
                     "waterfall"
