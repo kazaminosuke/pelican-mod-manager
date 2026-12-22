@@ -1658,6 +1658,41 @@ final class CatalogViewUnificationTest extends TestCase
         self::assertNull($workflow->review($server));
     }
 
+    public function test_a_refused_modpack_apply_keeps_the_confirmation_choices(): void
+    {
+        $this->fakeCatalogSources();
+        $this->bindStubDaemonFileRepository();
+        $this->configureServerPanelFor(ProjectType::Mod);
+        $server = Filament::getTenant();
+        // Wings still reports the server as running, so Apply is refused.
+        $daemon = \Mockery::mock(\App\Repositories\Daemon\DaemonServerRepository::class);
+        $daemon->shouldReceive('setServer')->andReturnSelf();
+        $daemon->shouldReceive('getState')->andReturn(\App\Enums\ContainerStatus::Running);
+        app()->instance(\App\Repositories\Daemon\DaemonServerRepository::class, $daemon);
+        app()->forgetInstance(ModpackUpdateWorkflow::class);
+        $workflow = app(ModpackUpdateWorkflow::class);
+        $lease = app(InstalledOperationLease::class)->tryAcquire(10, ProjectType::Mod, InstalledOperationLease::OPERATION_MODPACK);
+        $workflow->publish($server, $lease, [
+            'provider' => 'modrinth', 'pack_id' => 'abc', 'version_id' => 'v2', 'version_name' => '2', 'title' => 'Other pack',
+            'minecraft_version' => '1.21.1', 'loader' => 'fabric', 'loader_version' => '0.15.0', 'java' => '21', 'egg' => 'Fabric', 'switch' => true,
+        ], [], [
+            'mods' => ['add' => 1, 'replace' => 0, 'delete' => 0], 'counts' => ['keep' => 0, 'preserve' => 0],
+            'stage_bytes' => 10, 'unknown_sizes' => 0, 'paths' => [], 'protected' => [], 'conflicts' => [], 'blocking_conflicts' => [],
+        ]);
+        app(InstalledOperationLease::class)->release(10, ProjectType::Mod, $lease);
+        $token = $workflow->review($server)['token'];
+
+        $page = Livewire::test(ModManagerPage::class)
+            ->set('confirmModpackSwitch', true)
+            ->call('applyModpackUpdate', $token)
+            ->assertSet('confirmModpackSwitch', true);
+        self::assertNotNull($workflow->review($server));
+        // The confirmation uses Filament's checkbox, which follows the theme.
+        self::assertStringContainsString('fi-checkbox-input', $page->html());
+
+        $page->call('cancelModpackUpdate', $token)->assertSet('confirmModpackSwitch', false);
+    }
+
     #[TestWith(['distribution', 'Automatic download is restricted.'])]
     #[TestWith(['download_forbidden', 'denied access to the download URL (403)'])]
     public function test_managed_curseforge_upload_is_verified_while_the_server_is_installing(string $reason, string $message): void

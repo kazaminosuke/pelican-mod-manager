@@ -5148,8 +5148,11 @@ class ModManagerPage extends Page implements HasTable
             abort_unless(user()->can(SubuserPermission::ControlStart, $server), 403);
             $actor = (int) user()->getKey();
         }
-        $this->runModpackUpdateAction(fn () => app(ModpackUpdateWorkflow::class)->approve($server, $token, $this->confirmModpackSwitch, $actor));
-        $this->confirmModpackSwitch = $this->startAfterModpackUpdate = false;
+        // Keep the choices when Apply is refused, for example while the server
+        // is still running, so the next attempt does what was asked.
+        if ($this->runModpackUpdateAction(fn () => app(ModpackUpdateWorkflow::class)->approve($server, $token, $this->confirmModpackSwitch, $actor))) {
+            $this->confirmModpackSwitch = $this->startAfterModpackUpdate = false;
+        }
     }
 
     public function confirmModpackBackupRestored(string $token): void
@@ -5171,20 +5174,25 @@ class ModManagerPage extends Page implements HasTable
         /** @var Server $server */
         $server = Filament::getTenant();
         $this->authorizeModpackChange($server);
-        $this->runModpackUpdateAction(fn () => app(ModpackUpdateWorkflow::class)->cancel($server, $token));
-        $this->confirmModpackSwitch = $this->startAfterModpackUpdate = false;
+        if ($this->runModpackUpdateAction(fn () => app(ModpackUpdateWorkflow::class)->cancel($server, $token))) {
+            $this->confirmModpackSwitch = $this->startAfterModpackUpdate = false;
+        }
     }
 
-    private function runModpackUpdateAction(callable $action): void
+    private function runModpackUpdateAction(callable $action): bool
     {
+        $succeeded = false;
         try {
             $action();
+            $succeeded = true;
         } catch (ModpackException $exception) {
             Notification::make()->title($exception->getMessage())->warning()->send();
         } catch (Exception $exception) {
             $this->notifyProjectOperationFailure($exception, 'install_failed');
         }
         $this->refreshInstalledOperationState();
+
+        return $succeeded;
     }
 
     /** @return array<string, mixed> */
