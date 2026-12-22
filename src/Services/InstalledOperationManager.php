@@ -462,6 +462,17 @@ final class InstalledOperationManager
         }
     }
 
+    /**
+     * Drop progress buffered by a job that ended without a terminal write
+     * (for example after losing its lease). This service is a singleton, so
+     * the next job in the same scheduler process would otherwise read that
+     * old state instead of the stored one.
+     */
+    public function clearRuntimeState(): void
+    {
+        $this->progressBuffer = [];
+    }
+
     public function state(
         Server|int $server,
         ProjectType $projectType,
