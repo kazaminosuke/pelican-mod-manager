@@ -53,6 +53,8 @@ body.fi-panel-server .fi-main-ctn:has(.mmr-table-scroll-ctn){min-height:0;}
 .mmr-table-scroll-ctn [data-mmr-active-filters="0"] .fi-icon-btn-badge-ctn{display:none;}
 @media (max-width:40rem){.mmr-table-scroll-ctn .fi-ta-header-toolbar>div:last-child{width:100%;max-width:100%;flex:1 1 100%;flex-wrap:wrap;}.mmr-catalog-sort-toolbar{width:min(100%,10rem);min-width:8rem;}}
 .mmr-table-scroll-ctn .fi-ta-table>thead{position:sticky;top:0;z-index:1;}
+/* Filament tints the header row with a translucent dark colour; give the sticky header the card colour underneath so rows do not show through it. */
+.dark .mmr-table-scroll-ctn .fi-ta-table>thead{background:var(--gray-900);}
 .mmr-table-scroll-ctn .mmr-row-action{flex-shrink:0;}
 .mmr-table-scroll-ctn .mmr-row-action[data-mmr-swr-row-action-color="info"]{color:rgb(59 130 246);}
 .mmr-table-scroll-ctn .mmr-row-action[data-mmr-swr-row-action-color="success"]{color:rgb(16 185 129);}
