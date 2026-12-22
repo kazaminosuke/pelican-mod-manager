@@ -695,6 +695,12 @@ class ModManagerPage extends Page implements HasTable
         $this->catalogWarmPending = true;
     }
 
+    /** The loader this page manages, the plugin API on a hybrid's plugin page. */
+    protected static function pageLoader(Server $server): ?MinecraftLoader
+    {
+        return MinecraftLoader::forType($server, static::detectProjectType($server) ?? ProjectType::Mod);
+    }
+
     /**
      * An egg that needs manual setup never gets an installed scan, which is
      * where the server JAR is otherwise re-checked. Ask the background
@@ -4288,7 +4294,7 @@ class ModManagerPage extends Page implements HasTable
     {
         /** @var Server $server */
         $server = Filament::getTenant();
-        $loader = MinecraftLoader::fromServer($server);
+        $loader = static::pageLoader($server);
         if ($loader === null) {
             return null;
         }
@@ -4414,7 +4420,7 @@ class ModManagerPage extends Page implements HasTable
         /** @var Server $server */
         $server = Filament::getTenant();
 
-        return match (MinecraftLoader::fromServer($server)) {
+        return match (static::pageLoader($server)) {
             MinecraftLoader::Velocity => 'VELOCITY',
             MinecraftLoader::Waterfall => 'WATERFALL',
             default => 'PAPER',
@@ -4702,7 +4708,7 @@ class ModManagerPage extends Page implements HasTable
 
         return CatalogCompatibilityOverride::without(
             $server,
-            fn (): string => MinecraftLoader::fromServer($server)?->getLabel() ?? trans('pelican-mod-manager::strings.page.unknown'),
+            fn (): string => static::pageLoader($server)?->getLabel() ?? trans('pelican-mod-manager::strings.page.unknown'),
         );
     }
 
@@ -4717,7 +4723,7 @@ class ModManagerPage extends Page implements HasTable
             return $version;
         }
 
-        $loader = MinecraftLoader::fromServer($server)?->getLabel();
+        $loader = static::pageLoader($server)?->getLabel();
 
         return $loader === null ? $version : "$version · $loader";
     }
@@ -5485,9 +5491,9 @@ class ModManagerPage extends Page implements HasTable
                         ...($type !== ProjectType::ResourcePack ? [
                             TextEntry::make('loader')
                                 ->label(trans('pelican-mod-manager::strings.page.loader'))
-                                ->state(fn () => MinecraftLoader::fromServer($server)?->getLabel() ?? trans('pelican-mod-manager::strings.page.unknown'))
+                                ->state(fn () => static::pageLoader($server)?->getLabel() ?? trans('pelican-mod-manager::strings.page.unknown'))
                                 ->icon(function () use ($server) {
-                                    $loader = MinecraftLoader::fromServer($server);
+                                    $loader = static::pageLoader($server);
                                     if (!$loader) {
                                         return null;
                                     }

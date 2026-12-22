@@ -187,7 +187,7 @@ final class ModManagerBrowserAssetsTest extends TestCase
         self::assertStringContainsString("->placeholder(trans('pelican-mod-manager::strings.table.filters.none'))", $page);
         self::assertStringContainsString('->placeholder(fn (): string => $this->catalogLoaderFilterPlaceholder())', $page);
         self::assertStringContainsString('return MinecraftVersionResolver::resolve($server) ?? $this->catalogAllFilterPlaceholder();', $page);
-        self::assertStringContainsString('$loader = MinecraftLoader::fromServer($server);', $page);
+        self::assertStringContainsString('$loader = static::pageLoader($server);', $page);
         self::assertStringContainsString("Filter::make('catalog_advanced')", $page);
         self::assertStringContainsString("->columns(['default' => 1, 'md' => 2])", $page);
         self::assertStringContainsString('->columnSpanFull()', $page);
