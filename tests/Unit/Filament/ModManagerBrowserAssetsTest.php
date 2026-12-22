@@ -296,6 +296,11 @@ final class ModManagerBrowserAssetsTest extends TestCase
 
         self::assertStringContainsString("target.querySelector(':scope > .fi-ta-content-ctn')", $layout);
         self::assertStringContainsString("element.scrollTo({ top, left, behavior: 'instant' })", $layout);
+        // A held cached preview shows that work started, and a failed load
+        // releases it instead of leaving the table inert.
+        self::assertStringContainsString("register('commit', ({ component, fail }) => fail(() => {", $swr);
+        self::assertStringContainsString('stopHolding(controller);', $swr);
+        self::assertStringContainsString('.fi-ta-content-ctn[data-mmr-swr-stale]{opacity:.7;cursor:progress;', $this->asset('mod-manager.css'));
         // Every tab: a warm catalog page also renders in place.
         self::assertStringNotContainsString("getWireValue(wire, 'activeTab') !== 'installed'", $swr);
         self::assertStringContainsString("const SCROLLABLE_RECORD_SELECTOR = 'tbody > tr.fi-ta-row, .fi-ta-record';", $swr);
