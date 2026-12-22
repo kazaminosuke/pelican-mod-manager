@@ -7,13 +7,9 @@
         // the paginator is the last auto-sized item in that column. The three
         // numbers CSS cannot derive on its own are all this script supplies.
         //
-        // Every one of them is measured so that (a) it does not depend on how
-        // far the page is scrolled and (b) applying the result cannot change
-        // what the next measurement sees. Both properties matter: the version
-        // this replaced derived the row viewport from document.scrollHeight
-        // and window.scrollY, so the answer moved with the scroll position and
-        // each pass fed the next. Because these readings are idempotent, how
-        // many things trigger a re-measure stops being a correctness concern.
+        // Each is measured so that it does not depend on the scroll position
+        // and applying it cannot change the next reading. The version this
+        // replaced read scrollHeight and scrollY, so every pass fed the next.
         const WRAPPER_SELECTOR = '.mmr-table-scroll-ctn';
         const DEBUG_STORAGE_KEY = 'mmrSwrDebug';
 
@@ -104,10 +100,19 @@
             let bottom;
 
             if (modalWindow) {
-                // Inside a Filament modal, keep the table inside the viewport with
-                // breathing room for the modal footer without touching the
-                // background page's own table measurements.
-                top = Math.max(Math.round(rect.top), 0);
+                // Inside a modal, keep the table in the viewport above the footer,
+                // ignoring how far the modal itself is scrolled.
+                let scrolled = 0;
+                for (let el = target.parentElement; el && el !== document.body; el = el.parentElement) {
+                    scrolled += el.scrollTop;
+                    if (el.classList.contains('fi-modal-window-ctn')) break;
+                }
+                top = Math.max(Math.round(rect.top + scrolled), 0);
+                // The opening transform changes rect.top without resizing.
+                if (!modalWindow.mmrMeasured) {
+                    modalWindow.mmrMeasured = true;
+                    modalWindow.addEventListener('transitionend', () => measure(wrapper, 'modal-open'), { once: true });
+                }
                 const modalFooter = modalWindow.querySelector('.fi-modal-footer');
                 const footerHeight = modalFooter ? Math.round(modalFooter.getBoundingClientRect().height) : 0;
                 bottom = footerHeight + 48;
