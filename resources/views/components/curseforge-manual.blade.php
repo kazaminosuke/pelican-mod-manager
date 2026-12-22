@@ -1,7 +1,6 @@
 @if ($plan !== null)
-    <section class="fi-section" aria-label="{{ __('pelican-mod-manager::strings.curseforge_manual.waiting') }}" style="padding: 1rem">
-        <div class="flex flex-col gap-3">
-            <h2 class="font-semibold">{{ __('pelican-mod-manager::strings.curseforge_manual.waiting') }}</h2>
+    <x-filament::section :heading="__('pelican-mod-manager::strings.curseforge_manual.waiting')">
+        <div class="flex flex-col gap-3 text-sm">
             <p>{{ __('pelican-mod-manager::strings.curseforge_manual.release', ['project' => $plan['project_id'], 'file' => $plan['version_id']]) }}</p>
             @if ($failed)
                 <p role="alert">{{ __('pelican-mod-manager::strings.curseforge_manual.retry_failed') }}</p>
@@ -28,7 +27,7 @@
                             <div>{{ $file['filename'] }}@if ($file['size'] !== null) · {{ number_format($file['size']) }} bytes @endif</div>
                         @endif
                         @foreach ($file['hashes'] as $algorithm => $hash)
-                            <div><code style="overflow-wrap: anywhere">{{ $algorithm }} {{ $hash }}</code></div>
+                            <div><code class="break-all">{{ $algorithm }} {{ $hash }}</code></div>
                         @endforeach
                         <div>{{ __('pelican-mod-manager::strings.curseforge_manual.reasons.' . $file['reason']) }}</div>
                         @if ($file['staging_path'] !== null)
@@ -57,5 +56,5 @@
                 </x-filament::button>
             </div>
         </div>
-    </section>
+    </x-filament::section>
 @endif

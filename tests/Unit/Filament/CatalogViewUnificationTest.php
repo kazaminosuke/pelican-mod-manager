@@ -1738,6 +1738,9 @@ final class CatalogViewUnificationTest extends TestCase
         ])->render();
         self::assertStringContainsString('Ask an administrator to upload', $readOnly);
         self::assertStringNotContainsString('Upload JAR', $readOnly);
+        // A standard Filament section, with its heading, in both themes.
+        self::assertStringContainsString('fi-section-header-heading', $readOnly);
+        self::assertStringNotContainsString('style="padding', $readOnly);
 
         $page = Livewire::test(ModManagerPage::class)
             ->assertSee($message)

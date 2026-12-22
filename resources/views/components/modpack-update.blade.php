@@ -1,7 +1,7 @@
 <div wire:key="modpack-update-review">
     @if ($current['inventory'] !== null || $current['recovery'] !== null || $review !== null)
-        <section class="fi-section" style="padding:1rem">
-            <div class="flex flex-col gap-3">
+        <x-filament::section>
+            <div class="flex flex-col gap-3 text-sm">
                 @if ($current['inventory'] !== null)
                     <p>
                         <strong>{{ __('pelican-mod-manager::strings.modpack_updates.current') }}</strong>
@@ -32,7 +32,7 @@
                 @endif
                 @if ($review !== null)
                     @php($blocking = $review['summary']['blocking_conflicts'] ?? $review['summary']['mod_conflicts'])
-                    <h2 class="font-semibold">{{ __('pelican-mod-manager::strings.modpack_updates.preview') }}</h2>
+                    <h2 class="text-base font-semibold text-gray-950 dark:text-white">{{ __('pelican-mod-manager::strings.modpack_updates.preview') }}</h2>
                     <p>{{ $review['release']['title'] }} · {{ $review['release']['version_name'] }} ({{ $review['release']['version_id'] }})</p>
                     <p>{{ implode(' · ', array_filter([$review['release']['minecraft_version'], $review['release']['loader'], $review['release']['loader_version'], $review['release']['java'], $review['release']['egg']])) }}</p>
                     <p>{{ __('pelican-mod-manager::strings.modpack_updates.counts', [
@@ -114,6 +114,6 @@
                     </div>
                 @endif
             </div>
-        </section>
+        </x-filament::section>
     @endif
 </div>
