@@ -58,27 +58,15 @@ final class ModpackInstallCoordinator
         $descriptor = $preview['descriptor'];
         $result = $preview['result'];
         if ($versionId === '' || $descriptor->versionId !== $versionId
-            || $result->disposition !== CompatibilityDisposition::Compatible
-            || $result->mode !== ProvisioningMode::Archive) {
-            throw new ModpackException('This release cannot use the current Egg, runtime or archive installer. Review the compatibility details. An in-place reinstall cannot be rolled back.');
+            || $result->disposition !== CompatibilityDisposition::Compatible) {
+            throw new ModpackException(trans('pelican-mod-manager::strings.modpacks.existing_runtime_unsupported'));
+        }
+        if (($blocker = $this->existingServerBlocker($server, $descriptor, $result)) !== null) {
+            throw new ModpackException($blocker);
         }
         $variables = $this->eggs->variableValues($server);
         $minecraft = ModpackLoader::fixedMinecraftVersion($variables);
         $loader = $descriptor->loader ?? $result->selected?->loader;
-        if ($minecraft === null || ($descriptor->minecraftVersion !== null && $descriptor->minecraftVersion !== $minecraft)) {
-            throw new ModpackException('The server must use the same fixed Minecraft version as the selected modpack release.');
-        }
-        if (JavaRuntimeImage::isTooOld($server->image, $minecraft, $descriptor->minimumJava)) {
-            throw new ModpackException(trans('pelican-mod-manager::strings.modpacks.java_too_old', [
-                'java' => JavaRuntimeImage::preferredLabel($minecraft, $descriptor->minimumJava),
-            ]));
-        }
-        if (JavaRuntimeImage::isTooNew($server->image, $minecraft, $loader)) {
-            throw new ModpackException(trans('pelican-mod-manager::strings.modpacks.java_too_new', [
-                'loader' => $loader ?? 'Minecraft',
-                'java' => JavaRuntimeImage::maximumLabel($minecraft, $loader),
-            ]));
-        }
         if ($result->compatibilityWarning !== null && !$confirmedCompatibility) {
             throw new ModpackException(trans('pelican-mod-manager::strings.modpacks.'.$result->compatibilityWarning));
         }
@@ -112,6 +100,40 @@ final class ModpackInstallCoordinator
         if (!$dispatch['dispatched']) {
             throw new ModpackException('The modpack preview could not be queued.');
         }
+    }
+
+    /**
+     * Requirements of an in-place install beyond the Egg compatibility result.
+     * The plan modal and the queued request share these checks, so the modal
+     * never offers Install for a release the request then refuses.
+     */
+    public function existingServerBlocker(Server $server, ModpackDescriptor $descriptor, CompatibilityResult $result): ?string
+    {
+        if ($result->mode !== ProvisioningMode::Archive) {
+            return trans('pelican-mod-manager::strings.modpacks.existing_runtime_unsupported');
+        }
+
+        $minecraft = ModpackLoader::fixedMinecraftVersion($this->eggs->variableValues($server));
+        if ($minecraft === null || ($descriptor->minecraftVersion !== null && $descriptor->minecraftVersion !== $minecraft)) {
+            return trans('pelican-mod-manager::strings.modpacks.existing_minecraft_mismatch', [
+                'version' => $descriptor->minecraftVersion ?? '—',
+            ]);
+        }
+
+        $loader = $descriptor->loader ?? $result->selected?->loader;
+        if (JavaRuntimeImage::isTooOld($server->image, $minecraft, $descriptor->minimumJava)) {
+            return trans('pelican-mod-manager::strings.modpacks.java_too_old', [
+                'java' => JavaRuntimeImage::preferredLabel($minecraft, $descriptor->minimumJava),
+            ]);
+        }
+        if (JavaRuntimeImage::isTooNew($server->image, $minecraft, $loader)) {
+            return trans('pelican-mod-manager::strings.modpacks.java_too_new', [
+                'loader' => $loader ?? 'Minecraft',
+                'java' => JavaRuntimeImage::maximumLabel($minecraft, $loader),
+            ]);
+        }
+
+        return null;
     }
 
     /** @return array{0: string, 1: string} */
