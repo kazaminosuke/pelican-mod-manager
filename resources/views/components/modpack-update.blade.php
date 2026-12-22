@@ -76,10 +76,16 @@
                         </details>
                     @endif
                     @if ($review['release']['switch'])
-                        <label><input type="checkbox" wire:model="confirmModpackSwitch"> {{ __('pelican-mod-manager::strings.modpack_updates.confirm_switch') }}</label>
+                        <label class="flex items-center gap-x-3 text-sm">
+                            <x-filament::input.checkbox wire:model="confirmModpackSwitch" />
+                            <span>{{ __('pelican-mod-manager::strings.modpack_updates.confirm_switch') }}</span>
+                        </label>
                     @endif
                     @if ($canStart)
-                        <label><input type="checkbox" wire:model="startAfterModpackUpdate"> {{ __('pelican-mod-manager::strings.modpack_updates.start') }}</label>
+                        <label class="flex items-center gap-x-3 text-sm">
+                            <x-filament::input.checkbox wire:model="startAfterModpackUpdate" />
+                            <span>{{ __('pelican-mod-manager::strings.modpack_updates.start') }}</span>
+                        </label>
                     @endif
                     <p>{{ __('pelican-mod-manager::strings.modpack_updates.backup_status.'.($backup?->completed_at !== null
                         ? ($backup->is_successful ? 'ready' : 'failed') : ($backup === null ? 'required' : 'creating'))) }}</p>
