@@ -420,6 +420,8 @@ return [
         'server_pack_unlisted' => 'No dedicated server ZIP was listed. Uses the standard modpack ZIP.',
         'java_too_old' => 'The selected image could not be verified to provide the required :java or newer.',
         'java_too_new' => 'The selected image uses a newer Java runtime than legacy :loader supports (use :java or older).',
+        'existing_runtime_unsupported' => 'This release cannot use the current Egg, runtime or archive installer. Review the compatibility details. An in-place reinstall cannot be rolled back.',
+        'existing_minecraft_mismatch' => 'The server must use the same fixed Minecraft version as the selected modpack release (:version).',
         'modrinth_server_unsupported' => 'Modrinth marks this modpack as unsupported on dedicated servers. You can try installing it with a compatible loader Egg. Check the files and startup log before starting it manually.',
         'ftb_manifest_invalid' => 'FTB did not provide a complete manifest for the selected public release.',
         'ftb_manifest_unavailable' => 'The FTB release manifest could not be downloaded. Try the same release again in Mod Manager.',

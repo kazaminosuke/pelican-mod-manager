@@ -495,11 +495,37 @@ final class ModpackCatalogTableTest extends TestCase
             $table->timestamps();
         });
         DB::table('servers')->insert([
-            'id' => 10,
-            'egg_id' => 7,
-            'image' => 'ghcr.io/pelican-eggs/yolks:java_21',
-            'startup' => 'java -jar server.jar',
+            ['id' => 10, 'egg_id' => 7, 'image' => 'ghcr.io/pelican-eggs/yolks:java_21', 'startup' => 'java -jar server.jar'],
+            ['id' => 11, 'egg_id' => 7, 'image' => 'ghcr.io/pelican-eggs/yolks:java_21', 'startup' => 'java -jar server.jar'],
         ]);
+        // Server 10 pins the pack's Minecraft version; server 11 keeps "latest".
+        DB::table('server_variables')->insert([
+            'server_id' => 10,
+            'variable_id' => DB::table('egg_variables')->where('env_variable', 'MC_VERSION')->value('id'),
+            'variable_value' => '1.21.1',
+        ]);
+
+        // The modal refuses what the in-place request would refuse, instead of
+        // offering Install and failing after submit.
+        $unpinned = Livewire::test(ModpackCatalogTable::class, [
+            'mode' => ModpackCatalogTable::MODE_SERVER,
+            'provider' => ModpackProvider::CurseForge->value,
+            'query' => 'All the Mods',
+            'serverId' => 11,
+            'targetStatePath' => 'mountedActions.0.data.project',
+            'titleStatePath' => 'mountedActions.0.data.project_title',
+            'versionStatePath' => 'mountedActions.0.data.version',
+        ]);
+        $unpinned->callTableAction('install_latest', 'curseforge:925200');
+        self::assertStringContainsString(
+            'The server must use the same fixed Minecraft version as the selected modpack release (1.21.1).',
+            $unpinned->getMountedActionModalHtml(),
+        );
+        $unpinned->set('mountedActions.0.data.confirm_compatibility', true)->callMountedAction();
+        self::assertStringNotContainsString('selectModpackRelease', implode("\n", array_map(
+            static fn (mixed $item): string => is_array($item) ? (string) ($item['expression'] ?? '') : (string) $item,
+            $unpinned->effects['xjs'] ?? [],
+        )));
 
         $server = Livewire::test(ModpackCatalogTable::class, [
             'mode' => ModpackCatalogTable::MODE_SERVER,

@@ -420,6 +420,8 @@ return [
         'server_pack_unlisted' => 'Kein dediziertes Server-ZIP gelistet. Das reguläre Modpack-ZIP wird verwendet.',
         'java_too_old' => 'Für das ausgewählte Image konnte die erforderliche Version :java oder neuer nicht bestätigt werden.',
         'java_too_new' => 'Das ausgewählte Image verwendet eine zu neue Java-Version für älteres :loader (:java oder älter erforderlich).',
+        'existing_runtime_unsupported' => 'Diese Version kann das aktuelle Egg, die Laufzeit oder den Archiv-Installer nicht verwenden. Prüfe die Kompatibilitätsdetails. Eine Neuinstallation auf dem bestehenden Server kann nicht rückgängig gemacht werden.',
+        'existing_minecraft_mismatch' => 'Der Server muss dieselbe feste Minecraft-Version wie die ausgewählte Modpack-Version verwenden (:version).',
         'modrinth_server_unsupported' => 'Modrinth stuft dieses Modpack als inkompatibel mit dedizierten Servern ein. Du kannst die Installation mit einem passenden Loader-Egg versuchen. Prüfe die Dateien und das Startprotokoll beim manuellen Start.',
         'ftb_manifest_invalid' => 'FTB hat kein vollständiges Manifest für die ausgewählte öffentliche Version bereitgestellt.',
         'ftb_manifest_unavailable' => 'Das FTB-Manifest konnte nicht heruntergeladen werden. Versuche es erneut mit derselben Version im Mod Manager.',

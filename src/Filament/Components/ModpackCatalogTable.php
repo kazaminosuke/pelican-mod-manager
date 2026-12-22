@@ -388,7 +388,7 @@ final class ModpackCatalogTable extends Component implements HasActions, HasSche
                 $versionId = (string) ($arguments['version_id'] ?? '');
                 $result = $this->evaluatePlan($selection, $versionId, null);
 
-                return $this->planBlockingError($result, allowAmbiguous: true) !== null
+                return $this->planBlockingError($result, true, $selection, $versionId) !== null
                     ? $action->disabled()
                     : $action;
             })
@@ -514,12 +514,12 @@ final class ModpackCatalogTable extends Component implements HasActions, HasSche
                         ->visible(function (Get $get) use ($selection, $versionId): bool {
                             $result = $this->evaluatePlan($selection, $versionId, $get('egg_id'));
 
-                            return $this->planBlockingError($result, allowAmbiguous: true) !== null;
+                            return $this->planBlockingError($result, true, $selection, $versionId) !== null;
                         })
                         ->state(function (Get $get) use ($selection, $versionId): string {
                             $result = $this->evaluatePlan($selection, $versionId, $get('egg_id'));
 
-                            return $this->planBlockingError($result, allowAmbiguous: true) ?? '';
+                            return $this->planBlockingError($result, true, $selection, $versionId) ?? '';
                         }),
                     TextEntry::make('compatibility_warning')
                         ->label(trans('pelican-mod-manager::strings.modpacks.compatibility_warning'))
@@ -545,7 +545,7 @@ final class ModpackCatalogTable extends Component implements HasActions, HasSche
                 $confirmed = (bool) ($data['confirm_compatibility'] ?? false);
 
                 $result = $this->evaluatePlan($key, $versionId, $eggId);
-                $blockingError = $this->planBlockingError($result, allowAmbiguous: false);
+                $blockingError = $this->planBlockingError($result, false, $key, $versionId);
                 if ($blockingError !== null) {
                     Notification::make()
                         ->title($blockingError)
@@ -747,8 +747,10 @@ final class ModpackCatalogTable extends Component implements HasActions, HasSche
         $server = $this->resolveServer();
 
         try {
-            $result = app(ModpackInstallCoordinator::class)->preview($server, $selection, $versionId)['result'];
+            $coordinator = app(ModpackInstallCoordinator::class);
+            ['descriptor' => $descriptor, 'result' => $result] = $coordinator->preview($server, $selection, $versionId);
             $attributes->set($cacheKey, $result);
+            $attributes->set($cacheKey.':blocker', $coordinator->existingServerBlocker($server, $descriptor, $result));
 
             return $result;
         } catch (Throwable) {
@@ -756,7 +758,15 @@ final class ModpackCatalogTable extends Component implements HasActions, HasSche
         }
     }
 
-    private function planBlockingError(?CompatibilityResult $result, bool $allowAmbiguous): ?string
+    private function existingServerBlocker(string $selection, string $versionId): ?string
+    {
+        $cacheKey = 'modpack-server-plan:'.hash('sha256', serialize([$this->serverId, $selection, $versionId])).':blocker';
+        $blocker = request()->attributes->get($cacheKey);
+
+        return is_string($blocker) ? $blocker : null;
+    }
+
+    private function planBlockingError(?CompatibilityResult $result, bool $allowAmbiguous, string $selection, string $versionId): ?string
     {
         if ($result === null) {
             return trans('pelican-mod-manager::strings.modpacks.plan_unavailable');
@@ -776,6 +786,10 @@ final class ModpackCatalogTable extends Component implements HasActions, HasSche
 
         if ($result->mode === ProvisioningMode::Archive && !app(InstalledOperationManager::class)->supportsAsyncDispatch()) {
             return trans('pelican-mod-manager::strings.operations.queue_required');
+        }
+
+        if ($this->mode === self::MODE_SERVER) {
+            return $this->existingServerBlocker($selection, $versionId);
         }
 
         return null;
