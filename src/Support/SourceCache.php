@@ -8,6 +8,7 @@ use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Http\Request;
 use Kazaminosuke\ModManager\Contracts\SourceFetchExecutorInterface;
 use Kazaminosuke\ModManager\Exceptions\PartialSourceFetchException;
+use Kazaminosuke\ModManager\Exceptions\SourceFetchInFlightException;
 use Kazaminosuke\ModManager\Exceptions\SourceFetchNotFoundException;
 use Kazaminosuke\ModManager\Jobs\BackgroundJob;
 use Kazaminosuke\ModManager\Services\InstalledOperationManager;
@@ -70,6 +71,13 @@ final class SourceCache
                 $status = $entry !== null ? 'STALE' : 'MISS';
 
                 return $entry !== null ? $entry['data'] : $this->emptyResult($spec);
+            } catch (SourceFetchInFlightException) {
+                // The lock holder stores the answer, so this is neither an
+                // outage to cool down from nor a reason to queue another fetch.
+                $this->rememberInFlight($spec);
+                $status = $entry !== null ? 'STALE' : 'MISS';
+
+                return $entry !== null ? $entry['data'] : $this->emptyResult($spec);
             } catch (Throwable $exception) {
                 $this->markFailure($spec, $profile, $exception);
                 $status = $entry !== null ? 'STALE' : 'MISS';
@@ -120,6 +128,8 @@ final class SourceCache
             return $this->fetchAndStore($spec, $profile, $profile->backgroundTimeoutSeconds());
         } catch (SourceFetchNotFoundException) {
             return $this->emptyResult($spec);
+        } catch (SourceFetchInFlightException $exception) {
+            throw $exception;
         } catch (Throwable $exception) {
             $this->markFailure($spec, $profile, $exception);
 
@@ -170,6 +180,12 @@ final class SourceCache
             return $this->fetchAndStore($spec, $profile, $profile->backgroundTimeoutSeconds());
         } catch (SourceFetchNotFoundException) {
             return $this->emptyResult($spec);
+        } catch (SourceFetchInFlightException $exception) {
+            if ($entry !== null) {
+                return $entry['data'];
+            }
+
+            throw $exception;
         } catch (Throwable $exception) {
             $this->markFailure($spec, $profile, $exception);
 
@@ -212,6 +228,8 @@ final class SourceCache
             return $this->fetchAndStore($spec, $profile, $profile->backgroundTimeoutSeconds());
         } catch (SourceFetchNotFoundException) {
             return $this->emptyResult($spec);
+        } catch (SourceFetchInFlightException $exception) {
+            throw $exception;
         } catch (Throwable $exception) {
             $this->markFailure($spec, $profile, $exception);
 
@@ -239,6 +257,9 @@ final class SourceCache
         } catch (SourceFetchNotFoundException) {
             // A definitive miss stores nothing, but the upstream answered
             // normally - there is no failure to cool down from.
+            return true;
+        } catch (SourceFetchInFlightException) {
+            // Another worker holds the fetch and stores its result.
             return true;
         } catch (Throwable $exception) {
             $this->markFailure($spec, $profile, $exception);
@@ -492,7 +513,7 @@ final class SourceCache
                 return $entry['data'];
             }
 
-            throw new RuntimeException(
+            throw new SourceFetchInFlightException(
                 "Source [{$spec->sourceKey}] operation [{$spec->operation}] is already being fetched.",
             );
         } finally {
@@ -678,7 +699,16 @@ final class SourceCache
     {
         $entry = $this->readEntry($spec);
 
-        return ($entry === null || $entry['fresh_until'] <= time()) && $this->hasFailureMarker($spec);
+        return ($entry === null || $entry['fresh_until'] <= time())
+            && ($this->hasFailureMarker($spec) || isset($this->memos()['in_flight'][$spec->cacheKey()]));
+    }
+
+    private function rememberInFlight(SourceFetchSpec $spec): void
+    {
+        $memos = $this->memos();
+        $inFlight = $memos['in_flight'] ?? [];
+        $inFlight[$spec->cacheKey()] = true;
+        $memos['in_flight'] = $inFlight;
     }
 
     private function hasFailureMarker(SourceFetchSpec $spec): bool
@@ -783,6 +813,7 @@ final class SourceCache
         return new \ArrayObject([
             'entries' => [],
             'failures' => [],
+            'in_flight' => [],
         ]);
     }
 

@@ -16,6 +16,7 @@ use Kazaminosuke\ModManager\Contracts\ProjectSourceInterface;
 use Kazaminosuke\ModManager\Contracts\SourceFetchExecutorInterface;
 use Kazaminosuke\ModManager\Contracts\SourceFetchHandlerInterface;
 use Kazaminosuke\ModManager\Exceptions\PartialSourceFetchException;
+use Kazaminosuke\ModManager\Exceptions\SourceFetchInFlightException;
 use Kazaminosuke\ModManager\Exceptions\SourceFetchNotFoundException;
 use Kazaminosuke\ModManager\Jobs\BackgroundJob;
 use Kazaminosuke\ModManager\Jobs\RevalidateSourceCache;
@@ -341,11 +342,44 @@ class SourceCacheTest extends TestCase
         $executor->shouldNotReceive('fetch');
         $executor->shouldReceive('emptyResult')->once()->with($spec)->andReturn($empty);
 
-        $result = $this->sourceCache($cache, 'sync', $executor)
-            ->swr($spec, CacheProfile::Search);
+        $sourceCache = $this->sourceCache($cache, 'sync', $executor);
+        $result = $sourceCache->swr($spec, CacheProfile::Search);
 
         self::assertSame($empty, $result);
-        self::assertIsArray($cache->get($spec->cacheKey().':failure:v1'));
+        // Waiting on another request's fetch is not an upstream outage: no
+        // cooldown for other visitors, but this render still reads as
+        // "try again" rather than "no results".
+        self::assertNull($cache->get($spec->cacheKey().':failure:v1'));
+        self::assertTrue($sourceCache->hasSearchRefreshFailure($spec));
+    }
+
+    public function test_required_lock_timeout_is_rethrown_without_a_failure_marker(): void
+    {
+        $lock = Mockery::mock(CacheLock::class);
+        $lock->shouldReceive('block')->once()->andThrow(new LockTimeoutException());
+        $store = new class($lock) extends ArrayStore
+        {
+            public function __construct(private readonly CacheLock $forcedLock)
+            {
+                parent::__construct();
+            }
+
+            public function lock($name, $seconds = 0, $owner = null): CacheLock
+            {
+                return $this->forcedLock;
+            }
+        };
+        $cache = new LaravelCacheRepository($store);
+        $spec = new SourceFetchSpec('modrinth', 'project', ['project_id' => 'one']);
+        $executor = Mockery::mock(SourceFetchExecutorInterface::class);
+        $executor->shouldNotReceive('fetch');
+
+        try {
+            $this->sourceCache($cache, 'sync', $executor)->swrRequired($spec, CacheProfile::ProjectMetadata);
+            self::fail('A required read must not report an in-flight fetch as a result.');
+        } catch (SourceFetchInFlightException) {
+            self::assertNull($cache->get($spec->cacheKey().':failure:v1'));
+        }
     }
 
     public function test_queue_runtime_reset_discards_process_probe_memos(): void
