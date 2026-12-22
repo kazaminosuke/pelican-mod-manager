@@ -451,6 +451,47 @@ final class CatalogViewUnificationTest extends TestCase
             && !isset($request['game_versions']) && $request['loaders'] === '["paper","spigot","bukkit"]');
     }
 
+    public function test_version_dialog_warns_before_installing_a_build_listed_only_for_a_compatible_loader(): void
+    {
+        config(['pelican-mod-manager.latest_minecraft_version' => '1.21.4']);
+        $this->fakeCatalogSources();
+        Http::fake(['api.modrinth.com/v2/project/AANobbMI/version*' => Http::response([
+            [
+                'id' => 'native', 'version_number' => 'Paper build', 'loaders' => ['paper'], 'game_versions' => ['1.21.4'],
+                'date_published' => '2026-11-01T00:00:00Z',
+                'files' => [['filename' => 'demo.jar', 'url' => 'https://example.test/demo.jar']],
+            ],
+            [
+                'id' => 'spigot', 'version_number' => 'Spigot build', 'loaders' => ['spigot'], 'game_versions' => ['1.21.4'],
+                'date_published' => '2026-12-01T00:00:00Z',
+                'files' => [['filename' => 'demo.jar', 'url' => 'https://example.test/demo.jar']],
+            ],
+        ])]);
+        $this->bindStubDaemonFileRepository();
+        $this->configureServerPanelFor(ProjectType::Plugin);
+
+        $page = Livewire::test(ModManagerPage::class)->set('activeTab', 'modrinth')->call('loadTable');
+        $page->mountTableAction('versions', '0');
+        $html = $page->getMountedActionModalHtml();
+        $warning = e(trans('pelican-mod-manager::strings.version.loader_unconfirmed', ['listed' => 'Spigot', 'loader' => 'Paper']));
+        self::assertSame(1, substr_count($html, $warning));
+        self::assertStringContainsString('Spigot build', $html);
+        self::assertStringContainsString('Paper build', $html);
+
+        preg_match_all('/install_version_[a-z0-9]+/', $html, $matches);
+        $actions = array_values(array_unique($matches[0]));
+        self::assertCount(2, $actions);
+        $confirmed = [];
+        foreach ($actions as $action) {
+            $page->call('mountAction', $action, [], ['recordKey' => '0', 'schemaComponent' => 'mountedActionSchema0']);
+            $confirmed[] = $page->instance()->getMountedAction()->isConfirmationRequired();
+            $page->call('unmountAction');
+        }
+        // Only the Spigot-only build asks before it installs.
+        sort($confirmed);
+        self::assertSame([false, true], $confirmed);
+    }
+
     #[TestWith([true, false, false])]
     #[TestWith([true, true, false])]
     #[TestWith([true, false, true])]
