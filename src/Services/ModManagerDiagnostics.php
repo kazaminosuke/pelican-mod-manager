@@ -7,6 +7,7 @@ use Kazaminosuke\ModManager\Models\ModManagerBackgroundJob;
 use Kazaminosuke\ModManager\Sources\SpigotSource;
 use Kazaminosuke\ModManager\Support\ArchiveSignature;
 use Kazaminosuke\ModManager\Support\DiagnosticCheck;
+use Kazaminosuke\ModManager\Support\EggProfileResolver;
 use Kazaminosuke\ModManager\Support\UpstreamHttp;
 use ReflectionClass;
 use Throwable;
@@ -41,6 +42,9 @@ final class ModManagerDiagnostics
 
         if ($server !== null) {
             $checks[] = $this->serverEgg($server);
+            if (ServerJarDetector::enabled()) {
+                $checks[] = $this->serverJar($server);
+            }
         }
 
         return array_map(static fn (DiagnosticCheck $check): array => $check->toArray(), $checks);
@@ -149,6 +153,35 @@ final class ModManagerDiagnostics
         return is_writable($directory)
             ? new DiagnosticCheck('temp_directory', 'pass', 'The panel temporary directory is writable.')
             : new DiagnosticCheck('temp_directory', 'fail', 'The panel temporary directory is not writable.');
+    }
+
+    /** The last MCJars result, and whether it disagrees with the egg. */
+    private function serverJar(Server $server): DiagnosticCheck
+    {
+        $detector = app(ServerJarDetector::class);
+        $stored = $detector->stored($server);
+        if ($stored === null) {
+            return new DiagnosticCheck('server_jar', 'warning', 'The server JAR has not been checked yet. It is checked after the next installed scan.');
+        }
+
+        $details = array_intersect_key($stored, array_flip(['status', 'filename', 'type', 'minecraft', 'sha256']));
+        $match = $detector->storedMatch($server);
+        if ($match === null) {
+            return new DiagnosticCheck('server_jar', ($stored['status'] ?? null) === ServerJarDetector::STATUS_UNAVAILABLE ? 'warning' : 'pass',
+                'MCJars did not identify the server JAR ('.($stored['status'] ?? 'unknown').').', $details);
+        }
+
+        $egg = EggProfileResolver::resolveForEgg($server->egg);
+        $conflict = $egg->status === 'resolved' && $egg->loader !== null && $match['loader'] !== null && $egg->loader !== $match['loader'];
+
+        return new DiagnosticCheck(
+            'server_jar',
+            $conflict ? 'warning' : 'pass',
+            $conflict
+                ? 'The server JAR is '.$match['type'].', but the egg says '.$egg->loader.'. The egg profile is used; set a manual egg profile if the JAR is right.'
+                : 'The server JAR is '.$match['type'].($match['minecraft'] !== null ? ' '.$match['minecraft'] : '').'.',
+            $details + ['egg_loader' => $egg->loader, 'jar_loader' => $match['loader']],
+        );
     }
 
     private function serverEgg(Server $server): DiagnosticCheck
