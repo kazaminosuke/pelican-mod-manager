@@ -29,6 +29,7 @@ use Kazaminosuke\ModManager\Support\InstalledMetadataDocument;
 use Kazaminosuke\ModManager\Support\InstalledMetadataReadResult;
 use Kazaminosuke\ModManager\Support\InstalledMetadataReadStatus;
 use Kazaminosuke\ModManager\Support\InstalledScanResult;
+use Kazaminosuke\ModManager\Support\LoaderCompatibility;
 use Kazaminosuke\ModManager\Support\MinecraftVersionResolver;
 use Kazaminosuke\ModManager\Support\ProjectSourceRegistry;
 use Kazaminosuke\ModManager\Support\ServerProperties;
@@ -1022,6 +1023,9 @@ class InstalledProjectService
                 ];
                 if (is_string($versionData['date_published'] ?? null)) {
                     $entry['date_published'] = $versionData['date_published'];
+                }
+                if (($loaders = LoaderCompatibility::buildLoaders($versionData)) !== null) {
+                    $entry['loaders'] = $loaders;
                 }
                 $previous = $installedByFilename[strtolower($filename)] ?? [];
                 // An external replacement at the same path may be another project.
@@ -2035,6 +2039,9 @@ class InstalledProjectService
             if (is_string($versionData['date_published'] ?? null)) {
                 $entry['date_published'] = $versionData['date_published'];
             }
+            if (($loaders = LoaderCompatibility::buildLoaders($versionData)) !== null) {
+                $entry['loaders'] = $loaders;
+            }
             $author = $this->resolveMatchAuthor($source, $project, $versionData);
             if ($author !== null) {
                 $entry['author'] = $author;
@@ -2463,7 +2470,7 @@ class InstalledProjectService
 
         // file_signature / hashes let the next scan trust this file without
         // downloading it again.
-        $entry += array_intersect_key($fileDetails, ['file_signature' => true, 'hashes' => true, 'date_published' => true]);
+        $entry += array_intersect_key($fileDetails, ['file_signature' => true, 'hashes' => true, 'date_published' => true, 'loaders' => true]);
 
         return $this->upsertInstalledMetadataEntry($server, $fileRepository, $entry, $type);
     }

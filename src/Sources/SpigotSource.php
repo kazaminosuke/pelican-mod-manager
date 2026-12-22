@@ -2029,6 +2029,8 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
             'version_type' => 'release',
             'downloads' => (int) ($version['downloads'] ?? 0),
             'date_published' => $this->timestampToIso($version['releaseDate'] ?? null),
+            // SpigotMC resources are built against the Spigot API.
+            'loaders' => ['spigot'],
             'changelog' => null,
             'featured' => false,
             'files' => [
