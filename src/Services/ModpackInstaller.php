@@ -279,6 +279,11 @@ final class ModpackInstaller
 
             $key = "{$file->projectId}/{$file->fileId}";
             $dependency = $dependencies[$key];
+            if ($dependency->isClientOnlyContent()) {
+                $warnings[] = "client-only:$key";
+
+                continue;
+            }
             $path = $dependency->filename === null ? null : 'mods/'.$dependency->filename;
             $snapshot = null;
             try {

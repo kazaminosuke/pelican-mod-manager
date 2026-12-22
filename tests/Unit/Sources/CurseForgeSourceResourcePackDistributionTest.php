@@ -590,6 +590,26 @@ class CurseForgeSourceResourcePackDistributionTest extends TestCase
         Http::assertSentCount(3);
     }
 
+    public function test_a_non_jar_modpack_file_reads_its_project_class(): void
+    {
+        Http::preventStrayRequests();
+        Http::fake([
+            'api.curseforge.com/v1/mods/files' => Http::response(['data' => [
+                ['id' => 20, 'modId' => 10, 'fileName' => 'mod.jar', 'downloadUrl' => 'https://edge.forgecdn.net/mod.jar'],
+                ['id' => 21, 'modId' => 11, 'fileName' => 'Pack.zip', 'downloadUrl' => 'https://edge.forgecdn.net/Pack.zip'],
+            ]]),
+            'api.curseforge.com/v1/mods' => Http::response(['data' => [['id' => 11, 'classId' => 12, 'name' => 'Pack']]]),
+        ]);
+
+        $files = $this->source()->dependencyFiles([['project_id' => 10, 'file_id' => 20], ['project_id' => 11, 'file_id' => 21]]);
+
+        self::assertFalse($files['10/20']->isClientOnlyContent());
+        self::assertTrue($files['11/21']->isClientOnlyContent());
+        // Only the non-JAR file's project is looked up.
+        Http::assertSent(static fn ($request): bool => str_ends_with($request->url(), '/v1/mods') && $request['modIds'] === [11]);
+        Http::assertSentCount(2);
+    }
+
     public function test_an_unavailable_file_is_not_retried_and_rate_limiting_stops_further_url_requests(): void
     {
         Http::preventStrayRequests();
