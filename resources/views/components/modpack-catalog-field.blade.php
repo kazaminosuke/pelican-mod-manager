@@ -16,6 +16,19 @@
                 {{ __('pelican-mod-manager::strings.modpack_updates.preparing_preview') }}
             </span>
         </div>
+    @else
+        {{-- Install in the plan modal sets these fields one request at a time
+             before the wizard moves on, which can take a few seconds. --}}
+        <div role="status">
+            <span
+                class="text-sm"
+                wire:loading.delay
+                wire:target="{{ implode(',', array_filter([$statePath, $versionStatePath ?? null, $eggStatePath ?? null, $confirmStatePath ?? null])) }}"
+                style="display: none;"
+            >
+                {{ __('pelican-mod-manager::strings.modpack_updates.applying_selection') }}
+            </span>
+        </div>
     @endif
 
     @livewire('pelican-mod-manager.modpack-catalog-table', [

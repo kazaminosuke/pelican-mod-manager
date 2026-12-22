@@ -16,6 +16,7 @@ return [
         'confirm_restored' => 'Verify restored files',
         'choose' => 'Choose a modpack release',
         'preparing_preview' => 'Preparing preview',
+        'applying_selection' => 'Applying the selected release',
         'preview' => 'Preview modpack changes',
         'current' => 'Current modpack',
         'legacy' => 'Legacy install without file ownership',
