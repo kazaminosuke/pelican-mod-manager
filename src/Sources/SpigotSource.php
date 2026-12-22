@@ -928,7 +928,7 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
 
     /**
      * @param array<int, string> $projectIds
-     * @return array<string, array<string, mixed>>
+     * @return array<string, array<string, mixed>|null> null marks a confirmed 404; failed ids are left out
      */
     protected function fetchProjectsByIdsWithPool(array $projectIds, ?float $timeoutSeconds = null): array
     {
@@ -978,7 +978,8 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
                 try {
                     $normalized = $this->normalizeOfficialProject($this->poolJson($response, $projectId));
                 } catch (SourceFetchNotFoundException) {
-                    // A definitive miss is left out of the batch map.
+                    $resolved[$projectId] = null;
+
                     continue;
                 } catch (Throwable $exception) {
                     report($exception);

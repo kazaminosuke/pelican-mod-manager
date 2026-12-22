@@ -513,7 +513,7 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
      * concurrent fallback the same way latest-release REST lookup already does.
      *
      * @param array<int, string> $projectIds
-     * @return array<string, array<string, mixed>>
+     * @return array<string, array<string, mixed>|null> null marks a confirmed 404; failed ids are left out
      */
     protected function fetchProjectsByIdsWithPool(array $projectIds, ?float $timeoutSeconds = null): array
     {
@@ -592,8 +592,14 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
                 try {
                     $response = $responses[$alias] ?? null;
 
+                    if ($response instanceof Response && $response->status() === 404) {
+                        $resolved[$repositoryKey] = null;
+
+                        continue;
+                    }
+
                     if (!$response instanceof Response || !$response->successful()) {
-                        throw new Exception("GitHub repository [$repositoryKey] was not found.");
+                        throw new Exception("GitHub repository [$repositoryKey] could not be loaded.");
                     }
 
                     $payload = $response->json();
@@ -612,7 +618,7 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
         // Callers index project metadata by the original requested ID.
         $projects = [];
         foreach ($keysByProject as $projectId => $repositoryKey) {
-            if (isset($resolved[$repositoryKey])) {
+            if (array_key_exists($repositoryKey, $resolved)) {
                 $projects[$projectId] = $resolved[$repositoryKey];
             }
         }

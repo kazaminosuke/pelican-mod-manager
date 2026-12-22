@@ -1032,7 +1032,7 @@ class HangarSource implements BatchLatestVersionSourceInterface, PluginVersionHi
      * the same way latest-version lookup already does.
      *
      * @param array<int, string> $projectIds
-     * @return array<string, array<string, mixed>>
+     * @return array<string, array<string, mixed>|null> null marks a confirmed 404; failed ids are left out
      */
     protected function fetchProjectsByIdsWithPool(array $projectIds, ?float $timeoutSeconds = null): array
     {
@@ -1088,8 +1088,14 @@ class HangarSource implements BatchLatestVersionSourceInterface, PluginVersionHi
                 try {
                     $response = $responses[$alias] ?? null;
 
+                    if ($response instanceof Response && $response->status() === 404) {
+                        $resolved[$projectId] = null;
+
+                        continue;
+                    }
+
                     if (!$response instanceof Response || !$response->successful()) {
-                        throw new Exception("Hangar project [$projectId] was not found.");
+                        throw new Exception("Hangar project [$projectId] could not be loaded.");
                     }
 
                     $payload = $response->json();

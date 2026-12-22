@@ -28,6 +28,8 @@ use RuntimeException;
 
 class GitHubReleasesVersionSelectionTest extends TestCase
 {
+    private Repository $cache;
+
     private Container $previousContainer;
 
     private mixed $previousFacadeApplication;
@@ -50,7 +52,7 @@ class GitHubReleasesVersionSelectionTest extends TestCase
         Http::swap($factory);
         Http::preventStrayRequests();
 
-        $cache = new Repository(new ArrayStore());
+        $cache = $this->cache = new Repository(new ArrayStore());
         $executor = Mockery::mock(SourceFetchExecutorInterface::class);
         $executor->allows('fetch')->andReturnUsing(fn (SourceFetchSpec $spec, float $timeout): mixed => $this->source->fetchSourceData($spec, $timeout));
         $executor->allows('emptyResult')->andReturnUsing(fn (SourceFetchSpec $spec): mixed => $this->source->emptySourceData($spec));
@@ -133,6 +135,13 @@ class GitHubReleasesVersionSelectionTest extends TestCase
         $available = $this->source->getProjectsByIds($requested);
         self::assertSame(['example/other'], array_keys($available));
         Http::assertSentCount(2);
+
+        // The failed repository waits out the short retry cooldown instead of
+        // being asked again by every render in the meantime.
+        self::assertSame(['example/other'], array_keys($this->source->getProjectsByIds($requested)));
+        self::assertTrue($this->source->peekProject('example/project', false)['retry_delayed']);
+        Http::assertSentCount(2);
+        $this->forgetFailureMarkers();
 
         $recovered = $this->source->getProjectsByIds($requested);
         self::assertCount(3, $recovered);
@@ -364,5 +373,15 @@ class GitHubReleasesVersionSelectionTest extends TestCase
             'browser_download_url' => 'https://github.com/example/project/releases/download/v1/'.$name,
             'digest' => $digest,
         ];
+    }
+
+    private function forgetFailureMarkers(): void
+    {
+        $store = $this->cache->getStore();
+        foreach (array_keys((new \ReflectionProperty($store, 'storage'))->getValue($store)) as $key) {
+            if (str_ends_with((string) $key, ':failure:v1')) {
+                $this->cache->forget((string) $key);
+            }
+        }
     }
 }

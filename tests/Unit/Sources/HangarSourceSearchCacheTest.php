@@ -91,9 +91,37 @@ class HangarSourceSearchCacheTest extends TestCase
         self::assertSame('42', $projects['Owner/Demo']['project_id'] ?? null);
         self::assertArrayNotHasKey('Invalid', $projects);
         self::assertNull($source->peekProject('Invalid', false)['data']);
+        // An invalid body is a failure, not a confirmed miss: it is retried
+        // after the short cooldown rather than by every render.
+        self::assertTrue($source->peekProject('Invalid', false)['retry_delayed']);
         self::assertNull($source->getProject('Invalid'));
         self::assertNull($source->peekProject('Invalid', false)['data']);
-        Http::assertSentCount(4);
+        Http::assertSentCount(3);
+    }
+
+    public function test_a_deleted_hangar_project_settles_instead_of_staying_pending(): void
+    {
+        Http::preventStrayRequests();
+        Http::fake([
+            'https://hangar.papermc.io/api/v1/projects/Gone' => Http::response(['message' => 'Not found'], 404),
+            'https://hangar.papermc.io/api/v1/projects/Demo' => Http::response(['id' => 42, 'name' => 'Demo']),
+        ]);
+        $shelf = new LaravelCacheRepository(new ArrayStore());
+        $source = null;
+        $executor = Mockery::mock(SourceFetchExecutorInterface::class);
+        $executor->shouldReceive('fetch')->andReturnUsing(static function (SourceFetchSpec $spec, float $timeout) use (&$source) {
+            return $source->fetchSourceData($spec, $timeout);
+        });
+        $executor->shouldReceive('emptyResult')->andReturn(null);
+        $source = new HangarSource(new SourceCache($shelf, new InstalledOperationManager($shelf, app('config')), $executor));
+
+        self::assertSame(['Demo'], array_keys($source->getProjectsByIds(['Gone', 'Demo'])));
+        self::assertSame(
+            ['data' => null, 'pending' => false, 'retry_delayed' => false],
+            $source->peekProject('Gone', false),
+        );
+        self::assertSame(['Demo'], array_keys($source->getProjectsByIds(['Gone', 'Demo'])));
+        Http::assertSentCount(2);
     }
 
     public function test_numeric_hangar_ids_survive_the_update_batch_and_share_the_badge_cache(): void
