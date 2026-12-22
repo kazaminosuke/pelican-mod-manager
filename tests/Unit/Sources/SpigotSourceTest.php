@@ -962,6 +962,38 @@ class SpigotSourceTest extends TestCase
         Http::assertSentCount(2);
     }
 
+    public function test_a_failed_resource_lookup_does_not_cache_the_dialog_versions(): void
+    {
+        $cache = new LaravelCacheRepository(new ArrayStore());
+        Http::fake([
+            'api.spiget.org/v2/resources/50/versions*' => Http::response([['id' => 3, 'name' => '1.0']]),
+            'api.spiget.org/v2/resources/50?*' => Http::sequence()
+                ->push([], 503)
+                ->push($this->spigetResource(50, 'Plugin', ['1.21'])),
+        ]);
+        $server = new Server();
+        CatalogCompatibilityOverride::set($server, '26.3', 'purpur');
+
+        $first = CatalogVersionSelection::forDialog($this->sourceWithExecutor($cache), '50', $server, ProjectType::Plugin);
+        self::assertNull($first->unlistedSpigotMinecraft);
+        self::assertCount(1, $first->versions);
+
+        // Once the short failure backoff ends, the next dialog asks again and
+        // gets the tested versions instead of the incomplete history.
+        $store = $cache->getStore();
+        $storage = (new \ReflectionProperty($store, 'storage'))->getValue($store);
+        foreach (array_keys($storage) as $key) {
+            if (str_ends_with((string) $key, ':failure:v1')) {
+                $cache->forget((string) $key);
+            }
+        }
+
+        $second = CatalogVersionSelection::forDialog($this->sourceWithExecutor($cache), '50', $server, ProjectType::Plugin);
+        self::assertSame('26.3', $second->unlistedSpigotMinecraft);
+        self::assertCount(1, $second->versions);
+        Http::assertSentCount(4);
+    }
+
     public function test_install_takes_the_cdn_primary_file_from_cached_versions(): void
     {
         $source = $this->sourceWithExecutor();

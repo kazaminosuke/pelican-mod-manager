@@ -1110,10 +1110,14 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
             'versions' => $versionsUrl,
         ], $timeoutSeconds);
 
+        $resourceFailure = null;
         try {
             $resource = $this->poolJson($responses['resource'] ?? null, $projectId);
-        } catch (Throwable) {
+        } catch (SourceFetchNotFoundException) {
             $resource = null;
+        } catch (Throwable $exception) {
+            $resource = null;
+            $resourceFailure = $exception;
         }
 
         $payload = $this->poolJson($responses['versions'] ?? null, $projectId);
@@ -1127,14 +1131,24 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
             }
         }
 
-        if ($versions !== [] && ($spec->arguments['include_project_tests'] ?? false)) {
-            return [
+        $result = $versions !== [] && ($spec->arguments['include_project_tests'] ?? false)
+            ? [
                 'versions' => $versions,
                 'testedVersions' => $this->versionFilterValues($resource['testedVersions'] ?? []),
-            ];
+            ]
+            : $versions;
+
+        if ($resourceFailure !== null && $versions !== []) {
+            // Without the resource the tested versions, premium and external
+            // flags are unknown. Show the history now, but do not cache it.
+            throw new PartialSourceFetchException(
+                "Spigot resource [$projectId] metadata is temporarily unavailable.",
+                $result,
+                $resourceFailure,
+            );
         }
 
-        return $versions;
+        return $result;
     }
 
     /**
