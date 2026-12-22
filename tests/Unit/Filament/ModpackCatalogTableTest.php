@@ -157,6 +157,36 @@ final class ModpackCatalogTableTest extends TestCase
         Http::assertSentCount(3);
     }
 
+    public function test_install_latest_opens_the_newest_release_that_fits_the_active_filters(): void
+    {
+        Http::fake([
+            'api.modrinth.com/v2/tag/game_version' => Http::response([
+                ['version' => '1.21.1', 'version_type' => 'release'],
+                ['version' => '1.20.1', 'version_type' => 'release'],
+            ]),
+            'api.modrinth.com/v2/search*' => Http::response([
+                'hits' => [['project_id' => 'OnePack', 'title' => 'Multi version pack']],
+                'total_hits' => 1,
+            ]),
+            'https://api.modrinth.com/v2/project/OnePack/version?*' => Http::response([
+                ['id' => 'MRnew', 'version_number' => 'new', 'game_versions' => ['1.21.1'], 'loaders' => ['neoforge']],
+                ['id' => 'MRfab', 'version_number' => 'fabric', 'game_versions' => ['1.20.1'], 'loaders' => ['fabric']],
+            ]),
+        ]);
+        $table = Livewire::test(ModpackCatalogTable::class, [
+            'provider' => ModpackProvider::Modrinth->value,
+            'targetStatePath' => 'data.mm_project',
+        ])
+            ->set('tableDeferredFilters.catalog_version.value', '1.20.1')
+            ->set('tableDeferredFilters.catalog_loader.value', 'fabric')
+            ->call('applyTableFilters');
+
+        $table->callTableAction('install_latest', 'modrinth:OnePack');
+
+        self::assertSame('reviewModpackPlan', $table->instance()->getMountedAction()?->getName());
+        self::assertSame('MRfab', $table->instance()->getMountedAction()?->getArguments()['version_id'] ?? null);
+    }
+
     public function test_modpack_versions_modal_distinguishes_outage_from_no_releases(): void
     {
         $providerAvailable = false;

@@ -45,6 +45,7 @@ use Kazaminosuke\ModManager\Support\Compatibility\CompatibilityDisposition;
 use Kazaminosuke\ModManager\Support\Compatibility\CompatibilityResult;
 use Kazaminosuke\ModManager\Support\Compatibility\ProvisioningMode;
 use Kazaminosuke\ModManager\Support\JavaRuntimeImage;
+use Kazaminosuke\ModManager\Support\Modpacks\ModpackLoader;
 use Kazaminosuke\ModManager\Support\ProjectIconUrl;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\Reactive;
@@ -358,7 +359,7 @@ final class ModpackCatalogTable extends Component implements HasActions, HasSche
 
                             return;
                         }
-                        $latest = $versions[0] ?? null;
+                        $latest = $this->latestMatchingFilters($versions);
 
                         if ($latest === null) {
                             Notification::make()
@@ -835,6 +836,34 @@ final class ModpackCatalogTable extends Component implements HasActions, HasSche
         }
 
         return [CatalogFields::VERSION_ALL => trans('pelican-mod-manager::strings.table.filters.all')] + $versions;
+    }
+
+    /**
+     * The newest release that fits the active Minecraft and loader filters.
+     * A release whose metadata does not name one is still a candidate, and
+     * the newest release remains the answer when nothing fits, so the plan
+     * modal explains the mismatch instead of hiding the pack.
+     *
+     * @param list<array<string, mixed>> $versions
+     * @return array<string, mixed>|null
+     */
+    private function latestMatchingFilters(array $versions): ?array
+    {
+        $minecraft = $this->selectedMinecraftFilter();
+        $loader = ModpackLoader::normalize($this->selectedLoaderFilter());
+
+        if ($minecraft !== null || $loader !== null) {
+            foreach ($versions as $version) {
+                $versionMinecraft = $version['minecraft'] ?? null;
+                $versionLoader = ModpackLoader::normalize($version['loader'] ?? null);
+                if (($minecraft === null || $versionMinecraft === null || $versionMinecraft === $minecraft)
+                    && ($loader === null || $versionLoader === null || $versionLoader === $loader)) {
+                    return $version;
+                }
+            }
+        }
+
+        return $versions[0] ?? null;
     }
 
     private function selectedMinecraftFilter(): ?string
