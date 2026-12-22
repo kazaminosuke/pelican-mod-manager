@@ -614,7 +614,7 @@ final class ModpackCatalog
         if ($title === null) {
             try {
                 $peeked = $this->curseForge->peekProject($projectId, dispatchOnMiss: false)['data'] ?? null;
-                $title = is_string($peeked['name'] ?? null) && $peeked['name'] !== '' ? $peeked['name'] : null;
+                $title = is_string($peeked['title'] ?? null) && $peeked['title'] !== '' ? $peeked['title'] : null;
             } catch (Throwable) {
                 $title = null;
             }
