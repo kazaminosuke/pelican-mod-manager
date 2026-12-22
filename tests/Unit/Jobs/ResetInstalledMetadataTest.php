@@ -75,4 +75,33 @@ final class ResetInstalledMetadataTest extends TestCase
             $operations->state(42, ProjectType::Plugin, InstalledOperationManager::OPERATION_SCAN)?->error,
         );
     }
+
+    public function test_an_older_claim_of_the_reset_job_is_fenced_by_a_newer_claim(): void
+    {
+        $cache = new Repository(new ArrayStore());
+        $leases = new InstalledOperationLease($cache);
+        $tokens = $leases->tryAcquireMany(42, [ProjectType::Mod], InstalledOperationLease::OPERATION_CLEAR);
+        self::assertNotNull($tokens);
+        $operations = new InstalledOperationManager($cache, new ConfigRepository(), $leases);
+        $operations->queue(42, ProjectType::Mod, InstalledOperationManager::OPERATION_SCAN);
+
+        // The scheduler reclaimed the row from a stalled worker: the new
+        // claim renewed the lease with a higher epoch.
+        self::assertTrue($leases->refresh(42, ProjectType::Mod, $tokens['mod'], epoch: 2));
+
+        $projects = Mockery::mock(InstalledProjectService::class);
+        $projects->shouldNotReceive('clearInstalledModsMetadata');
+        $projects->shouldNotReceive('scanAndImportModsResult');
+        $job = new ResetInstalledMetadata(42, ['mod'], $tokens, 7, claimEpoch: 1);
+        $job->handle(
+            Mockery::mock(DaemonFileRepository::class),
+            new InstalledMetadataResetService($projects, $leases, new ProjectOperationAuthorizer()),
+            $operations,
+            $leases,
+        );
+
+        // The newer claim keeps its lease and operation state.
+        self::assertTrue($leases->owns(42, ProjectType::Mod, $tokens['mod'], 2));
+        self::assertNull($operations->state(42, ProjectType::Mod, InstalledOperationManager::OPERATION_SCAN)?->error);
+    }
 }
