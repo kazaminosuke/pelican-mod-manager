@@ -19,7 +19,7 @@ final class ResolvedEggProfile
      * @param 'mod'|'plugin'|'datapack'|null $projectType
      * @param array<int, string> $minecraftVersionVariables env_variable names to check, in priority order (empty when the egg family has none reliable - e.g. Bungeecord)
      * @param 'resolved'|'manual_required'|'none' $status
-     * @param 'uuid'|'update_url'|'name_signature'|'name'|'signature'|'heuristic'|'manual'|'none' $source
+     * @param 'uuid'|'update_url'|'name_signature'|'name'|'signature'|'heuristic'|'manual'|'server_jar'|'none' $source
      * @param string|null $pluginLoader plugin API of a hybrid server whose primary project type is mods
      * @param array{name: string, values: array<string, string>}|null $loaderVariable
      */
@@ -65,6 +65,28 @@ final class ResolvedEggProfile
             minecraftVersionOverride: $manual->minecraft_version,
             status: 'resolved',
             source: 'manual',
+        );
+    }
+
+    /**
+     * What the server's own JAR turned out to be (see ServerJarDetector),
+     * for an egg the profile database could not identify exactly.
+     *
+     * @param array{project_type: string, loader: string|null, plugin_loader: string|null, minecraft: string|null, type: string} $match
+     */
+    public static function fromServerJar(array $match, self $egg): self
+    {
+        $proxy = in_array($match['loader'], ['velocity', 'waterfall', 'bungeecord'], true);
+
+        return new self(
+            projectType: $match['project_type'],
+            loader: $match['loader'],
+            supportsDatapacks: !$proxy,
+            minecraftVersionVariables: $egg->minecraftVersionVariables,
+            minecraftVersionOverride: $proxy ? null : $match['minecraft'],
+            status: 'resolved',
+            source: 'server_jar',
+            pluginLoader: $match['project_type'] === 'mod' ? $match['plugin_loader'] : null,
         );
     }
 

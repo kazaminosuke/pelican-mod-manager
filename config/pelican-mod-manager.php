@@ -62,6 +62,14 @@ return [
     // variables only, no profile database, no manual-profile fallback.
     'egg_autodetect_enabled' => env('MOD_MANAGER_EGG_AUTODETECT', true),
 
+    // Off by default: when enabled, background scans hash the server JAR
+    // (SHA-256, only after its size or modification time changes) and look
+    // the hash up with MCJars (Services\ServerJarDetector). A match only
+    // fills in for an egg that could not be identified exactly; a manual
+    // egg profile always wins.
+    'mcjars_detection_enabled' => env('MOD_MANAGER_MCJARS_DETECTION', false),
+    'mcjars_api_url' => env('MOD_MANAGER_MCJARS_API_URL', 'https://mcjars.app'),
+
     // Optional path to an operator-supplied JSON file in the same shape as
     // resources/egg-profiles.json (see Support\EggProfileRegistry), merged
     // in after the bundled profiles - for a private/community egg this

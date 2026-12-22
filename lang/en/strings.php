@@ -122,6 +122,8 @@ return [
         'allow_user_project_update_helper' => 'Off by default. Root Admins and Roles granted Minecraft Mod Manager: Update remain allowed. When enabled, server users need both File Create and File Delete permission because an update replaces an archive. This also controls bulk update.',
         'allow_user_project_delete' => 'Allow server users to remove projects',
         'allow_user_project_delete_helper' => 'Off by default. Root Admins and Roles granted Minecraft Mod Manager: Delete remain allowed. When enabled, server users with File Delete permission can remove Mods, Plugins, Datapacks, and Resource Packs.',
+        'mcjars_detection_enabled' => 'Detect the server software with MCJars',
+        'mcjars_detection_enabled_helper' => 'Background scans compute the SHA-256 of the server JAR, only after it changes, and look it up with MCJars. A match is used only when the egg cannot be identified exactly; manual egg profiles always take priority. Only the hash is sent.',
         'egg_profiles' => 'Egg profiles',
         'egg_profiles_helper' => 'Most Minecraft eggs are recognized automatically. Use this only for an egg that shows "This egg needs to be configured" - pick it below, fill in what it runs, and save. Choosing "Automatic detection" removes a profile saved here and lets the plugin detect it on its own again.',
         'egg_profiles_confirmation_heading' => 'Configure an egg profile',
