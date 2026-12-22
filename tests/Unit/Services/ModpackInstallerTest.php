@@ -368,6 +368,31 @@ final class ModpackInstallerTest extends TestCase
         self::assertArrayNotHasKey('mods/optional.jar', $wings->files);
     }
 
+    public function test_client_only_resource_packs_and_shaders_are_not_installed_or_required(): void
+    {
+        $wings = new MemoryModpackWings();
+        $forge = Mockery::mock(CurseForgeSource::class);
+        $forge->shouldReceive('dependencyFiles')->once()->andReturn([
+            '264231/2693547' => new CurseForgeFile(264231, 2693547, 'required.jar', 'https://edge.forgecdn.net/required.jar', classId: 6),
+            '300/400' => new CurseForgeFile(300, 400, 'Pack.zip', reason: 'distribution', classId: 12),
+            '301/401' => new CurseForgeFile(301, 401, 'Shaders.zip', 'https://edge.forgecdn.net/Shaders.zip', classId: 6552),
+        ]);
+        $result = $this->deploy(new ModpackInstaller($wings, $forge), $wings,
+            $this->server(), Mockery::mock(DaemonFileRepository::class), $this->curseForgePack([
+                ['projectID' => 264231, 'fileID' => 2693547, 'required' => true],
+                ['projectID' => 300, 'fileID' => 400, 'required' => true],
+                ['projectID' => 301, 'fileID' => 401, 'required' => true],
+            ]),
+        );
+
+        self::assertArrayHasKey('mods/required.jar', $wings->files);
+        self::assertArrayNotHasKey('mods/Pack.zip', $wings->files);
+        self::assertArrayNotHasKey('mods/Shaders.zip', $wings->files);
+        self::assertSame(['https://edge.forgecdn.net/required.jar'], $wings->attemptedUrls);
+        self::assertContains('client-only:300/400', $result['warnings']);
+        self::assertContains('client-only:301/401', $result['warnings']);
+    }
+
     #[DataProvider('optionalSharedPathCases')]
     public function test_a_curseforge_path_is_claimed_only_by_resolved_dependencies(bool $optionalFirst, bool $supplied, bool $alsoRequired = false): void
     {

@@ -546,7 +546,10 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
                     continue;
                 }
                 $files[$key] = $file;
-                if (!ProjectArchive::isSafeHttpsDownloadUrl($file['downloadUrl'] ?? null)) {
+                // Mods are JAR files. Anything else may be a resource pack or
+                // shader, which only the project's class identifies.
+                if (!ProjectArchive::isSafeHttpsDownloadUrl($file['downloadUrl'] ?? null)
+                    || !str_ends_with(strtolower((string) ($file['fileName'] ?? '')), '.jar')) {
                     $needProjects[$projectId] = (string) $projectId;
                 }
             }
@@ -693,6 +696,7 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
             name: is_string($project['name'] ?? null) ? $project['name'] : (is_string($file['displayName'] ?? null) ? $file['displayName'] : $filename),
             page: $page,
             reason: $reason,
+            classId: is_int($project['classId'] ?? null) ? $project['classId'] : null,
         );
     }
 
