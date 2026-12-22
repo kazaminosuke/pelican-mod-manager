@@ -354,6 +354,9 @@ class InstalledArchiveTransactionTest extends TestCase
         self::assertSame($wings->renames[0]['to'], $wings->renames[2]['from']);
         self::assertContains('sodium.jar', $wings->quietlyDeletedFilenames);
         self::assertSame([], $wings->scanResultChanges);
+        // An unconfirmed write may have landed: the previous entry is put back
+        // after the archive rollback, so metadata matches the file on disk.
+        self::assertSame('Sodium.jar', $wings->committedFilenames[array_key_last($wings->committedFilenames)]);
     }
 
     public function test_update_refuses_to_leave_an_externally_case_renamed_archive_loaded(): void
