@@ -312,7 +312,10 @@ final class ScanInstalledProjects
         InstalledOperationLease $leases,
         ProjectType $type,
     ): void {
-        if ($this->leaseToken === null
+        // Only a dispatch claim's token is private to this claim. A legacy
+        // payload shares its token with a replacement claim that may not have
+        // renewed the lease yet.
+        if ($this->dispatchToken === null || $this->leaseToken === null
             || !$leases->owns($this->serverId, $type, $this->leaseToken, $this->claimEpoch)) {
             return;
         }
