@@ -154,9 +154,13 @@ final class SourceCache
             $entry = null;
         }
 
-        if ($this->hasFailureMarker($spec)) {
+        if (($marker = $this->activeFailureMarker($spec)) !== null) {
             if ($entry !== null) {
                 return $entry['data'];
+            }
+
+            if (array_key_exists('search_preview', $marker)) {
+                return $marker['search_preview'];
             }
 
             throw new RuntimeException("Source [{$spec->sourceKey}] operation [{$spec->operation}] is temporarily unavailable.");
@@ -171,6 +175,12 @@ final class SourceCache
 
             if ($entry !== null) {
                 return $entry['data'];
+            }
+
+            // An incomplete answer is still usable for this action, but it is
+            // never stored as the authoritative entry.
+            if ($exception instanceof PartialSourceFetchException) {
+                return $exception->fallback();
             }
 
             throw $exception;
@@ -723,7 +733,7 @@ final class SourceCache
             'v' => self::FAILURE_MARKER_VERSION,
             'failed_until' => time() + $ttl,
         ];
-        if ($spec->operation === 'search' && $exception instanceof PartialSourceFetchException) {
+        if (in_array($spec->operation, ['search', 'versions'], true) && $exception instanceof PartialSourceFetchException) {
             // Reuse the partial listing for render requests during backoff.
             // Only a complete fetch enters the authoritative cache key.
             $marker['search_preview'] = $exception->fallback();
