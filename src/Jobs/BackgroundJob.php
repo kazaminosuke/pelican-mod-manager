@@ -61,7 +61,7 @@ final class BackgroundJob
 
         match ($type) {
             self::BULK_UPDATE => self::executeBulkUpdate($payload, $claimEpoch, $heartbeat),
-            self::RESET_METADATA => self::executeResetMetadata($payload),
+            self::RESET_METADATA => self::executeResetMetadata($payload, $claimEpoch, $heartbeat),
             self::WARM_SEARCH => self::executeWarmSearch($payload),
             self::WARM_PROJECT_METADATA => self::executeWarmProjectMetadata($payload),
             self::REVALIDATE => self::executeRevalidate($payload),
@@ -92,7 +92,7 @@ final class BackgroundJob
                 self::SCAN => self::scanJob($payload, $claimEpoch, null),
                 self::BULK_UPDATE => self::bulkUpdateJob($payload, $claimEpoch, null),
                 self::MODPACK => self::modpackJob($payload, $claimEpoch, null),
-                self::RESET_METADATA => self::resetMetadataJob($payload),
+                self::RESET_METADATA => self::resetMetadataJob($payload, $claimEpoch, null),
                 default => null,
             };
 
@@ -155,7 +155,7 @@ final class BackgroundJob
     }
 
     /** @param  array<string, mixed>  $payload */
-    private static function resetMetadataJob(array $payload): ResetInstalledMetadata
+    private static function resetMetadataJob(array $payload, ?int $claimEpoch, ?Closure $heartbeat): ResetInstalledMetadata
     {
         $projectTypes = $payload['project_types'] ?? [];
         $leaseTokens = $payload['lease_tokens'] ?? [];
@@ -169,6 +169,8 @@ final class BackgroundJob
             projectTypes: array_values(array_map(strval(...), $projectTypes)),
             leaseTokens: array_map(strval(...), $leaseTokens),
             actorUserId: self::int($payload, 'actor_user_id'),
+            claimEpoch: $claimEpoch,
+            heartbeat: $heartbeat,
         );
     }
 
@@ -229,9 +231,9 @@ final class BackgroundJob
     /**
      * @param  array<string, mixed>  $payload
      */
-    private static function executeResetMetadata(array $payload): void
+    private static function executeResetMetadata(array $payload, ?int $claimEpoch = null, ?Closure $heartbeat = null): void
     {
-        $job = self::resetMetadataJob($payload);
+        $job = self::resetMetadataJob($payload, $claimEpoch, $heartbeat);
 
         try {
             Container::getInstance()->call([$job, 'handle']);
