@@ -198,6 +198,11 @@ final class ModpackCreationWizardTest extends TestCase
         }
         $wizard->call('nextModpackStep')
             ->assertHasNoErrors()
+            // Going back and pressing Next again keeps the admin's later edits.
+            ->set('data.image', 'ghcr.io/pelican-eggs/yolks:java_22')
+            ->call('nextModpackStep')
+            ->assertSet('data.image', 'ghcr.io/pelican-eggs/yolks:java_22')
+            ->set('data.image', 'ghcr.io/pelican-eggs/yolks:java_21')
             ->assertFormFieldIsHidden('skip_scripts')
             ->assertFormFieldIsHidden('start_on_completion')
             ->set('data.mm_modpack', false)
