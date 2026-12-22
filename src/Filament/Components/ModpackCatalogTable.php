@@ -105,6 +105,9 @@ final class ModpackCatalogTable extends Component implements HasActions, HasSche
 
     private bool $lastSearchErrored = false;
 
+    /** Request-local: Livewire rebuilds the component on every request. */
+    private ?Server $resolvedServer = null;
+
     /** @var array<string, int>|null */
     private ?array $rowIndexMap = null;
 
@@ -734,13 +737,14 @@ final class ModpackCatalogTable extends Component implements HasActions, HasSche
             return ModpackCreationStep::evaluateSelection($selection, $versionId, $explicitEggId);
         }
 
-        $server = $this->resolveServer();
-        $cacheKey = 'modpack-server-plan:'.hash('sha256', serialize([$server->getKey(), $selection, $versionId]));
+        // The plan modal reads this from about fifteen closures per render.
+        $cacheKey = 'modpack-server-plan:'.hash('sha256', serialize([$this->serverId, $selection, $versionId]));
         $attributes = request()->attributes;
         if ($attributes->has($cacheKey)) {
             return $attributes->get($cacheKey);
         }
         $attributes->set($cacheKey, null);
+        $server = $this->resolveServer();
 
         try {
             $result = app(ModpackInstallCoordinator::class)->preview($server, $selection, $versionId)['result'];
@@ -920,11 +924,15 @@ final class ModpackCatalogTable extends Component implements HasActions, HasSche
 
     private function resolveServer(): Server
     {
-        if ($this->serverId !== null) {
-            return Server::query()->find($this->serverId) ?? new Server();
+        if ($this->serverId === null) {
+            return new Server();
         }
 
-        return new Server();
+        if ($this->resolvedServer === null || $this->resolvedServer->getKey() !== $this->serverId) {
+            $this->resolvedServer = Server::query()->find($this->serverId) ?? new Server();
+        }
+
+        return $this->resolvedServer;
     }
 
     /** @param array<string, mixed> $record */
