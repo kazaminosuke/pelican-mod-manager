@@ -281,6 +281,25 @@ class EggProfileResolverTest extends TestCase
         self::assertTrue($resolved->supportsDatapacks);
     }
 
+    public function test_a_saved_manual_profile_also_overrides_an_egg_the_database_resolves(): void
+    {
+        $egg = $this->egg(12, uuid: 'paper-uuid', name: 'Paper', variables: ['BUILD_NUMBER', 'DL_PATH', 'MINECRAFT_VERSION', 'SERVER_JARFILE']);
+        ModManagerEggProfile::query()->create([
+            'egg_id' => 12,
+            'egg_uuid' => 'paper-uuid',
+            'project_type' => 'plugin',
+            'loader' => 'purpur',
+            'minecraft_version' => null,
+            'supports_datapacks' => false,
+        ]);
+
+        $resolved = EggProfileResolver::resolve($this->server($egg));
+
+        self::assertSame('manual', $resolved->source);
+        self::assertSame('purpur', $resolved->loader);
+        self::assertFalse($resolved->supportsDatapacks);
+    }
+
     public function test_resolution_is_memoized_per_server_for_the_life_of_the_request(): void
     {
         $server = $this->server($this->egg(11, uuid: 'spigot-uuid', name: 'Spigot', variables: ['DL_PATH', 'DL_VERSION', 'SERVER_JARFILE']));
