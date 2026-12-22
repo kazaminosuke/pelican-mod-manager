@@ -232,6 +232,10 @@ final class ModpackSearchTest extends TestCase
             self::assertNotNull($description);
             self::assertSame($expected, $description->loaderVersion);
             self::assertFalse(is_resource($body), 'The response must close on either result.');
+            // Either answer is final for this file: the next wizard request
+            // does not download up to 8 MiB again.
+            self::assertSame($expected, $catalog->describe(new Server(), 'modrinth', 'project', 'selected')?->loaderVersion);
+            self::assertCount(1, Http::recorded(fn ($request) => $request->url() === $url));
         } finally {
             if (isset($body) && is_resource($body)) {
                 fclose($body);

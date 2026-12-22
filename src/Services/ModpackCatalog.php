@@ -501,51 +501,76 @@ final class ModpackCatalog
             return null;
         }
 
-        $key = 'mod-manager:mrpack-runtime:v2:'.hash('sha256', $url);
+        $key = 'mod-manager:mrpack-runtime:v3:'.hash('sha256', $url);
+        try {
+            $cached = Cache::get($key);
+        } catch (Throwable) {
+            $cached = null;
+        }
+        // Each entry wraps its answer, so a pack without readable metadata is
+        // remembered too instead of being downloaded on every wizard request.
+        if (is_array($cached) && array_key_exists('metadata', $cached)) {
+            return is_array($cached['metadata']) ? $cached['metadata'] : null;
+        }
 
-        return Cache::remember($key, 600, static function () use ($url): ?array {
-            $temp = tempnam(sys_get_temp_dir(), 'mrpack-index');
-            if ($temp === false) {
-                return null;
-            }
-
+        [$metadata, $settled] = $this->readModrinthArchiveMetadata($url);
+        if ($settled) {
+            // A file that is too large or has no index stays that way. A
+            // failed or partial response is asked again on the next request.
             try {
-                $response = Http::timeout(5)->connectTimeout(2)
-                    ->withOptions(['stream' => true, 'allow_redirects' => false])
-                    ->get($url)->toPsrResponse();
-                $body = $response->getBody();
-                $limit = 8 * 1024 * 1024;
-                $remaining = $limit;
-                try {
-                    if ($response->getStatusCode() !== 200) {
-                        return null;
-                    }
-                    while (!$body->eof() && $remaining > 0) {
-                        $chunk = $body->read(min($remaining, 65536));
-                        if ($chunk === '') {
-                            break;
-                        }
-                        if (file_put_contents($temp, $chunk, FILE_APPEND) !== strlen($chunk)) {
-                            return null;
-                        }
-                        $remaining -= strlen($chunk);
-                    }
-                    // PHP streams may only report EOF after a read beyond the final byte.
-                    if (!$body->eof() && ($remaining > 0 || $body->read(1) !== '' || !$body->eof())) {
-                        return null;
-                    }
-                } finally {
-                    $body->close();
-                }
-
-                return ModpackArchive::modrinthInstallMetadata($temp);
+                Cache::put($key, ['metadata' => $metadata], 600);
             } catch (Throwable) {
-                // The archive installer can still validate the pack later.
-                return null;
-            } finally {
-                unlink($temp);
+                // The metadata is advisory; the installer validates the pack later.
             }
-        });
+        }
+
+        return $metadata;
+    }
+
+    /** @return array{0: array<string, mixed>|null, 1: bool} The metadata, and whether the answer is final for this URL */
+    private function readModrinthArchiveMetadata(string $url): array
+    {
+        $temp = tempnam(sys_get_temp_dir(), 'mrpack-index');
+        if ($temp === false) {
+            return [null, false];
+        }
+
+        try {
+            $response = Http::timeout(5)->connectTimeout(2)
+                ->withOptions(['stream' => true, 'allow_redirects' => false])
+                ->get($url)->toPsrResponse();
+            $body = $response->getBody();
+            $limit = 8 * 1024 * 1024;
+            $remaining = $limit;
+            try {
+                if ($response->getStatusCode() !== 200) {
+                    return [null, false];
+                }
+                while (!$body->eof() && $remaining > 0) {
+                    $chunk = $body->read(min($remaining, 65536));
+                    if ($chunk === '') {
+                        break;
+                    }
+                    if (file_put_contents($temp, $chunk, FILE_APPEND) !== strlen($chunk)) {
+                        return [null, false];
+                    }
+                    $remaining -= strlen($chunk);
+                }
+                // PHP streams may only report EOF after a read beyond the final byte.
+                if (!$body->eof() && ($remaining > 0 || $body->read(1) !== '' || !$body->eof())) {
+                    return [null, $remaining <= 0];
+                }
+            } finally {
+                $body->close();
+            }
+
+            return [ModpackArchive::modrinthInstallMetadata($temp), true];
+        } catch (Throwable) {
+            // The archive installer can still validate the pack later.
+            return [null, false];
+        } finally {
+            unlink($temp);
+        }
     }
 
     private function describeCurseForge(Server $server, string $projectId, ?string $versionId): ?ModpackDescriptor
