@@ -30,6 +30,7 @@ use Kazaminosuke\ModManager\Support\CatalogFields;
 use Kazaminosuke\ModManager\Support\CurseForgeFile;
 use Kazaminosuke\ModManager\Support\LatestVersionLookupRequest;
 use Kazaminosuke\ModManager\Support\LatestVersionLookupResult;
+use Kazaminosuke\ModManager\Support\LoaderCompatibility;
 use Kazaminosuke\ModManager\Support\MinecraftVersionResolver;
 use Kazaminosuke\ModManager\Support\Modpacks\ModpackFileSelector;
 use Kazaminosuke\ModManager\Support\Modpacks\ModpackLoader;
@@ -43,6 +44,11 @@ use Throwable;
 
 class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, BatchLatestVersionSourceInterface, PluginVersionHistoryInterface, ProjectMetadataPeekManyInterface, ProjectSourceInterface, SourceFetchAuthoritativeInterface, SourceFetchHandlerInterface
 {
+    /** @var array<string, int> CurseForge ModLoaderType ids for loaders this plugin can filter by. */
+    private const MOD_LOADER_TYPES = ['forge' => 1, 'fabric' => 4, 'quilt' => 5, 'neoforge' => 6];
+
+    private const LOCAL_LOADERS = '_loaders';
+
     protected const BASE_URL = 'https://api.curseforge.com/v1';
 
     /** Minecraft's numeric CurseForge gameId. */
@@ -761,11 +767,10 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
                 (array) ($filters['loaders'] ?? []),
             ))));
             if ($selectedLoaders === []) {
-                $modLoaderType = $this->modLoaderTypeFor($server);
-                if ($modLoaderType === null) {
+                $selectedLoaders = $this->modLoaderTypesFor($server);
+                if ($selectedLoaders === []) {
                     return null;
                 }
-                $selectedLoaders = [$modLoaderType];
             }
             $params += $this->searchLoaderParams($selectedLoaders, isset($params['gameVersion']));
         }
@@ -1237,7 +1242,7 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
             // latestFilesIndexes is only a shortcut. A withdrawn file, a
             // blocked download or the wrong archive type says nothing about
             // older releases matching the same Minecraft/loader filters.
-            $versions = $this->downloadableVersions($this->normalizeVersions($payload, $type));
+            $versions = $this->downloadableVersions($this->normalizeVersions($payload, $type, self::localLoaderFilter($params)));
             if ($versions !== []) {
                 $versionsByProjectId[$projectId] = $versions;
                 unset($pending[$projectId]);
@@ -1282,7 +1287,7 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
                         $index,
                         count($payload['data']),
                     );
-                    $versions = $this->normalizeVersions($payload, $type);
+                    $versions = $this->normalizeVersions($payload, $type, self::localLoaderFilter($params));
                     $downloadable = $this->downloadableVersions($versions);
                     if ($downloadable !== []) {
                         $versionsByProjectId[$projectId] = $downloadable;
@@ -1342,7 +1347,7 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
                 $requests = [];
 
                 foreach ($indices as $projectId => $index) {
-                    $requestParams = $index === 0 ? $params : (['index' => $index] + $params);
+                    $requestParams = $index === 0 ? self::httpParams($params) : (['index' => $index] + self::httpParams($params));
                     $requests[] = $pool->as((string) $projectId)
                         ->asJson()
                         ->withHeaders([
@@ -1647,6 +1652,10 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
                 if (isset($params['modLoaderType']) && (int) ($index['modLoader'] ?? -1) !== (int) $params['modLoaderType']) {
                     continue;
                 }
+                $localLoaders = self::localLoaderFilter($params);
+                if ($localLoaders !== null && !in_array((int) ($index['modLoader'] ?? -1), $localLoaders, true)) {
+                    continue;
+                }
 
                 $fileIds[] = (string) ($index['fileId'] ?? '');
             }
@@ -1804,7 +1813,7 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
         return (int) round((($timestamp ?? microtime(true)) - $startedAt) * 1000);
     }
 
-    /** @return array<string, int|string>|null */
+    /** @return array<string, mixed>|null */
     protected function getVersionRequestParams(Server $server, ProjectType $type): ?array
     {
         if (!$this->isConfigured()) {
@@ -1821,13 +1830,18 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
         }
 
         if ($type === ProjectType::Mod) {
-            $modLoaderType = $this->modLoaderTypeFor($server);
+            $modLoaderTypes = $this->modLoaderTypesFor($server);
 
-            if ($modLoaderType === null) {
+            if ($modLoaderTypes === []) {
                 return null;
             }
 
-            $params['modLoaderType'] = $modLoaderType;
+            // Keep the single-loader request (and its cache keys) unchanged.
+            if (count($modLoaderTypes) === 1) {
+                $params['modLoaderType'] = $modLoaderTypes[0];
+            } else {
+                $params[self::LOCAL_LOADERS] = $modLoaderTypes;
+            }
         }
 
         return $params;
@@ -1851,7 +1865,8 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
      * @param array<string, mixed> $response
      * @return array<int, mixed>
      */
-    protected function normalizeVersions(array $response, ?ProjectType $type = null): array
+    /** @param list<int>|null $loaders */
+    protected function normalizeVersions(array $response, ?ProjectType $type = null, ?array $loaders = null): array
     {
         $files = $response['data'] ?? null;
         if (!is_array($files) || !array_is_list($files)) {
@@ -1861,7 +1876,8 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
         $versions = collect($files)
             ->filter(fn ($file) => is_array($file)
                 && ($file['isAvailable'] ?? true)
-                && $this->isCompatibleFileForType($file, $type))
+                && $this->isCompatibleFileForType($file, $type)
+                && ($loaders === null || self::fileMatchesLoaders($file, $loaders)))
             ->map(fn (array $file) => $this->normalizeVersion($file))
             ->values()
             ->all();
@@ -2114,9 +2130,10 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
             'versions' => $this->normalizeVersions(
                 $this->fileListPayload($this->http($timeoutSeconds)->throw()->get(
                     self::BASE_URL.'/mods/'.(string) ($spec->arguments['project_id'] ?? '').'/files',
-                    (array) ($spec->arguments['params'] ?? []),
+                    self::httpParams((array) ($spec->arguments['params'] ?? [])),
                 )),
                 ProjectType::from((string) ($spec->arguments['project_type'] ?? 'mod')),
+                self::localLoaderFilter((array) ($spec->arguments['params'] ?? [])),
             ),
             'latest' => $this->fetchLatestVersions(
                 $this->hydrateLatestRequests((array) ($spec->arguments['requests'] ?? [])),
@@ -2270,13 +2287,68 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
      */
     protected function modLoaderTypeFor(Server $server): ?int
     {
-        return match (MinecraftLoader::fromServer($server)) {
-            MinecraftLoader::Forge => 1,
-            MinecraftLoader::Fabric => 4,
-            MinecraftLoader::Quilt => 5,
-            MinecraftLoader::NeoForge => 6,
-            default => null,
-        };
+        return self::MOD_LOADER_TYPES[MinecraftLoader::fromServer($server)?->value] ?? null;
+    }
+
+    /**
+     * The server's own loader first, then loaders it can also run (Quilt
+     * loads Fabric mods), as CurseForge ModLoaderType ids.
+     *
+     * @return list<int>
+     */
+    protected function modLoaderTypesFor(Server $server): array
+    {
+        $types = [];
+        foreach (LoaderCompatibility::accepted(ProjectType::Mod, MinecraftLoader::fromServer($server)?->value) as $loader) {
+            if (isset(self::MOD_LOADER_TYPES[$loader])) {
+                $types[] = self::MOD_LOADER_TYPES[$loader];
+            }
+        }
+
+        return $types;
+    }
+
+    /**
+     * Version requests can filter by one loader only. With more than one,
+     * the request omits it and these ids filter the returned files; the
+     * key never reaches CurseForge (see httpParams()).
+     *
+     * @param array<string, mixed> $params
+     * @return list<int>|null
+     */
+    private static function localLoaderFilter(array $params): ?array
+    {
+        $loaders = $params[self::LOCAL_LOADERS] ?? null;
+
+        return is_array($loaders) && $loaders !== [] ? array_values(array_map('intval', $loaders)) : null;
+    }
+
+    /**
+     * @param array<string, mixed> $params
+     * @return array<string, mixed>
+     */
+    private static function httpParams(array $params): array
+    {
+        unset($params[self::LOCAL_LOADERS]);
+
+        return $params;
+    }
+
+    /**
+     * @param array<string, mixed> $file
+     * @param list<int> $loaders
+     */
+    private static function fileMatchesLoaders(array $file, array $loaders): bool
+    {
+        $names = array_map('strtolower', array_filter((array) ($file['gameVersions'] ?? []), 'is_string'));
+        foreach ($loaders as $loader) {
+            $name = array_search($loader, self::MOD_LOADER_TYPES, true);
+            if (is_string($name) && in_array($name, $names, true)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** @param array<string, mixed> $mod */
