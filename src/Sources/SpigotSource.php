@@ -590,6 +590,27 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
      *
      * @param  array<string, mixed>  $entry
      */
+    /**
+     * Read the stored index rows for these entries in one query, so that
+     * remembering an unchanged entry needs no further database access.
+     *
+     * @param list<array<string, mixed>> $entries
+     */
+    public function preloadInstalledEntries(array $entries): void
+    {
+        $hashes = [];
+        foreach ($entries as $entry) {
+            $sha256 = is_array($entry['hashes'] ?? null) ? ($entry['hashes']['sha256'] ?? null) : null;
+            if (is_string($sha256) && $sha256 !== '') {
+                $hashes[] = $sha256;
+            }
+        }
+
+        if ($hashes !== []) {
+            $this->fileIndex->findManyBySha256($hashes);
+        }
+    }
+
     public function rememberInstalledEntry(array $entry): void
     {
         $hashes = is_array($entry['hashes'] ?? null) ? $entry['hashes'] : [];

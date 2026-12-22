@@ -1118,6 +1118,17 @@ class InstalledProjectService
             return InstalledScanResult::failed('scan_ownership_lost');
         }
 
+        $spigotEntries = array_values(array_filter(
+            [...array_values($matchedEntries), ...array_values($scannedInstalled)],
+            static fn (mixed $entry): bool => is_array($entry) && ($entry['source'] ?? null) === ProjectSourceKey::Spigot->value,
+        ));
+        if ($spigotEntries !== []) {
+            $spigot = $this->sourceRegistry->get(ProjectSourceKey::Spigot);
+            if ($spigot instanceof SpigotSource) {
+                // One read for every entry; only new or changed rows are written.
+                $spigot->preloadInstalledEntries($spigotEntries);
+            }
+        }
         foreach ($matchedEntries as $entry) {
             $this->rememberSpigotIndex($entry);
         }
