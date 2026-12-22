@@ -628,7 +628,7 @@ final class ModpackSearchTest extends TestCase
             'minecraft' => '1.21.1', 'loader' => 'neoforge',
         ]);
         $source->expects(self::once())->method('peekProject')->with('10', false)
-            ->willReturn(['data' => $hasPeekedTitle ? ['name' => 'Pack'] : null]);
+            ->willReturn(['data' => $hasPeekedTitle ? ['title' => 'Pack'] : null]);
         Cache::swap(new LaravelCacheRepository(new ArrayStore()));
         Cache::shouldReceive('get')->once()->with('mod-manager:cf-title:10')
             ->andThrow(new \RuntimeException('Temporary advisory cache outage'));
