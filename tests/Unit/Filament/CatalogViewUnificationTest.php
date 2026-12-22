@@ -2,11 +2,13 @@
 
 namespace Kazaminosuke\ModManager\Tests\Unit\Filament;
 
+use App\Enums\ContainerStatus;
 use App\Enums\ServerState;
 use App\Models\Egg;
 use App\Models\Server;
 use App\Models\User;
 use App\Repositories\Daemon\DaemonFileRepository;
+use App\Repositories\Daemon\DaemonServerRepository;
 use BladeUI\Icons\Factory as BladeIconsFactory;
 use DOMDocument;
 use DOMElement;
@@ -1665,10 +1667,10 @@ final class CatalogViewUnificationTest extends TestCase
         $this->configureServerPanelFor(ProjectType::Mod);
         $server = Filament::getTenant();
         // Wings still reports the server as running, so Apply is refused.
-        $daemon = \Mockery::mock(\App\Repositories\Daemon\DaemonServerRepository::class);
+        $daemon = \Mockery::mock(DaemonServerRepository::class);
         $daemon->shouldReceive('setServer')->andReturnSelf();
-        $daemon->shouldReceive('getState')->andReturn(\App\Enums\ContainerStatus::Running);
-        app()->instance(\App\Repositories\Daemon\DaemonServerRepository::class, $daemon);
+        $daemon->shouldReceive('getState')->andReturn(ContainerStatus::Running);
+        app()->instance(DaemonServerRepository::class, $daemon);
         app()->forgetInstance(ModpackUpdateWorkflow::class);
         $workflow = app(ModpackUpdateWorkflow::class);
         $lease = app(InstalledOperationLease::class)->tryAcquire(10, ProjectType::Mod, InstalledOperationLease::OPERATION_MODPACK);
