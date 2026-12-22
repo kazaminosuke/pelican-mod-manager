@@ -116,13 +116,16 @@ final class ModManagerBrowserAssetsTest extends TestCase
         self::assertStringContainsString($selector.' .mmr-row-action-icon::before', $css);
         self::assertStringContainsString('animation:mmr-version-loading', $css);
         self::assertStringContainsString('@media (prefers-reduced-motion:reduce){'.$selector, $css);
+        // The sticky header is opaque in dark mode, where Filament's tint is translucent.
+        self::assertStringContainsString('.dark .mmr-table-scroll-ctn .fi-ta-table>thead{background:var(--gray-900);}', $css);
     }
 
     public function test_row_action_duplicate_guard_uses_livewire_pending_state_only(): void
     {
         $runtime = $this->asset('mod-manager-runtime.js');
         self::assertStringContainsString("event.target.closest('.mmr-table-scroll-ctn button.mmr-row-action[data-loading]')", $runtime);
-        self::assertStringContainsString("['install_latest', 'update', 'uninstall'].includes(button?.dataset.mmrSwrRowAction)", $runtime);
+        // Versions too: a second click would otherwise stack a second modal.
+        self::assertStringContainsString("['versions', 'install_latest', 'update', 'uninstall'].includes(button?.dataset.mmrSwrRowAction)", $runtime);
         self::assertStringContainsString('event.preventDefault()', $runtime);
         self::assertStringContainsString('event.stopImmediatePropagation()', $runtime);
     }
