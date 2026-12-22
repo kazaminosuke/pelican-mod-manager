@@ -17,6 +17,7 @@ use InvalidArgumentException;
 use Kazaminosuke\ModManager\Contracts\ArchiveMetadataIdentificationInterface;
 use Kazaminosuke\ModManager\Contracts\ProjectSourceInterface;
 use Kazaminosuke\ModManager\Contracts\SourceFetchAuthoritativeInterface;
+use Kazaminosuke\ModManager\Enums\MinecraftLoader;
 use Kazaminosuke\ModManager\Enums\ProjectSourceKey;
 use Kazaminosuke\ModManager\Enums\ProjectType;
 use Kazaminosuke\ModManager\Exceptions\PartialSourceFetchException;
@@ -460,6 +461,11 @@ class InstalledProjectService
     public function getProjectFolder(Server $server, DaemonFileRepository $fileRepository, ?ProjectType $type = null): string
     {
         $resolvedType = $type ?? ProjectType::fromServer($server);
+
+        // Sponge loads its plugins from mods/, on SpongeVanilla as well.
+        if ($resolvedType === ProjectType::Plugin && $resolvedType->getLoaderSlug($server) === MinecraftLoader::Sponge->value) {
+            return 'mods';
+        }
 
         if ($resolvedType !== ProjectType::Datapack) {
             return $resolvedType?->getFolder() ?? 'mods';

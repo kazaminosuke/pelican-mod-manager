@@ -545,7 +545,7 @@ class InstalledMetadataPrimingAndRetryTest extends TestCase
         $server = new Server();
         $server->forceFill(['id' => 77, 'uuid' => 'srv-77']);
         $egg = new Egg();
-        $egg->forceFill(['tags' => ['minecraft'], 'features' => ['plugin_manager'], 'name' => 'Paper']);
+        $egg->forceFill(['tags' => ['minecraft', 'paper'], 'features' => ['plugin_manager'], 'name' => 'Paper']);
         $server->setRelation('egg', $egg);
 
         return $server;
