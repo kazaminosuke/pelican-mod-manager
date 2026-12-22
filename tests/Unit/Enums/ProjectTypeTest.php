@@ -10,6 +10,7 @@ use Illuminate\Database\Capsule\Manager as Capsule;
 use Kazaminosuke\ModManager\Enums\ProjectType;
 use Kazaminosuke\ModManager\Support\EggProfileRegistry;
 use Kazaminosuke\ModManager\Support\EggProfileResolver;
+use Kazaminosuke\ModManager\Tests\Support\ManualEggProfiles;
 use PHPUnit\Framework\TestCase;
 
 class ProjectTypeTest extends TestCase
@@ -36,6 +37,7 @@ class ProjectTypeTest extends TestCase
             self::$capsule->setAsGlobal();
             self::$capsule->bootEloquent();
         }
+        ManualEggProfiles::ensureTable();
     }
 
     protected function tearDown(): void

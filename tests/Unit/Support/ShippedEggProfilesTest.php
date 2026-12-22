@@ -5,6 +5,7 @@ namespace Kazaminosuke\ModManager\Tests\Unit\Support;
 use App\Models\Egg;
 use Kazaminosuke\ModManager\Support\EggProfileRegistry;
 use Kazaminosuke\ModManager\Support\EggProfileResolver;
+use Kazaminosuke\ModManager\Tests\Support\ManualEggProfiles;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -19,6 +20,7 @@ class ShippedEggProfilesTest extends TestCase
 
         $decoded = json_decode((string) file_get_contents(dirname(__DIR__, 3).'/resources/egg-profiles.json'), true);
         EggProfileRegistry::seed($decoded['profiles']);
+        ManualEggProfiles::ensureTable();
     }
 
     protected function tearDown(): void

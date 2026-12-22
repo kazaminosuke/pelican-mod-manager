@@ -115,21 +115,22 @@ final class EggProfileResolver
             return ResolvedEggProfile::none();
         }
 
+        // An operator's saved profile always wins over the shipped
+        // database, including for eggs the database resolves on its own.
+        $manual = ModManagerEggProfile::query()->where('egg_id', $egg->getKey())->first();
+        if ($manual !== null) {
+            return ResolvedEggProfile::fromManual($manual);
+        }
+
         if ($profile !== null && $profile->status === 'resolved') {
             return ResolvedEggProfile::fromProfile($profile, $source);
         }
 
         // From here, $profile is either null (no JSON match at all) or a
         // manual_required match (a known-but-unresolvable-automatically egg,
-        // e.g. a modpack). Both fall through to the same manual-profile
-        // check and, failing that, the same "is this worth prompting for"
-        // decision.
+        // e.g. a modpack). Both fall through to the same "is this worth
+        // prompting for" decision.
         $heuristicType = $profile === null ? self::heuristicProjectType($egg) : null;
-
-        $manual = ModManagerEggProfile::query()->where('egg_id', $egg->getKey())->first();
-        if ($manual !== null) {
-            return ResolvedEggProfile::fromManual($manual);
-        }
 
         $plausiblyMinecraft = $profile !== null
             || $heuristicType !== null

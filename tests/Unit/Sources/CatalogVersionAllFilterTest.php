@@ -17,6 +17,7 @@ use Kazaminosuke\ModManager\Sources\ModrinthSource;
 use Kazaminosuke\ModManager\Sources\SpigotSource;
 use Kazaminosuke\ModManager\Support\CatalogFields;
 use Kazaminosuke\ModManager\Support\MinecraftVersionResolver;
+use Kazaminosuke\ModManager\Tests\Support\ManualEggProfiles;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\Attributes\TestWith;
 
@@ -50,6 +51,7 @@ final class CatalogVersionAllFilterTest extends TestCase
             $table->unsignedInteger('variable_id');
             $table->string('variable_value')->default('');
         });
+        ManualEggProfiles::ensureTable();
     }
 
     #[TestWith([503])]
