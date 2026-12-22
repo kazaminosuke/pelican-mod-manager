@@ -26,6 +26,7 @@ use Kazaminosuke\ModManager\Support\EggProfileResolver;
 use Kazaminosuke\ModManager\Support\PluginBackgroundRunner;
 use Kazaminosuke\ModManager\Support\ProjectSourceRegistry;
 use Kazaminosuke\ModManager\Support\ServerModManagerSettings;
+use Kazaminosuke\ModManager\Tests\Support\ManualEggProfiles;
 use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -77,6 +78,7 @@ class ProjectSourceRegistryTest extends TestCase
             $table->boolean('github_releases_enabled')->default(false);
             $table->timestamps();
         });
+        ManualEggProfiles::ensureTable();
     }
 
     protected function tearDown(): void

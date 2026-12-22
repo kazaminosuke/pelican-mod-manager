@@ -163,7 +163,7 @@ class ModrinthSourceSearchCacheTest extends TestCase
             ]);
     }
 
-    public function test_datapack_search_uses_modrinths_real_mod_type_and_datapack_category(): void
+    public function test_datapack_search_keeps_the_selected_version_without_a_primary_mod_type(): void
     {
         $executor = Mockery::mock(SourceFetchExecutorInterface::class);
         $executor->shouldReceive('fetch')
@@ -171,8 +171,7 @@ class ModrinthSourceSearchCacheTest extends TestCase
             ->withArgs(function ($spec): bool {
                 self::assertSame([
                     ['categories:datapack'],
-                    ['versions:1.21.1'],
-                    ['project_type:mod'],
+                    ['versions:1.21.4'],
                     ['categories:worldgen'],
                 ], json_decode($spec->arguments['query']['facets'], true, 512, JSON_THROW_ON_ERROR));
 
@@ -181,7 +180,32 @@ class ModrinthSourceSearchCacheTest extends TestCase
             ->andReturn(['hits' => [], 'total_hits' => 0]);
 
         (new ModrinthSource($this->sourceCache($this->cache(), $executor)))
-            ->search($this->server(), ProjectType::Datapack, filters: ['categories' => ['worldgen']]);
+            ->search($this->server(), ProjectType::Datapack, filters: [
+                'versions' => ['1.21.4'],
+                'categories' => ['worldgen'],
+            ]);
+    }
+
+    public function test_plugin_search_keeps_selected_version_and_paper_platform_without_a_primary_mod_type(): void
+    {
+        $server = $this->server();
+        CatalogCompatibilityOverride::set($server, '1.21.1', 'purpur');
+        $expected = ['hits' => [['project_id' => 'ViaVersion']], 'total_hits' => 12];
+        $executor = Mockery::mock(SourceFetchExecutorInterface::class);
+        $executor->shouldReceive('fetch')->once()->withArgs(function ($spec): bool {
+            $query = $spec->arguments['query'];
+            self::assertSame([
+                ['categories:purpur', 'categories:paper', 'categories:spigot', 'categories:bukkit'],
+                ['versions:1.21.4'],
+            ], json_decode($query['facets'], true, 512, JSON_THROW_ON_ERROR));
+            self::assertSame('ViaVersion', $query['query']);
+            self::assertSame(20, $query['offset']);
+
+            return true;
+        })->andReturn($expected);
+        $source = new ModrinthSource($this->sourceCache($this->cache(), $executor));
+
+        self::assertSame($expected, $source->search($server, ProjectType::Plugin, 2, 'ViaVersion', ['versions' => ['1.21.4']]));
     }
 
     public function test_resource_pack_category_groups_apply_but_environment_does_not(): void
@@ -219,16 +243,18 @@ class ModrinthSourceSearchCacheTest extends TestCase
             ->withArgs(function ($spec): bool {
                 $facets = json_decode($spec->arguments['query']['facets'], true, 512, JSON_THROW_ON_ERROR);
 
-                self::assertContains(['versions:1.21.1', 'versions:1.21'], $facets);
+                self::assertContains(['versions:26.2', 'versions:26.4'], $facets);
 
                 return true;
             })
             ->andReturn(['hits' => [], 'total_hits' => 0]);
 
-        (new ModrinthSource($this->sourceCache($this->cache(), $executor)))
-            ->search($this->server(), ProjectType::Datapack, filters: [
-                'versions' => ['1.21.1', '1.21'],
-            ]);
+        $source = new ModrinthSource($this->sourceCache($this->cache(), $executor));
+        $server = $this->server();
+        $source->search($server, ProjectType::Datapack, filters: ['versions' => ['26.4', '26.2']]);
+        self::assertTrue($source->hasFreshCachedSearch(
+            $server, ProjectType::Datapack, 1, filters: ['versions' => ['26.2', '26.4', '26.2']],
+        ));
     }
 
     public function test_modrinth_advanced_facets_and_official_sort_are_mapped_server_side(): void
@@ -240,10 +266,10 @@ class ModrinthSourceSearchCacheTest extends TestCase
                 $facets = json_decode($spec->arguments['query']['facets'], true, 512, JSON_THROW_ON_ERROR);
                 self::assertContains(['open_source:true'], $facets);
                 self::assertContains(['disclosure_types!=telemetry'], $facets);
-                self::assertContains(['downloads:>=1000'], $facets);
-                self::assertContains(['follows:>=25'], $facets);
-                self::assertContains(['created_timestamp:>=2025-01-01T00:00:00Z'], $facets);
-                self::assertContains(['modified_timestamp:>=2025-06-01T00:00:00Z'], $facets);
+                self::assertContains(['downloads>=1000'], $facets);
+                self::assertContains(['follows>=25'], $facets);
+                self::assertContains(['created_timestamp>=1735689600'], $facets);
+                self::assertContains(['modified_timestamp>=1748736000'], $facets);
                 self::assertSame('follows', $spec->arguments['query']['index']);
 
                 return true;
@@ -260,6 +286,18 @@ class ModrinthSourceSearchCacheTest extends TestCase
                 'updated_after' => '2025-06-01',
                 'sort' => 'follows',
             ]);
+    }
+
+    public function test_invalid_calendar_date_is_not_sent_to_modrinth_as_a_different_date(): void
+    {
+        $executor = Mockery::mock(SourceFetchExecutorInterface::class);
+        $executor->shouldReceive('fetch')->once()->andReturn(['hits' => [], 'total_hits' => 0]);
+        $source = new ModrinthSource($this->sourceCache($this->cache(), $executor));
+        $server = $this->server();
+
+        $source->search($server, ProjectType::Datapack, filters: ['created_after' => '2025-02-30']);
+
+        self::assertTrue($source->hasCachedSearch($server, ProjectType::Datapack, 1, null, []));
     }
 
     public function test_a_different_page_is_a_distinct_cache_entry(): void
@@ -305,7 +343,9 @@ class ModrinthSourceSearchCacheTest extends TestCase
     {
         $variables = Mockery::mock(HasMany::class);
         $variables->shouldReceive('whereIn')->with('env_variable', ['MINECRAFT_VERSION', 'MC_VERSION'])->andReturnSelf();
-        $variables->shouldReceive('pluck')->with('server_value', 'env_variable')->andReturn(collect(['MINECRAFT_VERSION' => '1.21.1']));
+        $variables->shouldReceive('select')->with('egg_variables.env_variable')->andReturnSelf();
+        $variables->shouldReceive('selectRaw')->with('COALESCE(server_variables.variable_value, egg_variables.default_value) AS effective_version')->andReturnSelf();
+        $variables->shouldReceive('pluck')->with('effective_version', 'env_variable')->andReturn(collect(['MINECRAFT_VERSION' => '1.21.1']));
 
         $server = Mockery::mock(Server::class);
         $server->shouldReceive('getKey')->andReturn(1);

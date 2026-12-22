@@ -16,6 +16,7 @@ use Kazaminosuke\ModManager\Support\EggProfileRegistry;
 use Kazaminosuke\ModManager\Support\EggProfileResolver;
 use Kazaminosuke\ModManager\Support\ProjectSourceRegistry;
 use Kazaminosuke\ModManager\Support\ServerModManagerSettings;
+use Kazaminosuke\ModManager\Tests\Support\ManualEggProfiles;
 use Mockery;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Console\Input\ArrayInput;
@@ -120,6 +121,7 @@ class WarmCatalogCacheCommandTest extends TestCase
                 'minecraft_version_variables' => ['DL_VERSION'],
             ],
         ]);
+        ManualEggProfiles::ensureTable();
     }
 
     protected function tearDown(): void

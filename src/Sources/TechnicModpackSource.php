@@ -3,6 +3,7 @@
 namespace Kazaminosuke\ModManager\Sources;
 
 use Kazaminosuke\ModManager\Enums\ModpackProvider;
+use Kazaminosuke\ModManager\Exceptions\ModpackException;
 use Kazaminosuke\ModManager\Support\Modpacks\ModpackDescriptor;
 use Kazaminosuke\ModManager\Support\Modpacks\TechnicEggBinding;
 use Kazaminosuke\ModManager\Support\UpstreamHttp;
@@ -35,30 +36,36 @@ final class TechnicModpackSource
             ->timeout(8)
             ->connectTimeout(3)
             ->get(self::SEARCH, ['q' => $query, 'build' => 'stable'])
-            ->throw()
-            ->json();
+            ->throw();
+        $payload = json_decode($response->body());
+
+        if (!is_array($payload->modpacks ?? null)) {
+            throw new ModpackException('Technic returned an invalid search response.');
+        }
 
         $descriptors = [];
-        foreach (array_slice(is_array($response['modpacks'] ?? null) ? $response['modpacks'] : [], 0, 12) as $hit) {
-            if (!is_array($hit)) {
+        $seen = [];
+        foreach (array_slice($payload->modpacks, 0, 12) as $hit) {
+            if (!is_string($hit->slug ?? null)) {
                 continue;
             }
 
-            $slug = trim((string) ($hit['slug'] ?? ''));
-            if ($slug === '' || !preg_match('/^[A-Za-z0-9._-]+$/', $slug)) {
+            $slug = trim($hit->slug);
+            if ($slug === '' || isset($seen[$slug]) || !preg_match('/^[A-Za-z0-9._-]+$/', $slug)) {
                 continue;
             }
 
+            $seen[$slug] = true;
             $descriptors[] = new ModpackDescriptor(
                 provider: ModpackProvider::Technic->value,
                 id: $slug,
-                title: (string) ($hit['name'] ?? $slug),
+                title: is_string($hit->name ?? null) ? $hit->name : $slug,
                 versionId: null,
                 versionName: null,
                 minecraftVersion: null,
                 loader: null,
                 loaderVersion: null,
-                iconUrl: is_string($hit['iconUrl'] ?? null) && str_starts_with($hit['iconUrl'], 'https://') ? $hit['iconUrl'] : null,
+                iconUrl: is_string($hit->iconUrl ?? null) && str_starts_with($hit->iconUrl, 'https://') ? $hit->iconUrl : null,
                 provisioningProfileId: null,
                 variables: [],
                 archiveAllowed: false,
@@ -71,20 +78,38 @@ final class TechnicModpackSource
 
     public function describe(string $slug, ?string $versionId = null): ?ModpackDescriptor
     {
+        return $this->loadRecommendedPack($slug, $versionId, resolveMinecraft: true);
+    }
+
+    /** @return list<array{id: string, label: string}> */
+    public function versionOptions(string $slug): array
+    {
+        $pack = $this->loadRecommendedPack($slug, null, resolveMinecraft: false);
+        if ($pack === null || $pack->versionId === null) {
+            return [];
+        }
+
+        return [['id' => $pack->versionId, 'label' => $pack->versionName ?? $pack->versionId]];
+    }
+
+    private function loadRecommendedPack(string $slug, ?string $versionId, bool $resolveMinecraft): ?ModpackDescriptor
+    {
         $slug = trim($slug);
         if ($slug === '' || preg_match('/^[A-Za-z0-9._-]+$/', $slug) !== 1) {
             return null;
         }
 
-        $pack = UpstreamHttp::json()
+        $response = UpstreamHttp::json()
             ->timeout(8)
             ->connectTimeout(3)
-            ->get(self::PACK.$slug, ['build' => 'recommended'])
-            ->throw()
-            ->json();
-
-        if (!is_array($pack) || trim((string) ($pack['name'] ?? '')) === '') {
+            ->get(self::PACK.$slug, ['build' => 'recommended']);
+        if ($response->notFound()) {
             return null;
+        }
+        $pack = $response->throw()->json();
+
+        if (!is_array($pack) || !is_string($pack['name'] ?? null) || trim($pack['name']) === '') {
+            throw new ModpackException('Technic returned invalid pack details.');
         }
 
         $serverPackUrl = is_string($pack['serverPackUrl'] ?? null) ? $pack['serverPackUrl'] : '';
@@ -132,7 +157,7 @@ final class TechnicModpackSource
         [$matched, $version] = $binding;
         // The public endpoint exposes only the currently recommended server
         // archive. If it changed since selection, ask the operator to reselect.
-        if ($versionId !== null && $versionId !== '' && $versionId !== 'recommended' && $versionId !== $version) {
+        if ($versionId !== null && $versionId !== '' && $versionId !== $version) {
             return null;
         }
 
@@ -142,7 +167,7 @@ final class TechnicModpackSource
             title: $title,
             versionId: $version,
             versionName: $version,
-            minecraftVersion: $this->solderMinecraft($pack, $slug, $version, $displayVersion),
+            minecraftVersion: $resolveMinecraft ? $this->solderMinecraft($pack, $slug, $version, $displayVersion) : null,
             loader: null,
             loaderVersion: null,
             iconUrl: is_string($icon) && str_starts_with($icon, 'https://') ? $icon : null,

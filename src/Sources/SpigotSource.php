@@ -56,9 +56,7 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
 
     protected const CATALOG_PAGE_SIZE = 20;
 
-    protected const VERSION_PAGE_SIZE = 25;
-
-    protected const VERSION_MAX_PAGES = 4;
+    protected const VERSION_HISTORY_LIMIT = 100;
 
     protected const LATEST_VERSION_POOL_SIZE = 4;
 
@@ -75,6 +73,8 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
     private const OPERATION_CURRENT = 'current';
 
     private const OPERATION_LATEST = 'latest';
+
+    private const CACHE_LATEST_PROJECT = 'latest_project';
 
     private const OPERATION_PROJECT = 'project';
 
@@ -160,16 +160,23 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
 
     /**
      * @param array<string, mixed> $filters
-     * @return array{hits: array<int, array<string, mixed>>, total_hits: int}
+     * @return array{hits: array<int, array<string, mixed>>, total_hits: int, error?: bool, empty_filtered_page?: bool}
      */
     public function search(Server $server, ProjectType $type, int $page = 1, ?string $search = null, array $filters = []): array
     {
         $spec = $this->buildSearchSpec($server, $type, $page, $search, $filters);
         // Version-filtered pages take two upstream round trips: the compact
         // listing, then one parallel batch for the visible resources.
-        $compact = $spec !== null && $spec->arguments['query'] === '' && filled($spec->arguments['version']);
-        $result = $this->cachedSearch->search($spec, $compact ? 3.0 : null);
+        $filtered = $spec !== null && $this->searchVersions($spec) !== [];
+        $hasQuery = $spec !== null && $spec->arguments['query'] !== '';
+        $result = $this->cachedSearch->search($spec, $filtered && !$hasQuery ? 3.0 : null);
         $result['hits'] = $this->withCachedOfficialProjectOverlay($result['hits']);
+
+        // Search totals count name matches before version filtering. Flag an
+        // empty page without changing its navigator or the cached payload.
+        if ($filtered && $hasQuery && $result['hits'] === [] && $result['total_hits'] > self::CATALOG_PAGE_SIZE) {
+            $result['empty_filtered_page'] = true;
+        }
 
         return $result;
     }
@@ -213,12 +220,18 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
             $sort = 'downloads';
         }
 
-        return $this->spec(self::OPERATION_SEARCH, [
+        $arguments = [
             'page' => max(1, $page),
             'query' => is_string($search) ? trim($search) : '',
             'sort' => $sort,
             'version' => $version,
-        ]);
+        ];
+        if (count($requestedVersions) > 1) {
+            sort($requestedVersions, SORT_STRING);
+            $arguments['versions'] = $requestedVersions;
+        }
+
+        return $this->spec(self::OPERATION_SEARCH, $arguments);
     }
 
     /** @return array<string, mixed>|null */
@@ -281,17 +294,35 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
     /** @return array<int, mixed> */
     public function getVersions(string $projectId, Server $server, ProjectType $type): array
     {
+        return $this->versionHistory($projectId, $type)['versions'];
+    }
+
+    /**
+     * SpiGet's testedVersions describes a resource, not individual releases.
+     * Cache the project list once alongside the history, then compare it to
+     * the active server outside the shared cache.
+     *
+     * @return array{versions: array<int, mixed>, unlistedMinecraft: ?string}
+     */
+    public function versionHistory(string $projectId, ProjectType $type, ?Server $server = null): array
+    {
         $resourceId = $this->normalizeResourceId($projectId);
         if ($type !== ProjectType::Plugin || $resourceId === null) {
-            return [];
+            return ['versions' => [], 'unlistedMinecraft' => null];
         }
 
-        $versions = $this->sourceCache->swr(
+        $history = $this->sourceCache->swrForAction(
             $this->versionsSpec($resourceId, resolveDownloads: true),
             CacheProfile::InstalledLatest,
         );
 
-        return is_array($versions) ? $versions : [];
+        $tested = $history['testedVersions'] ?? [];
+        $target = $server !== null && $tested !== [] ? MinecraftVersionResolver::resolve($server) : null;
+
+        return [
+            'versions' => $history['versions'] ?? [],
+            'unlistedMinecraft' => filled($target) && !$this->testedVersionsInclude($history, $target) ? $target : null,
+        ];
     }
 
     /**
@@ -418,7 +449,7 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
             return new LatestVersionLookupResult(unresolvedKeys: $this->latestRequestKeys($requests));
         }
 
-        return $this->distributeLatestPayload($requests, $this->sourceCache->swr($spec, CacheProfile::InstalledLatest));
+        return $this->distributeLatestPayload($requests, $this->sourceCache->latestForAction($spec));
     }
 
     /**
@@ -434,11 +465,56 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
             return new LatestVersionLookupResult(unresolvedKeys: $this->latestRequestKeys($requests));
         }
 
-        $peeked = $this->sourceCache->swrDeferred($spec, CacheProfile::InstalledLatest);
+        // The current Spigot release is project-wide, not specific to the
+        // installed file or the other projects on the same page.
+        $entries = [];
+        foreach ($spec->arguments['project_ids'] as $projectId) {
+            $entries[$projectId] = $this->latestProjectSpec($projectId);
+        }
+        $resolved = [];
+        $failures = [];
+        $missing = [];
+        foreach ($this->sourceCache->peekMany($entries) as $projectId => $entry) {
+            if ($entry['fresh']) {
+                if (is_array($entry['data'])) {
+                    $resolved[$projectId] = $entry['data'];
+                }
+            } elseif ($entry['retry_delayed']) {
+                $failures[$projectId] = 'Latest-version check unavailable.';
+            } else {
+                $missing[$projectId] = true;
+            }
+        }
 
-        return $peeked['pending']
-            ? new LatestVersionLookupResult(pendingKeys: $this->latestRequestKeys($requests))
-            : $this->distributeLatestPayload($requests, $peeked['data']);
+        $ready = [];
+        $pending = [];
+        foreach ($requests as $request) {
+            $projectId = $this->normalizeResourceId($request->projectId);
+            if ($projectId !== null && isset($missing[$projectId])) {
+                $pending[] = $request;
+            } else {
+                $ready[] = $request;
+            }
+        }
+        $known = $this->distributeLatestPayload($ready, ['versions' => $resolved, 'failures' => $failures]);
+        if ($pending === []) {
+            return $known;
+        }
+
+        $spec = $this->spec(self::OPERATION_LATEST, ['project_ids' => array_map('strval', array_keys($missing))]);
+        $peeked = $this->sourceCache->peekLatest($spec);
+        if ($peeked['failed']) {
+            return $known->merge(LatestVersionLookupResult::failed($pending, 'Latest-version check unavailable.'));
+        }
+
+        return $known->merge($peeked['pending']
+            ? new LatestVersionLookupResult(pendingKeys: $this->latestRequestKeys($pending))
+            : $this->distributeLatestPayload($pending, $peeked['data']));
+    }
+
+    private function latestProjectSpec(string $projectId): SourceFetchSpec
+    {
+        return $this->spec(self::CACHE_LATEST_PROJECT, ['project_id' => $projectId]);
     }
 
     /**
@@ -514,6 +590,27 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
      *
      * @param  array<string, mixed>  $entry
      */
+    /**
+     * Read the stored index rows for these entries in one query, so that
+     * remembering an unchanged entry needs no further database access.
+     *
+     * @param list<array<string, mixed>> $entries
+     */
+    public function preloadInstalledEntries(array $entries): void
+    {
+        $hashes = [];
+        foreach ($entries as $entry) {
+            $sha256 = is_array($entry['hashes'] ?? null) ? ($entry['hashes']['sha256'] ?? null) : null;
+            if (is_string($sha256) && $sha256 !== '') {
+                $hashes[] = $sha256;
+            }
+        }
+
+        if ($hashes !== []) {
+            $this->fileIndex->findManyBySha256($hashes);
+        }
+    }
+
     public function rememberInstalledEntry(array $entry): void
     {
         $hashes = is_array($entry['hashes'] ?? null) ? $entry['hashes'] : [];
@@ -529,10 +626,17 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
     {
         $values = is_array($values) ? $values : (is_string($values) && $values !== '' ? [$values] : []);
 
-        return array_values(array_filter(
+        return array_values(array_unique(array_filter(
             array_map(static fn (mixed $value): string => is_scalar($value) ? trim((string) $value) : '', $values),
             static fn (string $value): bool => $value !== '',
-        ));
+        )));
+    }
+
+    /** @return list<string> */
+    private function searchVersions(SourceFetchSpec $spec): array
+    {
+        // Existing single-version and automatic cache/queue specs are valid.
+        return $this->versionFilterValues($spec->arguments['versions'] ?? $spec->arguments['version'] ?? []);
     }
 
     /** @return array{hits: array<int, array<string, mixed>>, total_hits: int} */
@@ -540,7 +644,7 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
     {
         $page = max(1, (int) ($spec->arguments['page'] ?? 1));
         $query = trim((string) ($spec->arguments['query'] ?? ''));
-        $version = trim((string) ($spec->arguments['version'] ?? ''));
+        $versions = $this->searchVersions($spec);
         $deadline = microtime(true) + max(0.1, $timeoutSeconds);
 
         $params = [
@@ -552,8 +656,9 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
         if ($query !== '') {
             $path = '/search/resources/'.rawurlencode($query);
             $params['field'] = 'name';
-        } elseif ($version !== '') {
-            $path = '/resources/for/'.implode(',', array_map('rawurlencode', $this->testedVersionCandidates($version)));
+        } elseif ($versions !== []) {
+            $testedVersions = array_unique(array_merge(...array_map($this->testedVersionCandidates(...), $versions)));
+            $path = '/resources/for/'.implode(',', array_map('rawurlencode', $testedVersions));
             $params['method'] = 'any';
         } else {
             $path = '/resources';
@@ -581,8 +686,18 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
             }
 
             // Spiget search has no version filter, so apply it to the page.
-            if ($query !== '' && $version !== '' && !$this->testedVersionsInclude($resource, $version)) {
-                continue;
+            if ($query !== '' && $versions !== []) {
+                $compatible = false;
+                foreach ($versions as $version) {
+                    if ($this->testedVersionsInclude($resource, $version)) {
+                        $compatible = true;
+
+                        break;
+                    }
+                }
+                if (!$compatible) {
+                    continue;
+                }
             }
 
             $normalized = $this->normalizeSpigetProject($resource);
@@ -648,11 +763,19 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
         $resolved = [];
         $missingIds = [];
         foreach ($this->sourceCache->peekMany($detailSpecs) as $projectId => $peeked) {
-            if (is_array($peeked['data'])) {
-                $resolved[(string) $projectId] = $peeked['data'];
-            } else {
-                $missingIds[] = (string) $projectId;
+            $detail = $peeked['data'];
+            if (is_array($detail) && $peeked['fresh']) {
+                $resolved[(string) $projectId] = $detail;
+
+                continue;
             }
+
+            // Old statistics can be shown during an outage, but an expired
+            // exclusion must not hide an otherwise matching compact row.
+            if (is_array($detail) && ($detail['excluded'] ?? false) !== true) {
+                $resolved[(string) $projectId] = $detail;
+            }
+            $missingIds[] = (string) $projectId;
         }
 
         $hadFailure = false;
@@ -713,6 +836,9 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
                     }
 
                     if ($response instanceof Response && $response->status() === 404) {
+                        // Keep the compact result, but not its outdated detail.
+                        unset($resolved[$projectId]);
+
                         continue;
                     }
 
@@ -811,7 +937,11 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
         }
 
         if ($project === null) {
-            throw new SourceFetchNotFoundException("Spigot resource [$projectId] was not found.");
+            throw new Exception("Invalid Spigot project response for [$projectId]: missing project ID.");
+        }
+
+        if (ltrim($project['project_id'], '0') !== ltrim($projectId, '0')) {
+            throw new Exception("Spigot returned metadata for a different resource than [$projectId].");
         }
 
         return $project;
@@ -819,7 +949,7 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
 
     /**
      * @param array<int, string> $projectIds
-     * @return array<string, array<string, mixed>>
+     * @return array<string, array<string, mixed>|null> null marks a confirmed 404; failed ids are left out
      */
     protected function fetchProjectsByIdsWithPool(array $projectIds, ?float $timeoutSeconds = null): array
     {
@@ -869,7 +999,8 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
                 try {
                     $normalized = $this->normalizeOfficialProject($this->poolJson($response, $projectId));
                 } catch (SourceFetchNotFoundException) {
-                    // A definitive miss is left out of the batch map.
+                    $resolved[$projectId] = null;
+
                     continue;
                 } catch (Throwable $exception) {
                     report($exception);
@@ -877,7 +1008,8 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
                     continue;
                 }
 
-                if ($normalized !== null) {
+                if ($normalized !== null
+                    && ltrim($normalized['project_id'], '0') === ltrim((string) $projectId, '0')) {
                     $resolved[$projectId] = $normalized;
                 }
             }
@@ -977,7 +1109,7 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
         return [$this->verifyAndAttachSpigetCdnDownload($version, $projectId, $deadline)];
     }
 
-    /** @return array<int, array<string, mixed>> */
+    /** @return array<int, array<string, mixed>>|array{versions: array<int, array<string, mixed>>, testedVersions: list<string>} */
     protected function fetchVersions(SourceFetchSpec $spec, float $timeoutSeconds): array
     {
         $projectId = $this->normalizeResourceId((string) ($spec->arguments['project_id'] ?? ''));
@@ -986,65 +1118,59 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
         }
 
         $resolveDownloads = (bool) ($spec->arguments['resolve_downloads'] ?? true);
-        $deadline = microtime(true) + max(0.1, $timeoutSeconds);
-        $versionsUrl = fn (int $page): string => $this->spigetResourceUrl($projectId, '/versions', [
-            'size' => self::VERSION_PAGE_SIZE,
-            'page' => $page,
+        $versionsUrl = $this->spigetResourceUrl($projectId, '/versions', [
+            'size' => self::VERSION_HISTORY_LIMIT,
+            'page' => 1,
             'sort' => '-releaseDate',
         ]);
 
-        // The resource and the first version page are independent; one round
-        // trip keeps a cold versions modal within the render budget.
+        // SpiGet serves the entire supported history window in one page.
+        // Fetch it alongside project metadata, without waiting for three
+        // more sequential pages or probing any download URLs.
         $responses = $this->pool([
             'resource' => $this->spigetResourceUrl($projectId),
-            'versions' => $versionsUrl(1),
-        ], $this->remainingTimeout($deadline));
+            'versions' => $versionsUrl,
+        ], $timeoutSeconds);
 
+        $resourceFailure = null;
         try {
             $resource = $this->poolJson($responses['resource'] ?? null, $projectId);
-        } catch (Throwable) {
+        } catch (SourceFetchNotFoundException) {
             $resource = null;
+        } catch (Throwable $exception) {
+            $resource = null;
+            $resourceFailure = $exception;
         }
 
-        $firstPage = $this->poolJson($responses['versions'] ?? null, $projectId);
+        $payload = $this->poolJson($responses['versions'] ?? null, $projectId);
         $versions = [];
-
-        for ($page = 1; $page <= self::VERSION_MAX_PAGES; $page++) {
-            if ($page === 1) {
-                $payload = $firstPage;
-            } else {
-                try {
-                    $payload = $this->getJson($versionsUrl($page), [], $this->remainingTimeout($deadline));
-                } catch (Throwable $exception) {
-                    if ($versions !== []) {
-                        report($exception);
-
-                        break;
-                    }
-
-                    throw $exception;
-                }
-            }
-
-            if ($payload === []) {
-                break;
-            }
-
-            foreach ($payload as $version) {
-                $normalized = is_array($version) ? $this->normalizeSpigetVersion($projectId, $version, $resource) : null;
-                if ($normalized !== null) {
-                    $versions[] = $resolveDownloads
-                        ? $this->withModalDownloadCandidate($normalized)
-                        : $this->withoutDownloadUrl($normalized);
-                }
-            }
-
-            if (count($payload) < self::VERSION_PAGE_SIZE) {
-                break;
+        foreach (array_slice($payload, 0, self::VERSION_HISTORY_LIMIT) as $version) {
+            $normalized = is_array($version) ? $this->normalizeSpigetVersion($projectId, $version, $resource) : null;
+            if ($normalized !== null) {
+                $versions[] = $resolveDownloads
+                    ? $this->withModalDownloadCandidate($normalized)
+                    : $this->withoutDownloadUrl($normalized);
             }
         }
 
-        return $versions;
+        $result = $versions !== [] && ($spec->arguments['include_project_tests'] ?? false)
+            ? [
+                'versions' => $versions,
+                'testedVersions' => $this->versionFilterValues($resource['testedVersions'] ?? []),
+            ]
+            : $versions;
+
+        if ($resourceFailure !== null && $versions !== []) {
+            // Without the resource the tested versions, premium and external
+            // flags are unknown. Show the history now, but do not cache it.
+            throw new PartialSourceFetchException(
+                "Spigot resource [$projectId] metadata is temporarily unavailable.",
+                $result,
+                $resourceFailure,
+            );
+        }
+
+        return $result;
     }
 
     /**
@@ -1066,14 +1192,14 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
         $unresolved = [];
         $failures = [];
 
-        foreach (array_chunk($projectIds, self::LATEST_VERSION_POOL_SIZE) as $chunk) {
+        $chunks = array_chunk($projectIds, self::LATEST_VERSION_POOL_SIZE);
+        foreach ($chunks as $index => $chunk) {
             try {
                 $remaining = $this->remainingTimeout($deadline);
             } catch (Throwable $exception) {
                 report($exception);
-                foreach ($chunk as $projectId) {
+                foreach (array_merge(...array_slice($chunks, $index)) as $projectId) {
                     $failures[$projectId] = $exception->getMessage();
-                    $unresolved[] = $projectId;
                 }
 
                 break;
@@ -1085,11 +1211,24 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
             foreach ($chunk as $projectId) {
                 if (isset($chunkResolved[$projectId])) {
                     $resolved[$projectId] = $chunkResolved[$projectId];
-                } else {
+                } elseif (!isset($chunkFailures[$projectId])) {
                     $unresolved[] = $projectId;
                 }
             }
         }
+
+        $entries = [];
+        $failedEntries = [];
+        foreach ($projectIds as $projectId) {
+            $entry = $this->latestProjectSpec($projectId);
+            if (isset($failures[$projectId])) {
+                $failedEntries[] = $entry;
+            } else {
+                $entries[] = ['spec' => $entry, 'data' => $resolved[$projectId] ?? null];
+            }
+        }
+        $this->sourceCache->primeMany($entries, CacheProfile::InstalledLatest);
+        $this->sourceCache->markRetryDelayedMany($failedEntries, CacheProfile::InstalledLatest);
 
         $result = ['versions' => $resolved, 'unresolved' => $unresolved];
 
@@ -1108,8 +1247,7 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
     /**
      * Resolve each resource's current version. Spiget's resource payload has
      * the premium/external flags but no version name, so it is paired with
-     * /versions/latest in the same pool. The download URL is built from
-     * The download URL is built from those ids. The CDN object is used only
+     * /versions/latest in the same pool. The download URL is built from those ids. The CDN object is used only
      * because this call asked Spiget for /versions/latest.
      *
      * @param array<int, string> $projectIds
@@ -1150,9 +1288,13 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
             }
 
             $version = $this->normalizeSpigetVersion($projectId, $latest, $resource);
-            if ($version !== null) {
-                $candidates[$projectId] = ['version' => $version, 'resource' => $resource];
+            if ($version === null) {
+                $failures[$projectId] = 'Invalid Spigot latest-version response.';
+
+                continue;
             }
+
+            $candidates[$projectId] = ['version' => $version, 'resource' => $resource];
         }
 
         // The Installed tab offers an update for any resolved latest version,
@@ -1224,39 +1366,20 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
      */
     private function distributeLatestPayload(array $requests, mixed $payload): LatestVersionLookupResult
     {
-        $requestsByProject = [];
-        foreach ($requests as $request) {
-            $requestsByProject[$request->projectId][] = $request;
-        }
-
-        $resolved = is_array($payload) && is_array($payload['versions'] ?? null)
-            ? $payload['versions']
-            : [];
-        $unresolvedProjects = is_array($payload) && is_array($payload['unresolved'] ?? null)
-            ? array_fill_keys($payload['unresolved'], true)
-            : [];
+        $resolved = is_array($payload) && is_array($payload['versions'] ?? null) ? $payload['versions'] : [];
+        $failures = is_array($payload) && is_array($payload['failures'] ?? null) ? $payload['failures'] : [];
         $versionsByKey = [];
         $unresolved = [];
-        $failures = is_array($payload) && is_array($payload['failures'] ?? null)
-            ? $payload['failures']
-            : [];
-
-        foreach ($requestsByProject as $projectId => $grouped) {
-            $version = $resolved[$projectId] ?? null;
-
-            foreach ($grouped as $request) {
-                if (is_array($version)) {
-                    $versionsByKey[$request->key()] = $version;
-                } elseif (isset($unresolvedProjects[$projectId]) || $version === null) {
-                    $unresolved[] = $request->key();
-                }
-            }
-        }
-
         $failuresByKey = [];
-        foreach ($failures as $projectId => $message) {
-            foreach ($requestsByProject[$projectId] ?? [] as $request) {
-                $failuresByKey[$request->key()] = (string) $message;
+
+        foreach ($requests as $request) {
+            $projectId = $this->normalizeResourceId($request->projectId);
+            if ($projectId !== null && is_array($resolved[$projectId] ?? null)) {
+                $versionsByKey[$request->key()] = $resolved[$projectId];
+            } elseif ($projectId !== null && isset($failures[$projectId])) {
+                $failuresByKey[$request->key()] = (string) $failures[$projectId];
+            } else {
+                $unresolved[] = $request->key();
             }
         }
 
@@ -1513,6 +1636,10 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
             return $version;
         }
 
+        // Automatic CDN delivery is unavailable, but the browser can still
+        // open the official page for the exact, already resolved release.
+        $officialUrl = $this->officialDownloadUrl($resourceId, (string) ($version['id'] ?? ''));
+        $manualVersion = $officialUrl === null ? $version : $version + ['manual_download_url' => $officialUrl];
         if ($probe === 'not_found') {
             $updateResult = $this->requestSpigetUpdate($resourceId, $deadline);
             if ($updateResult === 'updated') {
@@ -1524,25 +1651,25 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
                     return $version;
                 }
 
-                return $this->withoutDownloadUrl($version, DownloadUnavailableException::UPDATE_REQUESTED);
+                return $this->withoutDownloadUrl($manualVersion, DownloadUnavailableException::UPDATE_REQUESTED);
             }
 
             if ($updateResult === 'queued') {
-                return $this->withoutDownloadUrl($version, DownloadUnavailableException::UPDATE_REQUESTED);
+                return $this->withoutDownloadUrl($manualVersion, DownloadUnavailableException::UPDATE_REQUESTED);
             }
 
             if ($updateResult === 'rate_limited') {
-                return $this->withoutDownloadUrl($version, DownloadUnavailableException::RATE_LIMITED);
+                return $this->withoutDownloadUrl($manualVersion, DownloadUnavailableException::RATE_LIMITED);
             }
 
-            return $this->withoutDownloadUrl($version, DownloadUnavailableException::FETCH_FAILED);
+            return $this->withoutDownloadUrl($manualVersion, DownloadUnavailableException::FETCH_FAILED);
         }
 
         if ($probe === 'rate_limited') {
-            return $this->withoutDownloadUrl($version, DownloadUnavailableException::RATE_LIMITED);
+            return $this->withoutDownloadUrl($manualVersion, DownloadUnavailableException::RATE_LIMITED);
         }
 
-        return $this->withoutDownloadUrl($version, DownloadUnavailableException::FETCH_FAILED);
+        return $this->withoutDownloadUrl($manualVersion, DownloadUnavailableException::FETCH_FAILED);
     }
 
     /**
@@ -1573,7 +1700,7 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
         }
 
         if ($probe === 'rate_limited') {
-            return $this->withoutDownloadUrl($version, DownloadUnavailableException::RATE_LIMITED);
+            return $this->withoutDownloadUrl($version + ['manual_download_url' => $officialUrl], DownloadUnavailableException::RATE_LIMITED);
         }
 
         // This documented endpoint normally redirects to SpigotMC. Accept a
@@ -1902,6 +2029,8 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
             'version_type' => 'release',
             'downloads' => (int) ($version['downloads'] ?? 0),
             'date_published' => $this->timestampToIso($version['releaseDate'] ?? null),
+            // SpigotMC resources are built against the Spigot API.
+            'loaders' => ['spigot'],
             'changelog' => null,
             'featured' => false,
             'files' => [
@@ -2249,6 +2378,7 @@ class SpigotSource implements ArchiveMetadataIdentificationInterface, BatchLates
         return $this->spec(self::OPERATION_VERSIONS, [
             'project_id' => $projectId,
             'resolve_downloads' => $resolveDownloads,
+            ...($resolveDownloads ? ['include_project_tests' => true] : []),
         ]);
     }
 

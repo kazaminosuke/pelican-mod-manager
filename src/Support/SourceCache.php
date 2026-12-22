@@ -8,6 +8,7 @@ use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Http\Request;
 use Kazaminosuke\ModManager\Contracts\SourceFetchExecutorInterface;
 use Kazaminosuke\ModManager\Exceptions\PartialSourceFetchException;
+use Kazaminosuke\ModManager\Exceptions\SourceFetchInFlightException;
 use Kazaminosuke\ModManager\Exceptions\SourceFetchNotFoundException;
 use Kazaminosuke\ModManager\Jobs\BackgroundJob;
 use Kazaminosuke\ModManager\Services\InstalledOperationManager;
@@ -70,6 +71,13 @@ final class SourceCache
                 $status = $entry !== null ? 'STALE' : 'MISS';
 
                 return $entry !== null ? $entry['data'] : $this->emptyResult($spec);
+            } catch (SourceFetchInFlightException) {
+                // The lock holder stores the answer, so this is neither an
+                // outage to cool down from nor a reason to queue another fetch.
+                $this->rememberInFlight($spec);
+                $status = $entry !== null ? 'STALE' : 'MISS';
+
+                return $entry !== null ? $entry['data'] : $this->emptyResult($spec);
             } catch (Throwable $exception) {
                 $this->markFailure($spec, $profile, $exception);
                 $status = $entry !== null ? 'STALE' : 'MISS';
@@ -120,6 +128,8 @@ final class SourceCache
             return $this->fetchAndStore($spec, $profile, $profile->backgroundTimeoutSeconds());
         } catch (SourceFetchNotFoundException) {
             return $this->emptyResult($spec);
+        } catch (SourceFetchInFlightException $exception) {
+            throw $exception;
         } catch (Throwable $exception) {
             $this->markFailure($spec, $profile, $exception);
 
@@ -148,9 +158,19 @@ final class SourceCache
             return $entry['data'];
         }
 
-        if ($this->hasFailureMarker($spec)) {
+        // An expired negative result must not mask an API failure or
+        // trigger the dialog's unverified plugin suggestions.
+        if ($entry !== null && $entry['data'] === []) {
+            $entry = null;
+        }
+
+        if (($marker = $this->activeFailureMarker($spec)) !== null) {
             if ($entry !== null) {
                 return $entry['data'];
+            }
+
+            if (array_key_exists('search_preview', $marker)) {
+                return $marker['search_preview'];
             }
 
             throw new RuntimeException("Source [{$spec->sourceKey}] operation [{$spec->operation}] is temporarily unavailable.");
@@ -160,11 +180,23 @@ final class SourceCache
             return $this->fetchAndStore($spec, $profile, $profile->backgroundTimeoutSeconds());
         } catch (SourceFetchNotFoundException) {
             return $this->emptyResult($spec);
+        } catch (SourceFetchInFlightException $exception) {
+            if ($entry !== null) {
+                return $entry['data'];
+            }
+
+            throw $exception;
         } catch (Throwable $exception) {
             $this->markFailure($spec, $profile, $exception);
 
             if ($entry !== null) {
                 return $entry['data'];
+            }
+
+            // An incomplete answer is still usable for this action, but it is
+            // never stored as the authoritative entry.
+            if ($exception instanceof PartialSourceFetchException) {
+                return $exception->fallback();
             }
 
             throw $exception;
@@ -196,6 +228,8 @@ final class SourceCache
             return $this->fetchAndStore($spec, $profile, $profile->backgroundTimeoutSeconds());
         } catch (SourceFetchNotFoundException) {
             return $this->emptyResult($spec);
+        } catch (SourceFetchInFlightException $exception) {
+            throw $exception;
         } catch (Throwable $exception) {
             $this->markFailure($spec, $profile, $exception);
 
@@ -223,6 +257,9 @@ final class SourceCache
         } catch (SourceFetchNotFoundException) {
             // A definitive miss stores nothing, but the upstream answered
             // normally - there is no failure to cool down from.
+            return true;
+        } catch (SourceFetchInFlightException) {
+            // Another worker holds the fetch and stores its result.
             return true;
         } catch (Throwable $exception) {
             $this->markFailure($spec, $profile, $exception);
@@ -319,6 +356,46 @@ final class SourceCache
     public function clearRuntimeCaches(): void
     {
         $this->processMemos = null;
+    }
+
+    /**
+     * A latest-version badge must be repainted after a stale batch refresh.
+     * Do not silently turn a stale "already installed" result into a final
+     * answer, or offer the stale release as an actionable update.
+     *
+     * @return array{data: mixed, pending: bool, failed: bool}
+     */
+    public function peekLatest(SourceFetchSpec $spec): array
+    {
+        $entry = $this->readEntry($spec);
+        if ($entry !== null && $entry['fresh_until'] > time()) {
+            return ['data' => $entry['data'], 'pending' => false, 'failed' => false];
+        }
+
+        if (($marker = $this->activeFailureMarker($spec)) !== null) {
+            return [
+                'data' => $marker['latest_preview'] ?? null,
+                'pending' => false,
+                'failed' => !isset($marker['latest_preview']),
+            ];
+        }
+
+        $pending = $this->revalidateAsync($spec, CacheProfile::InstalledLatest);
+
+        return ['data' => null, 'pending' => $pending, 'failed' => !$pending];
+    }
+
+    /**
+     * Single and bulk updates need a fresh batch, not a render-time stale
+     * response. A partial fetch still distinguishes good rows from failures.
+     */
+    public function latestForAction(SourceFetchSpec $spec): mixed
+    {
+        try {
+            return $this->swrRequiredFresh($spec, CacheProfile::InstalledLatest);
+        } catch (PartialSourceFetchException $exception) {
+            return $exception->fallback();
+        }
     }
 
     /**
@@ -436,7 +513,7 @@ final class SourceCache
                 return $entry['data'];
             }
 
-            throw new RuntimeException(
+            throw new SourceFetchInFlightException(
                 "Source [{$spec->sourceKey}] operation [{$spec->operation}] is already being fetched.",
             );
         } finally {
@@ -617,6 +694,23 @@ final class SourceCache
         }
     }
 
+    /** Whether non-fresh search results are subject to a failed-refresh cooldown. */
+    public function hasSearchRefreshFailure(SourceFetchSpec $spec): bool
+    {
+        $entry = $this->readEntry($spec);
+
+        return ($entry === null || $entry['fresh_until'] <= time())
+            && ($this->hasFailureMarker($spec) || isset($this->memos()['in_flight'][$spec->cacheKey()]));
+    }
+
+    private function rememberInFlight(SourceFetchSpec $spec): void
+    {
+        $memos = $this->memos();
+        $inFlight = $memos['in_flight'] ?? [];
+        $inFlight[$spec->cacheKey()] = true;
+        $memos['in_flight'] = $inFlight;
+    }
+
     private function hasFailureMarker(SourceFetchSpec $spec): bool
     {
         return $this->activeFailureMarker($spec) !== null;
@@ -669,10 +763,14 @@ final class SourceCache
             'v' => self::FAILURE_MARKER_VERSION,
             'failed_until' => time() + $ttl,
         ];
-        if ($spec->operation === 'search' && $exception instanceof PartialSourceFetchException) {
+        if (in_array($spec->operation, ['search', 'versions'], true) && $exception instanceof PartialSourceFetchException) {
             // Reuse the partial listing for render requests during backoff.
             // Only a complete fetch enters the authoritative cache key.
             $marker['search_preview'] = $exception->fallback();
+        } elseif ($spec->operation === 'latest' && $exception instanceof PartialSourceFetchException) {
+            // The failed project must not hide another project's update.
+            // This short-lived render preview is never an authoritative hit.
+            $marker['latest_preview'] = $exception->fallback();
         }
         $this->cache->put($this->failureMarkerKey($spec), $marker, $ttl);
         $this->rememberFailurePayload($this->failureMarkerKey($spec), $marker);
@@ -715,6 +813,7 @@ final class SourceCache
         return new \ArrayObject([
             'entries' => [],
             'failures' => [],
+            'in_flight' => [],
         ]);
     }
 

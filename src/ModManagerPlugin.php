@@ -30,7 +30,9 @@ use Kazaminosuke\ModManager\Enums\MinecraftLoader;
 use Kazaminosuke\ModManager\Enums\ProjectType;
 use Kazaminosuke\ModManager\Filament\Admin\ModpackCreationStep;
 use Kazaminosuke\ModManager\Filament\Admin\ServerModManagerTab;
+use Kazaminosuke\ModManager\Filament\Components\ModpackCatalogTable;
 use Kazaminosuke\ModManager\Filament\Server\Pages\MinecraftDatapackPage;
+use Kazaminosuke\ModManager\Filament\Server\Pages\MinecraftHybridPluginPage;
 use Kazaminosuke\ModManager\Filament\Server\Pages\MinecraftResourcePackPage;
 use Kazaminosuke\ModManager\Filament\Server\Pages\ModManagerPage;
 use Kazaminosuke\ModManager\Http\Middleware\ShiftCoreNavigationRows;
@@ -55,11 +57,46 @@ class ModManagerPlugin implements HasPluginSettings, Plugin
     public function register(Panel $panel): void
     {
         $id = str($panel->getId())->title();
+        $projectIconPlaceholder = e(ProjectIconUrl::placeholderDataUri());
 
         if ($panel->getId() === 'admin') {
             EditServer::registerCustomTabs(TabPosition::After, ServerModManagerTab::make());
             if (class_exists(CreateServer::class) && class_exists(StepPosition::class)) {
                 CreateServer::registerCustomSteps(StepPosition::Before, ModpackCreationStep::step());
+                ModpackCreationStep::configureStartupFields();
+                $panel->renderHook(
+                    TablesRenderHook::TOOLBAR_SEARCH_AFTER,
+                    fn () => view('pelican-mod-manager::components.modpack-provider-select'),
+                    [ModpackCatalogTable::class],
+                );
+                $panel->renderHook(
+                    TablesRenderHook::TOOLBAR_SEARCH_AFTER,
+                    fn () => view('pelican-mod-manager::components.catalog-view-toggle', ['searchFallback' => true]),
+                    [ModpackCatalogTable::class],
+                );
+                $panel->renderHook(
+                    TablesRenderHook::TOOLBAR_COLUMN_MANAGER_TRIGGER_BEFORE,
+                    fn () => view('pelican-mod-manager::components.catalog-view-toggle'),
+                    [ModpackCatalogTable::class],
+                );
+                $panel->renderHook(
+                    PanelsRenderHook::HEAD_END,
+                    fn () => new HtmlString(
+                        '<link rel="preconnect" href="https://cdn.modrinth.com" crossorigin>'
+                        .'<link rel="preconnect" href="https://media.forgecdn.net" crossorigin>'
+                        .'<link rel="stylesheet" href="'.e(ModManagerAssets::url('mod-manager.css')).'" data-navigate-track>',
+                    ),
+                    [CreateServer::class],
+                );
+                $panel->renderHook(
+                    PanelsRenderHook::BODY_END,
+                    fn () => new HtmlString(
+                        '<script src="'.e(ModManagerAssets::url('mod-manager-runtime.js')).'"'
+                            .' data-mmr-project-icon-placeholder="'.$projectIconPlaceholder.'" defer data-navigate-once></script>'
+                        .'<script src="'.e(ModManagerAssets::url('table-layout.js')).'" defer data-navigate-once></script>',
+                    ),
+                    [CreateServer::class],
+                );
             }
 
             return;
@@ -90,8 +127,8 @@ class ModManagerPlugin implements HasPluginSettings, Plugin
         // renders through the exact same content()/table. Every hook below
         // that targets this page's own table chrome must list every
         // concrete page class it needs to appear on.
-        $pageClasses = [ModManagerPage::class, MinecraftDatapackPage::class, MinecraftResourcePackPage::class];
-        $projectIconPlaceholder = e(ProjectIconUrl::placeholderDataUri());
+        $pageClasses = [ModManagerPage::class, MinecraftHybridPluginPage::class, MinecraftDatapackPage::class, MinecraftResourcePackPage::class];
+        $tableClasses = [...$pageClasses, ModpackCatalogTable::class];
         $panel->renderHook(
             TablesRenderHook::TOOLBAR_SEARCH_AFTER,
             fn () => view('pelican-mod-manager::components.catalog-sort-select'),
@@ -102,7 +139,12 @@ class ModManagerPlugin implements HasPluginSettings, Plugin
         $panel->renderHook(
             TablesRenderHook::TOOLBAR_SEARCH_AFTER,
             fn () => view('pelican-mod-manager::components.catalog-view-toggle', ['searchFallback' => true]),
-            $pageClasses,
+            $tableClasses,
+        );
+        $panel->renderHook(
+            TablesRenderHook::TOOLBAR_SEARCH_AFTER,
+            fn () => view('pelican-mod-manager::components.modpack-provider-select'),
+            [ModpackCatalogTable::class],
         );
         // Filament renders this hook inside the same toolbar group, directly
         // before its column-manager trigger. This gives us the required DOM
@@ -110,7 +152,7 @@ class ModManagerPlugin implements HasPluginSettings, Plugin
         $panel->renderHook(
             TablesRenderHook::TOOLBAR_COLUMN_MANAGER_TRIGGER_BEFORE,
             fn () => view('pelican-mod-manager::components.catalog-view-toggle'),
-            $pageClasses,
+            $tableClasses,
         );
         $panel->renderHook(
             PanelsRenderHook::HEAD_END,
@@ -171,6 +213,7 @@ class ModManagerPlugin implements HasPluginSettings, Plugin
             'allow_user_project_install' => (bool) config('pelican-mod-manager.allow_user_project_install', false),
             'allow_user_project_update' => (bool) config('pelican-mod-manager.allow_user_project_update', false),
             'allow_user_project_delete' => (bool) config('pelican-mod-manager.allow_user_project_delete', false),
+            'mcjars_detection_enabled' => (bool) config('pelican-mod-manager.mcjars_detection_enabled', false),
         ];
     }
 
@@ -257,6 +300,10 @@ class ModManagerPlugin implements HasPluginSettings, Plugin
                 ->label(trans('pelican-mod-manager::strings.settings.allow_user_project_delete'))
                 ->helperText(trans('pelican-mod-manager::strings.settings.allow_user_project_delete_helper'))
                 ->default(fn () => (bool) config('pelican-mod-manager.allow_user_project_delete', false)),
+            Toggle::make('mcjars_detection_enabled')
+                ->label(trans('pelican-mod-manager::strings.settings.mcjars_detection_enabled'))
+                ->helperText(trans('pelican-mod-manager::strings.settings.mcjars_detection_enabled_helper'))
+                ->default(fn () => (bool) config('pelican-mod-manager.mcjars_detection_enabled', false)),
             // A standalone action embedded in the settings form's schema
             // (rather than a plugin-settings form field) - it runs
             // independently of the "Save" submission that PluginResource
@@ -342,6 +389,7 @@ class ModManagerPlugin implements HasPluginSettings, Plugin
             'MOD_MANAGER_ALLOW_USER_PROJECT_INSTALL' => ($data['allow_user_project_install'] ?? false) ? 'true' : 'false',
             'MOD_MANAGER_ALLOW_USER_PROJECT_UPDATE' => ($data['allow_user_project_update'] ?? false) ? 'true' : 'false',
             'MOD_MANAGER_ALLOW_USER_PROJECT_DELETE' => ($data['allow_user_project_delete'] ?? false) ? 'true' : 'false',
+            'MOD_MANAGER_MCJARS_DETECTION' => ($data['mcjars_detection_enabled'] ?? false) ? 'true' : 'false',
         ]);
 
         Notification::make()
@@ -616,6 +664,10 @@ class ModManagerPlugin implements HasPluginSettings, Plugin
 
         if (in_array($primaryType, [ProjectType::Mod, ProjectType::Plugin], true)) {
             $types[] = $primaryType;
+        }
+
+        if ($primaryType === ProjectType::Mod && ProjectType::supportsHybridPlugins($server)) {
+            $types[] = ProjectType::Plugin;
         }
 
         if (ProjectType::supportsDatapacks($server)) {

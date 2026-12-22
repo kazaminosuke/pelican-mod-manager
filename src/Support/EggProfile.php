@@ -17,6 +17,8 @@ final class EggProfile
      * @param 'resolved'|'manual_required'|'none' $status
      * @param 'mod'|'plugin'|'datapack'|null $projectType
      * @param array<int, string> $minecraftVersionVariables env_variable names to check, in priority order
+     * @param string|null $pluginLoader the plugin API of a hybrid server that also loads mods (Mohist, Arclight...)
+     * @param array{name: string, values: array<string, string>}|null $loaderVariable an egg variable whose value selects the loader
      */
     public function __construct(
         public readonly string $id,
@@ -29,6 +31,8 @@ final class EggProfile
         public readonly ?string $loader,
         public readonly bool $isProxy,
         public readonly array $minecraftVersionVariables,
+        public readonly ?string $pluginLoader = null,
+        public readonly ?array $loaderVariable = null,
     ) {}
 
     /** @param array<string, mixed> $data */
@@ -50,6 +54,25 @@ final class EggProfile
             loader: isset($data['loader']) ? (string) $data['loader'] : null,
             isProxy: (bool) ($data['is_proxy'] ?? false),
             minecraftVersionVariables: array_values(array_map('strval', $data['minecraft_version_variables'] ?? [])),
+            pluginLoader: isset($data['plugin_loader']) ? (string) $data['plugin_loader'] : null,
+            loaderVariable: self::loaderVariable($data['loader_variable'] ?? null),
         );
+    }
+
+    /** @return array{name: string, values: array<string, string>}|null */
+    private static function loaderVariable(mixed $data): ?array
+    {
+        if (!is_array($data) || !is_string($data['name'] ?? null) || $data['name'] === '' || !is_array($data['values'] ?? null)) {
+            return null;
+        }
+
+        $values = [];
+        foreach ($data['values'] as $value => $loader) {
+            if (is_string($loader) && $loader !== '') {
+                $values[strtolower((string) $value)] = $loader;
+            }
+        }
+
+        return $values !== [] ? ['name' => strtoupper($data['name']), 'values' => $values] : null;
     }
 }

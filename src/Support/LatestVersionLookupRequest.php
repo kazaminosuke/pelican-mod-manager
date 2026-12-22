@@ -33,8 +33,9 @@ class LatestVersionLookupRequest
             return null;
         }
 
+        $storedHashes = $installedMod['hashes'] ?? [];
         $hashes = [];
-        foreach (($installedMod['hashes'] ?? []) as $algorithm => $hash) {
+        foreach (is_array($storedHashes) ? $storedHashes : [] as $algorithm => $hash) {
             if (is_string($algorithm) && is_string($hash) && $hash !== '') {
                 $hashes[strtolower($algorithm)] = strtolower($hash);
             }

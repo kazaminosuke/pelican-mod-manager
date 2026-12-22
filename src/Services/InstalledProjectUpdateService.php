@@ -5,10 +5,13 @@ namespace Kazaminosuke\ModManager\Services;
 use App\Models\Server;
 use App\Repositories\Daemon\DaemonFileRepository;
 use Exception;
+use Kazaminosuke\ModManager\Enums\InstalledUpdateStatus;
 use Kazaminosuke\ModManager\Enums\ProjectSourceKey;
 use Kazaminosuke\ModManager\Enums\ProjectType;
+use Kazaminosuke\ModManager\Exceptions\InstalledOperationOwnershipLostException;
 use Kazaminosuke\ModManager\Support\InstalledMetadataWriteSession;
 use Kazaminosuke\ModManager\Support\LatestVersionLookupResult;
+use Kazaminosuke\ModManager\Support\LoaderCompatibility;
 use Kazaminosuke\ModManager\Support\ProjectPrimaryFile;
 use Throwable;
 
@@ -22,6 +25,7 @@ final class InstalledProjectUpdateService
 
     /**
      * @param callable(int, int): void|null $progress
+     * @param (callable(): void)|null $assertOwnership
      * @return array{total: int, updated: int, failed: int, skipped: int}
      */
     public function updateAll(
@@ -29,6 +33,7 @@ final class InstalledProjectUpdateService
         DaemonFileRepository $fileRepository,
         ProjectType $type,
         ?callable $progress = null,
+        ?callable $assertOwnership = null,
     ): array {
         if (!$type->usesArchiveMetadata()) {
             throw new Exception('Resource packs must use the dedicated direct URL and SHA-1 transaction.');
@@ -42,6 +47,15 @@ final class InstalledProjectUpdateService
 
         $installedMods = $metadata->document->installedMods();
         $total = count($installedMods);
+        // Resolved once, and only if a candidate lists its loaders.
+        $resolvedLoader = [];
+        $loader = static function () use ($server, $type, &$resolvedLoader): ?string {
+            if ($resolvedLoader === []) {
+                $resolvedLoader = [$type->getLoaderSlug($server)];
+            }
+
+            return $resolvedLoader[0];
+        };
         $result = $this->versions->lookupInstalled($installedMods, $server, $type);
         $updated = 0;
         $failed = 0;
@@ -57,20 +71,32 @@ final class InstalledProjectUpdateService
         );
 
         foreach ($installedMods as $index => $installedMod) {
+            $ownershipLost = false;
             try {
                 $latestVersion = $this->latestVersionFor($installedMod, $result);
 
-                if ($latestVersion === null || ($installedMod['version_id'] ?? null) === ($latestVersion['id'] ?? null)) {
+                $status = InstalledUpdateStatus::compare($installedMod, $latestVersion);
+                if ($status === InstalledUpdateStatus::Failed) {
+                    throw new Exception('Invalid latest version data.');
+                }
+
+                if ($latestVersion === null || $status !== InstalledUpdateStatus::Available
+                    // Never trade a build that names this server's loader for
+                    // one that only lists a compatible loader without review.
+                    || LoaderCompatibility::lowersConfirmation($type, $loader, $installedMod, $latestVersion)) {
                     $skipped++;
                 } else {
-                    $this->installVersion($server, $fileRepository, $type, $installedMod, $latestVersion, $metadataSession);
+                    $this->installVersion($server, $fileRepository, $type, $installedMod, $latestVersion, $metadataSession, $assertOwnership);
                     $updated++;
                 }
+            } catch (InstalledOperationOwnershipLostException $exception) {
+                $ownershipLost = true;
+                throw $exception;
             } catch (Throwable $exception) {
                 report($exception);
                 $failed++;
             } finally {
-                if ($progress !== null) {
+                if ($progress !== null && !$ownershipLost) {
                     $progress($index + 1, $total);
                 }
             }
@@ -111,6 +137,7 @@ final class InstalledProjectUpdateService
     /**
      * @param array<string, mixed> $installedMod
      * @param array<string, mixed> $version
+     * @param (callable(): void)|null $assertOwnership
      */
     private function installVersion(
         Server $server,
@@ -119,6 +146,7 @@ final class InstalledProjectUpdateService
         array $installedMod,
         array $version,
         InstalledMetadataWriteSession $metadataSession,
+        ?callable $assertOwnership,
     ): void {
         $primaryFile = ProjectPrimaryFile::requireFromFiles($version['files'] ?? null);
 
@@ -131,6 +159,7 @@ final class InstalledProjectUpdateService
             $primaryFile,
             $installedMod,
             $metadataSession,
+            assertOwnership: $assertOwnership,
         );
     }
 }

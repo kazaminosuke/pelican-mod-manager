@@ -4,12 +4,14 @@ namespace Kazaminosuke\ModManager\Sources;
 
 use App\Models\Server;
 use Exception;
+use GuzzleHttp\Psr7\Query;
 use Illuminate\Http\Client\Pool;
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Kazaminosuke\ModManager\Contracts\BatchLatestVersionSourceInterface;
+use Kazaminosuke\ModManager\Contracts\PluginVersionHistoryInterface;
 use Kazaminosuke\ModManager\Contracts\ProjectMetadataPeekManyInterface;
 use Kazaminosuke\ModManager\Contracts\ProjectSourceInterface;
 use Kazaminosuke\ModManager\Contracts\SourceFetchAuthoritativeInterface;
@@ -25,6 +27,7 @@ use Kazaminosuke\ModManager\Support\CachedSearchOperations;
 use Kazaminosuke\ModManager\Support\CacheProfile;
 use Kazaminosuke\ModManager\Support\CacheVersion;
 use Kazaminosuke\ModManager\Support\CatalogFields;
+use Kazaminosuke\ModManager\Support\EffectiveEggVariableValues;
 use Kazaminosuke\ModManager\Support\LatestVersionLookupRequest;
 use Kazaminosuke\ModManager\Support\LatestVersionLookupResult;
 use Kazaminosuke\ModManager\Support\MinecraftVersionResolver;
@@ -33,7 +36,7 @@ use Kazaminosuke\ModManager\Support\SourceCache;
 use Kazaminosuke\ModManager\Support\SourceFetchSpec;
 use Throwable;
 
-class HangarSource implements BatchLatestVersionSourceInterface, ProjectMetadataPeekManyInterface, ProjectSourceInterface, SourceFetchAuthoritativeInterface, SourceFetchHandlerInterface
+class HangarSource implements BatchLatestVersionSourceInterface, PluginVersionHistoryInterface, ProjectMetadataPeekManyInterface, ProjectSourceInterface, SourceFetchAuthoritativeInterface, SourceFetchHandlerInterface
 {
     protected const BASE_URL = 'https://hangar.papermc.io/api/v1';
 
@@ -53,6 +56,10 @@ class HangarSource implements BatchLatestVersionSourceInterface, ProjectMetadata
 
     /** Hangar has no bulk endpoint, so bound the concurrent fallbacks. */
     protected const LATEST_VERSION_POOL_SIZE = 4;
+
+    private const UNKNOWN_WATERFALL_VERSION = 'Cannot verify Hangar compatibility without a known Waterfall version.';
+
+    private const CACHE_LATEST_PROJECT = 'latest_project';
 
     private const OPERATION_HASH_MATCH = 'hash_match';
 
@@ -137,7 +144,7 @@ class HangarSource implements BatchLatestVersionSourceInterface, ProjectMetadata
         };
     }
 
-    /** @return array{hits: array<int, array<string, mixed>>, total_hits: int} */
+    /** @return array{hits: array<int, array<string, mixed>>, total_hits: int, error?: bool} */
     public function search(Server $server, ProjectType $type, int $page = 1, ?string $search = null, array $filters = []): array
     {
         return $this->cachedSearch->search($this->buildSearchSpec($server, $type, $page, $search, $filters));
@@ -173,35 +180,21 @@ class HangarSource implements BatchLatestVersionSourceInterface, ProjectMetadata
             return null;
         }
 
-        $hasVersionList = array_key_exists('versions', $filters);
-        $rawVersions = $hasVersionList ? $filters['versions'] : ($filters['version'] ?? []);
+        $rawVersions = $filters['versions'] ?? $filters['version'] ?? [];
         $disableVersionFilter = CatalogFields::disablesVersionFilter($rawVersions);
         $requestedVersions = $disableVersionFilter ? [] : $this->versionFilterValues($rawVersions);
-        $explicitVersion = $hasVersionList
-            ? (count($requestedVersions) === 1 ? $requestedVersions[0] : null)
-            : ($requestedVersions[0] ?? null);
-        // An automatically detected version belongs to the automatically
-        // detected platform. Hangar's proxy platforms use their own version
-        // domains (for example Velocity 3.x/4.x), so carrying a Paper
-        // Minecraft version across an explicit platform change creates a
-        // contradictory query. An explicitly selected version remains
-        // authoritative for the selected platform.
-        $automaticVersion = !$disableVersionFilter && (!$hasVersionList || $requestedVersions === [])
-            ? (($selectedPlatform === '' || $selectedPlatform === $automaticPlatform)
-            ? $this->automaticPlatformVersion($server, $platform)
-            : null)
-            : null;
         $params = ['platform' => $platform];
 
-        if (($version = $explicitVersion ?? $automaticVersion) !== null) {
-            $params['version'] = $version;
+        if (!$disableVersionFilter) {
+            if (count($requestedVersions) > 1) {
+                // ProjectPlatformVersionFilter reads repeated version keys
+                // and performs an IN match for the selected platform.
+                sort($requestedVersions, SORT_STRING);
+                $params['version'] = $requestedVersions;
+            } elseif (($version = $requestedVersions[0] ?? $this->catalogAutomaticVersion($server, $selectedPlatform)) !== null) {
+                $params['version'] = $version;
+            }
         }
-
-        // Hangar's documented project-search contract has one scalar
-        // `version` parameter (unlike Modrinth facets and CurseForge's
-        // gameVersions list). When more than one version is selected, leave
-        // it out rather than serializing an array as the literal "Array" or
-        // guessing an undocumented OR syntax.
 
         $params += [
             // The table paginator renders 20 records per page. Hangar accepts
@@ -216,7 +209,8 @@ class HangarSource implements BatchLatestVersionSourceInterface, ProjectMetadata
             'sort' => $this->hangarSort($filters['sort'] ?? null),
         ];
 
-        if ($search) {
+        $search = trim((string) $search);
+        if ($search !== '') {
             $params['query'] = $search;
         }
         if (array_key_exists((string) ($filters['category'] ?? ''), $this->catalogCategoryOptions())) {
@@ -227,6 +221,18 @@ class HangarSource implements BatchLatestVersionSourceInterface, ProjectMetadata
         }
 
         return $this->spec(self::OPERATION_SEARCH, ['params' => $params]);
+    }
+
+    public function catalogAutomaticVersion(Server $server, ?string $selectedPlatform = null): ?string
+    {
+        $platform = $this->platformFor($server);
+
+        // A Paper Minecraft version is not a Velocity proxy version.
+        if ($platform === null || ($selectedPlatform !== null && $selectedPlatform !== '' && $selectedPlatform !== $platform)) {
+            return null;
+        }
+
+        return $this->automaticPlatformVersion($server, $platform);
     }
 
     /** @return array<string, string> */
@@ -383,7 +389,15 @@ class HangarSource implements BatchLatestVersionSourceInterface, ProjectMetadata
         return is_array($versions) ? $versions : [];
     }
 
-    private function versionsSpec(string $projectId, Server $server, ProjectType $type): ?SourceFetchSpec
+    public function getPluginVersionsAcrossMinecraftReleases(string $projectId, Server $server): array
+    {
+        $spec = $this->versionsSpec($projectId, $server, ProjectType::Plugin, manualPluginSelection: true);
+        $versions = $spec !== null ? $this->sourceCache->swrForAction($spec, CacheProfile::InstalledLatest) : [];
+
+        return is_array($versions) ? $versions : [];
+    }
+
+    private function versionsSpec(string $projectId, Server $server, ProjectType $type, bool $manualPluginSelection = false): ?SourceFetchSpec
     {
         if ($type !== ProjectType::Plugin) {
             return null;
@@ -395,12 +409,25 @@ class HangarSource implements BatchLatestVersionSourceInterface, ProjectMetadata
             return null;
         }
 
+        // Never drop a proxy release requirement (e.g. Velocity 3.x).
+        if ($manualPluginSelection && $platform !== 'PAPER') {
+            return null;
+        }
+
         $params = [
             'platform' => $platform,
             'limit' => self::PAGE_SIZE,
         ];
         $platformVersion = $this->automaticPlatformVersion($server, $platform);
-        if ($platformVersion !== null) {
+        if ($platform === 'WATERFALL' && $platformVersion === null) {
+            // Unlike browsing, selecting a compatible file to install
+            // cannot safely substitute another release when the proxy is unknown.
+            throw new Exception(self::UNKNOWN_WATERFALL_VERSION);
+        }
+        if ($manualPluginSelection && $platformVersion === null) {
+            return null;
+        }
+        if (!$manualPluginSelection && $platformVersion !== null) {
             $params['platformVersion'] = $platformVersion;
         }
 
@@ -419,48 +446,22 @@ class HangarSource implements BatchLatestVersionSourceInterface, ProjectMetadata
         Server $server,
         ProjectType $type,
     ): LatestVersionLookupResult {
-        $requests = array_values(array_filter(
-            $requests,
-            fn ($request): bool => $request instanceof LatestVersionLookupRequest,
-        ));
-
-        if ($requests === []) {
+        $requestsByProject = $this->latestRequestsByProject($requests);
+        if ($requestsByProject === []) {
             return LatestVersionLookupResult::empty();
         }
 
-        $platform = $this->platformFor($server);
-
-        if ($type !== ProjectType::Plugin || $platform === null) {
-            return new LatestVersionLookupResult(unresolvedKeys: array_map(
-                fn (LatestVersionLookupRequest $request): string => $request->key(),
-                $requests,
-            ));
+        $compatibility = $this->latestCompatibility($server, $type);
+        if ($compatibility === null) {
+            return $this->distributeLatestPayload($requestsByProject, null);
+        }
+        if ($compatibility['platform'] === 'WATERFALL' && !isset($compatibility['params']['platformVersion'])) {
+            return LatestVersionLookupResult::failed($requests, self::UNKNOWN_WATERFALL_VERSION);
         }
 
-        $params = [
-            'platform' => $platform,
-            'limit' => self::PAGE_SIZE,
-        ];
-        $platformVersion = $this->automaticPlatformVersion($server, $platform);
-        if ($platformVersion !== null) {
-            $params['platformVersion'] = $platformVersion;
-        }
-        $requestsByProject = [];
+        $spec = $this->latestBatchSpec($requestsByProject, $compatibility);
 
-        foreach ($requests as $request) {
-            $requestsByProject[$request->projectId][] = $request;
-        }
-
-        $projectIds = array_keys($requestsByProject);
-        sort($projectIds, SORT_STRING);
-        $spec = $this->spec(self::OPERATION_LATEST, [
-            'project_ids' => $projectIds,
-            'platform' => $platform,
-            'params' => $params,
-        ]);
-        $payload = $this->sourceCache->swr($spec, CacheProfile::InstalledLatest);
-
-        return $this->distributeLatestPayload($requestsByProject, $payload);
+        return $this->distributeLatestPayload($requestsByProject, $this->sourceCache->latestForAction($spec));
     }
 
     /**
@@ -474,22 +475,85 @@ class HangarSource implements BatchLatestVersionSourceInterface, ProjectMetadata
         Server $server,
         ProjectType $type,
     ): LatestVersionLookupResult {
-        $requests = array_values(array_filter(
-            $requests,
-            fn ($request): bool => $request instanceof LatestVersionLookupRequest,
-        ));
-
-        if ($requests === []) {
+        $requestsByProject = $this->latestRequestsByProject($requests);
+        if ($requestsByProject === []) {
             return LatestVersionLookupResult::empty();
         }
 
-        $platform = $this->platformFor($server);
+        $compatibility = $this->latestCompatibility($server, $type);
+        if ($compatibility === null) {
+            return $this->distributeLatestPayload($requestsByProject, null);
+        }
+        if ($compatibility['platform'] === 'WATERFALL' && !isset($compatibility['params']['platformVersion'])) {
+            return LatestVersionLookupResult::failed($requests, self::UNKNOWN_WATERFALL_VERSION);
+        }
 
-        if ($type !== ProjectType::Plugin || $platform === null) {
-            return new LatestVersionLookupResult(unresolvedKeys: array_map(
+        // Hangar resolves each project independently. Changing the visible
+        // subset should not discard fresh answers for projects still on the page.
+        $entries = [];
+        foreach (array_keys($requestsByProject) as $projectId) {
+            $entries[$projectId] = $this->latestProjectSpec((string) $projectId, $compatibility);
+        }
+
+        $resolved = [];
+        $failures = [];
+        $missing = [];
+        foreach ($this->sourceCache->peekMany($entries) as $projectId => $entry) {
+            if ($entry['fresh']) {
+                if (is_array($entry['data'])) {
+                    $resolved[$projectId] = $entry['data'];
+                }
+            } elseif ($entry['retry_delayed']) {
+                $failures[$projectId] = 'Latest-version check unavailable.';
+            } else {
+                $missing[$projectId] = $requestsByProject[$projectId];
+            }
+        }
+
+        $known = $this->distributeLatestPayload(array_diff_key($requestsByProject, $missing), [
+            'versions' => $resolved,
+            'failures' => $failures,
+        ]);
+        if ($missing === []) {
+            return $known;
+        }
+
+        $peeked = $this->sourceCache->peekLatest($this->latestBatchSpec($missing, $compatibility));
+        $pending = array_merge(...array_values($missing));
+        if ($peeked['failed']) {
+            return $known->merge(LatestVersionLookupResult::failed($pending, 'Latest-version check unavailable.'));
+        }
+
+        return $known->merge($peeked['pending']
+            ? new LatestVersionLookupResult(pendingKeys: array_map(
                 fn (LatestVersionLookupRequest $request): string => $request->key(),
-                $requests,
-            ));
+                $pending,
+            ))
+            : $this->distributeLatestPayload($missing, $peeked['data']));
+    }
+
+    /**
+     * @param array<int, LatestVersionLookupRequest> $requests
+     * @return array<string|int, array<int, LatestVersionLookupRequest>>
+     */
+    private function latestRequestsByProject(array $requests): array
+    {
+        $requestsByProject = [];
+        foreach ($requests as $request) {
+            if ($request instanceof LatestVersionLookupRequest) {
+                $requestsByProject[$request->projectId][] = $request;
+            }
+        }
+
+        return $requestsByProject;
+    }
+
+    /** @return array{platform: string, params: array<string, int|string>}|null */
+    private function latestCompatibility(Server $server, ProjectType $type): ?array
+    {
+        $platform = $this->platformFor($server);
+        if ($type !== ProjectType::Plugin || $platform === null) {
+            return null;
         }
 
         $params = [
@@ -500,33 +564,31 @@ class HangarSource implements BatchLatestVersionSourceInterface, ProjectMetadata
         if ($platformVersion !== null) {
             $params['platformVersion'] = $platformVersion;
         }
-        $requestsByProject = [];
 
-        foreach ($requests as $request) {
-            $requestsByProject[$request->projectId][] = $request;
-        }
-
-        $projectIds = array_keys($requestsByProject);
-        sort($projectIds, SORT_STRING);
-        $spec = $this->spec(self::OPERATION_LATEST, [
-            'project_ids' => $projectIds,
-            'platform' => $platform,
-            'params' => $params,
-        ]);
-        $peeked = $this->sourceCache->swrDeferred($spec, CacheProfile::InstalledLatest);
-
-        if ($peeked['pending']) {
-            return new LatestVersionLookupResult(pendingKeys: array_map(
-                fn (LatestVersionLookupRequest $request): string => $request->key(),
-                $requests,
-            ));
-        }
-
-        return $this->distributeLatestPayload($requestsByProject, $peeked['data']);
+        return ['platform' => $platform, 'params' => $params];
     }
 
     /**
-     * @param array<string, array<int, LatestVersionLookupRequest>> $requestsByProject
+     * @param array<string|int, array<int, LatestVersionLookupRequest>> $requestsByProject
+     * @param array{platform: string, params: array<string, int|string>} $compatibility
+     */
+    private function latestBatchSpec(array $requestsByProject, array $compatibility): SourceFetchSpec
+    {
+        $projectIds = array_map('strval', array_keys($requestsByProject));
+        sort($projectIds, SORT_STRING);
+
+        return $this->spec(self::OPERATION_LATEST, ['project_ids' => $projectIds] + $compatibility);
+    }
+
+    /** @param array{platform: string, params: array<string, int|string>} $compatibility */
+    private function latestProjectSpec(string $projectId, array $compatibility): SourceFetchSpec
+    {
+        // Read/write only; upstream transport remains a single pooled batch.
+        return $this->spec(self::CACHE_LATEST_PROJECT, ['project_id' => $projectId] + $compatibility);
+    }
+
+    /**
+     * @param array<string|int, array<int, LatestVersionLookupRequest>> $requestsByProject
      */
     private function distributeLatestPayload(array $requestsByProject, mixed $payload): LatestVersionLookupResult
     {
@@ -916,12 +978,13 @@ class HangarSource implements BatchLatestVersionSourceInterface, ProjectMetadata
         $responseBytes = null;
 
         try {
-            $response = $this->getJson('/projects', $params, $timeoutSeconds);
+            $response = $this->getJson('/projects', $params, $timeoutSeconds, requireResultList: true);
             if ($debugTiming) {
                 $responseBytes = strlen(json_encode($response) ?: '');
             }
 
-            if (!is_array($response['result'] ?? null) || !is_array($response['pagination'] ?? null)) {
+            $total = $response['pagination']['count'] ?? null;
+            if (!is_array($response['result'] ?? null) || !is_int($total) || $total < 0) {
                 throw new Exception('Invalid Hangar search response.');
             }
 
@@ -933,7 +996,7 @@ class HangarSource implements BatchLatestVersionSourceInterface, ProjectMetadata
 
             return [
                 'hits' => $hits,
-                'total_hits' => (int) ($response['pagination']['count'] ?? count($hits)),
+                'total_hits' => $total,
             ];
         } finally {
             if ($debugTiming) {
@@ -969,7 +1032,7 @@ class HangarSource implements BatchLatestVersionSourceInterface, ProjectMetadata
      * the same way latest-version lookup already does.
      *
      * @param array<int, string> $projectIds
-     * @return array<string, array<string, mixed>>
+     * @return array<string, array<string, mixed>|null> null marks a confirmed 404; failed ids are left out
      */
     protected function fetchProjectsByIdsWithPool(array $projectIds, ?float $timeoutSeconds = null): array
     {
@@ -1025,14 +1088,22 @@ class HangarSource implements BatchLatestVersionSourceInterface, ProjectMetadata
                 try {
                     $response = $responses[$alias] ?? null;
 
+                    if ($response instanceof Response && $response->status() === 404) {
+                        $resolved[$projectId] = null;
+
+                        continue;
+                    }
+
                     if (!$response instanceof Response || !$response->successful()) {
-                        throw new Exception("Hangar project [$projectId] was not found.");
+                        throw new Exception("Hangar project [$projectId] could not be loaded.");
                     }
 
                     $payload = $response->json();
 
-                    if (!is_array($payload) || !isset($payload['id'])) {
-                        throw new Exception("Hangar project [$projectId] was not found.");
+                    $id = is_array($payload) ? ($payload['id'] ?? null) : null;
+                    if (!(is_int($id) && $id > 0)
+                        && !(is_string($id) && preg_match('/\A[1-9][0-9]*\z/', $id) === 1)) {
+                        throw new Exception("Invalid Hangar project response for [$projectId]: missing or invalid project ID.");
                     }
 
                     $resolved[$projectId] = $this->normalizeProject($payload);
@@ -1056,7 +1127,7 @@ class HangarSource implements BatchLatestVersionSourceInterface, ProjectMetadata
             throw new Exception('Invalid Hangar versions parameters.');
         }
 
-        $response = $this->getJson("/projects/$projectId/versions", $params, $timeoutSeconds);
+        $response = $this->getJson("/projects/$projectId/versions", $params, $timeoutSeconds, requireResultList: true);
         if (!is_array($response['result'] ?? null)) {
             throw new Exception("Invalid Hangar versions response for project [$projectId].");
         }
@@ -1095,13 +1166,20 @@ class HangarSource implements BatchLatestVersionSourceInterface, ProjectMetadata
         $failures = [];
         $requestCount = 0;
 
-        foreach (array_chunk($projectIds, self::LATEST_VERSION_POOL_SIZE) as $chunk) {
-            [$chunkResolved, $chunkFailures] = $this->fetchLatestVersionChunk(
-                $chunk,
-                $params,
-                $platform,
-                $this->remainingTimeout($deadline),
-            );
+        $chunks = array_chunk($projectIds, self::LATEST_VERSION_POOL_SIZE);
+        foreach ($chunks as $index => $chunk) {
+            try {
+                $remaining = $this->remainingTimeout($deadline);
+            } catch (Throwable $exception) {
+                report($exception);
+                foreach (array_merge(...array_slice($chunks, $index)) as $projectId) {
+                    $failures[$projectId] = $exception->getMessage();
+                }
+
+                break;
+            }
+
+            [$chunkResolved, $chunkFailures] = $this->fetchLatestVersionChunk($chunk, $params, $platform, $remaining);
             $requestCount += count($chunk);
 
             $failures = array_replace($failures, $chunkFailures);
@@ -1109,7 +1187,7 @@ class HangarSource implements BatchLatestVersionSourceInterface, ProjectMetadata
             foreach ($chunk as $projectId) {
                 if (isset($chunkResolved[$projectId])) {
                     $resolved[$projectId] = $chunkResolved[$projectId];
-                } else {
+                } elseif (!isset($chunkFailures[$projectId])) {
                     $unresolved[] = $projectId;
                 }
             }
@@ -1125,6 +1203,20 @@ class HangarSource implements BatchLatestVersionSourceInterface, ProjectMetadata
                 count($failures),
             );
         }
+
+        $compatibility = ['platform' => $platform, 'params' => $params];
+        $entries = [];
+        $failedEntries = [];
+        foreach ($projectIds as $projectId) {
+            $entry = $this->latestProjectSpec($projectId, $compatibility);
+            if (isset($failures[$projectId])) {
+                $failedEntries[] = $entry;
+            } else {
+                $entries[] = ['spec' => $entry, 'data' => $resolved[$projectId] ?? null];
+            }
+        }
+        $this->sourceCache->primeMany($entries, CacheProfile::InstalledLatest);
+        $this->sourceCache->markRetryDelayedMany($failedEntries, CacheProfile::InstalledLatest);
 
         $result = ['versions' => $resolved, 'unresolved' => $unresolved];
 
@@ -1213,7 +1305,7 @@ class HangarSource implements BatchLatestVersionSourceInterface, ProjectMetadata
             $response = $this->getJson("/projects/$projectId/versions", [
                 'limit' => self::PAGE_SIZE,
                 'offset' => $page * self::PAGE_SIZE,
-            ], $this->remainingTimeout($deadline));
+            ], $this->remainingTimeout($deadline), requireResultList: true);
 
             $versions = $response['result'] ?? null;
 
@@ -1275,13 +1367,18 @@ class HangarSource implements BatchLatestVersionSourceInterface, ProjectMetadata
      */
     private function automaticPlatformVersion(Server $server, string $platform): ?string
     {
+        if ($platform === 'WATERFALL') {
+            // The unpinned egg picks its own proxy release, not the Panel's
+            // global vanilla default. Its currently installed release is unknown.
+            $version = MinecraftVersionResolver::resolve($server, useGlobalDefault: false);
+
+            return strcasecmp($version ?? '', 'latest') === 0 ? null : $version;
+        }
         if ($platform !== 'VELOCITY') {
             return MinecraftVersionResolver::resolve($server);
         }
 
-        $values = $server->variables()
-            ->whereIn('env_variable', ['VELOCITY_VERSION'])
-            ->pluck('server_value', 'env_variable');
+        $values = EffectiveEggVariableValues::read($server, ['VELOCITY_VERSION']);
         $version = trim((string) ($values['VELOCITY_VERSION'] ?? ''));
         if ($version === '' || strcasecmp($version, 'latest') === 0) {
             return null;
@@ -1292,7 +1389,12 @@ class HangarSource implements BatchLatestVersionSourceInterface, ProjectMetadata
 
     protected function platformFor(Server $server): ?string
     {
-        return match (MinecraftLoader::fromServer($server)) {
+        return self::platformForLoader(MinecraftLoader::forType($server, ProjectType::Plugin));
+    }
+
+    public static function platformForLoader(?MinecraftLoader $loader): ?string
+    {
+        return match ($loader) {
             MinecraftLoader::Paper, MinecraftLoader::Purpur, MinecraftLoader::Folia => 'PAPER',
             MinecraftLoader::Waterfall => 'WATERFALL',
             MinecraftLoader::Velocity => 'VELOCITY',
@@ -1373,6 +1475,10 @@ class HangarSource implements BatchLatestVersionSourceInterface, ProjectMetadata
         $normalized = [
             'id' => (string) ($version['id'] ?? ''),
             'version_number' => $version['name'] ?? '',
+            'game_versions' => $version['platformDependencies'][$platform] ?? [],
+            // The platform this build was published for, so the catalog can
+            // tell a Folia server that the author only listed Paper.
+            'loaders' => [strtolower($platform)],
             'version_type' => $versionType,
             'downloads' => (int) ($version['stats']['totalDownloads'] ?? 0),
             'date_published' => $version['createdAt'] ?? null,
@@ -1474,13 +1580,13 @@ class HangarSource implements BatchLatestVersionSourceInterface, ProjectMetadata
                     throw new Exception("Hangar versions lookup failed for project $projectId");
                 }
 
-                $payload = $response->json();
-
-                if (!is_array($payload)) {
+                $versions = $response->json('result');
+                if (!is_array($versions) || !array_is_list($versions)
+                    || ($versions === [] && !is_array($response->object()->result ?? null))) {
                     throw new Exception("Invalid Hangar versions response for project $projectId");
                 }
 
-                $version = $this->latestNormalizedVersion($payload, $platform);
+                $version = $this->latestNormalizedVersion(['result' => $versions], $platform);
                 if ($version !== null) {
                     $resolved[$projectId] = $version;
                 }
@@ -1557,18 +1663,22 @@ class HangarSource implements BatchLatestVersionSourceInterface, ProjectMetadata
     }
 
     /** @param array<string, mixed> $query */
-    protected function getJson(string $path, array $query, float $timeoutSeconds): array
+    protected function getJson(string $path, array $query, float $timeoutSeconds, bool $requireResultList = false): array
     {
         $timeoutSeconds = max(0.1, $timeoutSeconds);
-        $response = Http::asJson()
+        $http = Http::asJson()
             ->withHeaders($this->authHeaders())
             ->timeout($timeoutSeconds)
             ->connectTimeout(min(3.0, $timeoutSeconds))
             ->throw()
-            ->get(self::BASE_URL.$path, $query)
-            ->json();
+            // Query::build preserves repeated version keys rather than
+            // Laravel/Guzzle's default version[0] syntax for arrays.
+            ->get(self::BASE_URL.$path, is_array($query['version'] ?? null) ? Query::build($query) : $query);
 
-        if (!is_array($response)) {
+        $response = $http->json();
+        // Associative decoding merges a genuine [] with a malformed {}.
+        // In a cacheable list endpoint only the former is an empty success.
+        if (!is_array($response) || ($requireResultList && !is_array($http->object()?->result ?? null))) {
             throw new Exception("Invalid Hangar response for [$path].");
         }
 

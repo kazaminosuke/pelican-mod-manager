@@ -23,6 +23,7 @@ use Kazaminosuke\ModManager\Support\LatestVersionLookupResult;
 use Kazaminosuke\ModManager\Support\ProjectIconUrl;
 use Kazaminosuke\ModManager\Support\SourceCache;
 use Kazaminosuke\ModManager\Support\SourceFetchSpec;
+use stdClass;
 use Throwable;
 
 /**
@@ -43,6 +44,8 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
     protected const REST_POOL_SIZE = 4;
 
     private const OPERATION_LATEST = 'latest';
+
+    private const CACHE_LATEST_REPOSITORY = 'latest_repository';
 
     private const OPERATION_PROJECT = 'project';
 
@@ -259,28 +262,57 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
         }
 
         [$requestsByRepository, $repositories, $unresolved] = $this->groupRequestsByRepository($requests);
-        $versions = [];
-        $failures = [];
+        $entries = [];
+        foreach ($repositories as $key => $repository) {
+            $entries[$key] = $this->latestRepositorySpec($repository['key']);
+        }
 
-        if ($repositories !== []) {
-            ksort($repositories);
-            $payload = $this->sourceCache->swr(
+        $knownVersions = [];
+        $knownRepositories = [];
+        foreach ($this->sourceCache->peekMany($entries) as $key => $entry) {
+            if (!$entry['fresh']) {
+                continue;
+            }
+
+            $knownRepositories[$key] = $requestsByRepository[$key];
+            if (is_array($entry['data'])) {
+                $knownVersions[$key] = $entry['data'];
+            }
+            unset($repositories[$key], $requestsByRepository[$key]);
+        }
+
+        $result = new LatestVersionLookupResult(unresolvedKeys: $unresolved);
+        $result = $result->merge($this->distributeLatestPayload($knownRepositories, ['versions' => $knownVersions]));
+        if ($repositories === []) {
+            return $result;
+        }
+
+        ksort($repositories);
+        try {
+            // Do not re-cache reused rows as part of a new batch; their
+            // remaining freshness must not be extended by a different selection.
+            $payload = $this->sourceCache->latestForAction(
                 $this->spec(self::OPERATION_LATEST, [
                     'repositories' => array_values($repositories),
                 ]),
-                CacheProfile::InstalledLatest,
             );
-            $result = $this->distributeLatestPayload($requestsByRepository, $payload);
-            $versions = $result->versions();
-            $unresolved = array_merge($unresolved, $result->unresolvedKeys());
-            $failures = $result->failures();
+        } catch (Throwable $exception) {
+            if ($knownRepositories === []) {
+                throw $exception;
+            }
+
+            return $result->merge(LatestVersionLookupResult::failed(
+                array_merge(...array_values($requestsByRepository)),
+                'Latest-version check unavailable.',
+            ));
         }
 
-        return new LatestVersionLookupResult(
-            versionsByKey: $versions,
-            unresolvedKeys: $unresolved,
-            failuresByKey: $failures,
-        );
+        return $result->merge($this->distributeLatestPayload($requestsByRepository, $payload));
+    }
+
+    private function latestRepositorySpec(string $key): SourceFetchSpec
+    {
+        return $this->spec(self::CACHE_LATEST_REPOSITORY, ['repository' => $key]);
     }
 
     /**
@@ -320,7 +352,10 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
         $spec = $this->spec(self::OPERATION_LATEST, [
             'repositories' => array_values($repositories),
         ]);
-        $peeked = $this->sourceCache->swrDeferred($spec, CacheProfile::InstalledLatest);
+        $peeked = $this->sourceCache->peekLatest($spec);
+        if ($peeked['failed']) {
+            return LatestVersionLookupResult::failed($requests, 'Latest-version check unavailable.');
+        }
 
         if ($peeked['pending']) {
             $pendingKeys = array_map(
@@ -385,7 +420,7 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
         $unresolvedRepositories = is_array($payload) && is_array($payload['unresolved'] ?? null)
             ? array_fill_keys($payload['unresolved'], true)
             : [];
-        $failuresByKey = is_array($payload) && is_array($payload['failures'] ?? null)
+        $failuresByCanonicalKey = is_array($payload) && is_array($payload['failures'] ?? null)
             ? $payload['failures']
             : [];
         $versions = [];
@@ -393,11 +428,14 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
         $failures = [];
 
         foreach ($requestsByRepository as $repositoryKey => $repositoryRequests) {
+            // The worker keys failures by canonical repo name, but an
+            // installed entry can retain the provider's original casing.
+            $failure = $failuresByCanonicalKey[$this->getKey()->value.':'.$repositoryKey] ?? null;
             foreach ($repositoryRequests as $request) {
                 if (is_array($versionsByRepository[$repositoryKey] ?? null)) {
                     $versions[$request->key()] = $versionsByRepository[$repositoryKey];
-                } elseif (is_string($failuresByKey[$request->key()] ?? null) && $failuresByKey[$request->key()] !== '') {
-                    $failures[$request->key()] = $failuresByKey[$request->key()];
+                } elseif (is_string($failure) && $failure !== '') {
+                    $failures[$request->key()] = $failure;
                 } elseif (isset($unresolvedRepositories[$repositoryKey]) || !isset($versionsByRepository[$repositoryKey])) {
                     $unresolved[] = $request->key();
                 }
@@ -475,11 +513,12 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
      * concurrent fallback the same way latest-release REST lookup already does.
      *
      * @param array<int, string> $projectIds
-     * @return array<string, array<string, mixed>>
+     * @return array<string, array<string, mixed>|null> null marks a confirmed 404; failed ids are left out
      */
     protected function fetchProjectsByIdsWithPool(array $projectIds, ?float $timeoutSeconds = null): array
     {
         $repositories = [];
+        $keysByProject = [];
 
         foreach ($projectIds as $projectId) {
             $projectId = (string) $projectId;
@@ -490,7 +529,9 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
             }
 
             [$owner, $name] = array_map('strtolower', $repo);
-            $repositories[$projectId] = ['owner' => $owner, 'name' => $name];
+            $repositoryKey = $owner.'/'.$name;
+            $keysByProject[$projectId] = $repositoryKey;
+            $repositories[$repositoryKey] = ['owner' => $owner, 'name' => $name];
         }
 
         if ($repositories === []) {
@@ -551,8 +592,14 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
                 try {
                     $response = $responses[$alias] ?? null;
 
+                    if ($response instanceof Response && $response->status() === 404) {
+                        $resolved[$repositoryKey] = null;
+
+                        continue;
+                    }
+
                     if (!$response instanceof Response || !$response->successful()) {
-                        throw new Exception("GitHub repository [$repositoryKey] was not found.");
+                        throw new Exception("GitHub repository [$repositoryKey] could not be loaded.");
                     }
 
                     $payload = $response->json();
@@ -568,7 +615,15 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
             }
         }
 
-        return $resolved;
+        // Callers index project metadata by the original requested ID.
+        $projects = [];
+        foreach ($keysByProject as $projectId => $repositoryKey) {
+            if (array_key_exists($repositoryKey, $resolved)) {
+                $projects[$projectId] = $resolved[$repositoryKey];
+            }
+        }
+
+        return $projects;
     }
 
     /**
@@ -609,6 +664,18 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
                 $unresolved[] = $repositoryKey;
             }
         }
+
+        $entries = [];
+        $failures = $resolved->failures();
+        foreach (array_keys($repositories) as $repositoryKey) {
+            if (!isset($failures[$this->getKey()->value.':'.$repositoryKey])) {
+                $entries[] = [
+                    'spec' => $this->latestRepositorySpec($repositoryKey),
+                    'data' => $versions[$repositoryKey] ?? null,
+                ];
+            }
+        }
+        $this->sourceCache->primeMany($entries, CacheProfile::InstalledLatest);
 
         $result = ['versions' => $versions, 'unresolved' => $unresolved];
 
@@ -711,7 +778,14 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
     protected function normalizeVersion(array $release): ?array
     {
         $assets = collect($release['assets'] ?? [])
-            ->filter(fn ($asset) => is_array($asset) && str_ends_with(strtolower($asset['name'] ?? ''), '.jar'))
+            ->filter(fn ($asset) => is_array($asset)
+                && is_string($asset['name'] ?? null)
+                && str_ends_with(strtolower($asset['name']), '.jar')
+                && is_string($asset['browser_download_url'] ?? null)
+                && $asset['browser_download_url'] !== ''
+                // GitHub can leave a zero-byte "starter" asset after a failed upload.
+                && ($asset['state'] ?? 'uploaded') === 'uploaded'
+                && (!is_int($asset['size'] ?? null) || $asset['size'] > 0))
             ->values();
 
         if ($assets->isEmpty()) {
@@ -729,7 +803,8 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
             return [
                 'primary' => $index === 0,
                 'filename' => $asset['name'] ?? '',
-                'url' => $asset['browser_download_url'] ?? null,
+                'url' => $asset['browser_download_url'],
+                'size' => $asset['size'] ?? null,
                 'hashes' => $hashes,
             ];
         })->values()->all();
@@ -787,10 +862,10 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
                         'query' => $query,
                         'variables' => $variables,
                     ])
-                    ->json();
+                    ->object();
 
-                if (!is_array($response) || !is_array($response['data'] ?? null)) {
-                    $message = is_array($response) ? ($response['errors'][0]['message'] ?? null) : null;
+                if (!($response->data ?? null) instanceof stdClass) {
+                    $message = $response->errors[0]->message ?? null;
 
                     throw new Exception(is_string($message) ? $message : 'Invalid GitHub GraphQL response');
                 }
@@ -804,7 +879,7 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
                 continue;
             }
 
-            $errorsByAlias = $this->graphQlErrorsByAlias($response['errors'] ?? []);
+            $errorsByAlias = $this->graphQlErrorsByAlias(is_array($response->errors ?? null) ? $response->errors : []);
 
             foreach ($aliases as $alias => $repositoryKey) {
                 if (isset($errorsByAlias[$alias])) {
@@ -813,14 +888,26 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
                     continue;
                 }
 
-                $repository = $response['data'][$alias] ?? null;
-                if (!is_array($repository)) {
+                $data = $response->data;
+                if (property_exists($data, $alias) && $data->{$alias} === null) {
                     $this->recordUnresolved($unresolved, $requestsByRepository[$repositoryKey]);
 
                     continue;
                 }
 
-                $version = $this->latestNormalizedGraphQlVersion($repository);
+                $repository = $data->{$alias} ?? null;
+                $nodes = $repository->releases->nodes ?? null;
+                if (!$repository instanceof stdClass || !is_array($nodes)) {
+                    $this->recordFailure(
+                        $failures,
+                        $requestsByRepository[$repositoryKey],
+                        "Invalid GitHub GraphQL release list for repository $repositoryKey",
+                    );
+
+                    continue;
+                }
+
+                $version = $this->latestNormalizedGraphQlVersion($nodes);
                 if ($version === null) {
                     $this->recordUnresolved($unresolved, $requestsByRepository[$repositoryKey]);
 
@@ -917,12 +1004,7 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
                         throw new Exception("GitHub releases lookup failed for repository $repositoryKey");
                     }
 
-                    $payload = $response->json();
-                    if (!is_array($payload)) {
-                        throw new Exception("Invalid GitHub releases response for repository $repositoryKey");
-                    }
-
-                    $version = $this->latestNormalizedRestVersion($payload);
+                    $version = $this->latestNormalizedRestVersion($this->releaseListPayload($response));
                 } catch (Throwable $exception) {
                     report($exception);
                     $this->recordFailure($failures, $requestsByRepository[$repositoryKey], $exception->getMessage());
@@ -999,6 +1081,7 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
                                 name
                                 downloadUrl
                                 downloadCount
+                                size
                                 digest
                             }
                         }
@@ -1023,13 +1106,13 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
         $messages = [];
 
         foreach ($errors as $error) {
-            if (!is_array($error)) {
+            if (!$error instanceof stdClass) {
                 continue;
             }
 
-            $alias = $error['path'][0] ?? null;
+            $alias = $error->path[0] ?? null;
             if (is_string($alias)) {
-                $messages[$alias] = (string) ($error['message'] ?? 'GitHub GraphQL lookup failed');
+                $messages[$alias] = (string) ($error->message ?? 'GitHub GraphQL lookup failed');
             }
         }
 
@@ -1037,39 +1120,40 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
     }
 
     /**
-     * @param array<string, mixed> $repository
+     * @param  array<int, mixed>  $nodes
      * @return array<string, mixed>|null
      */
-    protected function latestNormalizedGraphQlVersion(array $repository): ?array
+    protected function latestNormalizedGraphQlVersion(array $nodes): ?array
     {
-        foreach ($repository['releases']['nodes'] ?? [] as $release) {
-            if (!is_array($release) || ($release['isDraft'] ?? false)) {
+        foreach ($nodes as $release) {
+            if (!$release instanceof stdClass || ($release->isDraft ?? false)) {
                 continue;
             }
 
             $assets = [];
-            foreach ($release['releaseAssets']['nodes'] ?? [] as $asset) {
-                if (!is_array($asset)) {
+            foreach ($release->releaseAssets->nodes ?? [] as $asset) {
+                if (!$asset instanceof stdClass) {
                     continue;
                 }
 
                 $assets[] = [
-                    'name' => $asset['name'] ?? '',
-                    'browser_download_url' => $asset['downloadUrl'] ?? null,
-                    'download_count' => $asset['downloadCount'] ?? 0,
-                    'digest' => $asset['digest'] ?? null,
+                    'name' => $asset->name ?? '',
+                    'browser_download_url' => $asset->downloadUrl ?? null,
+                    'download_count' => $asset->downloadCount ?? 0,
+                    'size' => $asset->size ?? null,
+                    'digest' => $asset->digest ?? null,
                 ];
             }
 
             $normalized = $this->normalizeVersion([
-                'id' => $release['databaseId'] ?? '',
-                'tag_name' => $release['tagName'] ?? '',
-                'name' => $release['name'] ?? '',
-                'body' => $release['description'] ?? null,
-                'draft' => $release['isDraft'] ?? false,
-                'prerelease' => $release['isPrerelease'] ?? false,
-                'created_at' => $release['createdAt'] ?? null,
-                'published_at' => $release['publishedAt'] ?? null,
+                'id' => $release->databaseId ?? '',
+                'tag_name' => $release->tagName ?? '',
+                'name' => $release->name ?? '',
+                'body' => $release->description ?? null,
+                'draft' => $release->isDraft ?? false,
+                'prerelease' => $release->isPrerelease ?? false,
+                'created_at' => $release->createdAt ?? null,
+                'published_at' => $release->publishedAt ?? null,
                 'assets' => $assets,
             ]);
 
@@ -1186,14 +1270,21 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
             ->timeout($timeoutSeconds)
             ->connectTimeout(min(1.0, $timeoutSeconds))
             ->throw()
-            ->get(self::BASE_URL.$path, $query)
-            ->json();
+            ->get(self::BASE_URL.$path, $query);
 
-        if (!is_array($response)) {
-            throw new Exception("Invalid GitHub response for [$path].");
+        return $this->releaseListPayload($response);
+    }
+
+    /** @return array<int, mixed> */
+    private function releaseListPayload(Response $response): array
+    {
+        $releases = $response->json();
+        // Associative decoding makes empty and numeric-keyed objects look like lists.
+        if (!is_array($releases) || !array_is_list($releases) || !str_starts_with(ltrim($response->body()), '[')) {
+            throw new Exception('Invalid GitHub response: expected a release list.');
         }
 
-        return $response;
+        return $releases;
     }
 
     protected function remainingTimeout(float $deadline): float

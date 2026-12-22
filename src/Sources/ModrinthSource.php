@@ -3,11 +3,14 @@
 namespace Kazaminosuke\ModManager\Sources;
 
 use App\Models\Server;
+use DateTimeImmutable;
+use DateTimeZone;
 use Exception;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Cache;
 use Kazaminosuke\ModManager\Contracts\AuthoritativeBatchProjectSourceInterface;
 use Kazaminosuke\ModManager\Contracts\BatchLatestVersionSourceInterface;
+use Kazaminosuke\ModManager\Contracts\PluginVersionHistoryInterface;
 use Kazaminosuke\ModManager\Contracts\ProjectMetadataPeekManyInterface;
 use Kazaminosuke\ModManager\Contracts\ProjectSourceInterface;
 use Kazaminosuke\ModManager\Contracts\SourceFetchAuthoritativeInterface;
@@ -15,12 +18,14 @@ use Kazaminosuke\ModManager\Contracts\SourceFetchHandlerInterface;
 use Kazaminosuke\ModManager\Enums\MinecraftLoader;
 use Kazaminosuke\ModManager\Enums\ProjectSourceKey;
 use Kazaminosuke\ModManager\Enums\ProjectType;
+use Kazaminosuke\ModManager\Exceptions\PartialSourceFetchException;
 use Kazaminosuke\ModManager\Support\CachedProjectMetadata;
 use Kazaminosuke\ModManager\Support\CachedSearchOperations;
 use Kazaminosuke\ModManager\Support\CacheProfile;
 use Kazaminosuke\ModManager\Support\CatalogFields;
 use Kazaminosuke\ModManager\Support\LatestVersionLookupRequest;
 use Kazaminosuke\ModManager\Support\LatestVersionLookupResult;
+use Kazaminosuke\ModManager\Support\LoaderCompatibility;
 use Kazaminosuke\ModManager\Support\MinecraftVersionResolver;
 use Kazaminosuke\ModManager\Support\Modpacks\ModpackFileSelector;
 use Kazaminosuke\ModManager\Support\Modpacks\ModpackLoader;
@@ -29,13 +34,15 @@ use Kazaminosuke\ModManager\Support\SourceFetchSpec;
 use Kazaminosuke\ModManager\Support\UpstreamHttp;
 use Throwable;
 
-class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchLatestVersionSourceInterface, ProjectMetadataPeekManyInterface, ProjectSourceInterface, SourceFetchAuthoritativeInterface, SourceFetchHandlerInterface
+class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchLatestVersionSourceInterface, PluginVersionHistoryInterface, ProjectMetadataPeekManyInterface, ProjectSourceInterface, SourceFetchAuthoritativeInterface, SourceFetchHandlerInterface
 {
     protected const BASE_URL = 'https://api.modrinth.com/v2';
 
     private const OPERATION_HASH_MATCH = 'hash_match';
 
     private const OPERATION_LATEST = 'latest';
+
+    private const CACHE_LATEST_HASH = 'latest_hash';
 
     private const OPERATION_PROJECT = 'project';
 
@@ -127,7 +134,7 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
 
     /**
      * @param array<string, mixed> $filters
-     * @return array{hits: array<int, array<string, mixed>>, total_hits: int}
+     * @return array{hits: array<int, array<string, mixed>>, total_hits: int, error?: bool}
      */
     public function search(Server $server, ProjectType $type, int $page = 1, ?string $search = null, array $filters = []): array
     {
@@ -138,15 +145,19 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
      * Modpack catalog. A missing loader still returns packs for the server's
      * Minecraft version; it does not use the mod/plugin facet.
      *
-     * @return array{hits: array<int, array<string, mixed>>, total_hits: int}
+     * @return array{hits: array<int, array<string, mixed>>, total_hits: int, error: bool}
      */
-    public function searchModpacks(Server $server, int $page = 1, ?string $search = null, bool $constrainToServer = true): array
-    {
-        $result = $this->cachedSearch->search($this->buildModpackSearchSpec($server, $page, $search, $constrainToServer));
-
-        return is_array($result) && is_array($result['hits'] ?? null)
-            ? ['hits' => $result['hits'], 'total_hits' => (int) ($result['total_hits'] ?? 0)]
-            : ['hits' => [], 'total_hits' => 0];
+    public function searchModpacks(
+        Server $server,
+        int $page = 1,
+        ?string $search = null,
+        bool $constrainToServer = true,
+        ?string $minecraft = null,
+        ?string $loader = null,
+    ): array {
+        return $this->cachedSearch->searchWithStatus(
+            $this->buildModpackSearchSpec($server, $page, $search, $constrainToServer, $minecraft, $loader),
+        );
     }
 
     /**
@@ -184,7 +195,7 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
      * Server creation does not have a loader yet, and an explicit version
      * must stay the version the operator chose.
      *
-     * @return list<array{id: string, label: string, minecraft: ?string, loader: ?string}>
+     * @return list<array{id: string, label: string, version_number: string, version_type: ?string, downloads: ?int, date_published: ?string, featured: bool, minecraft: ?string, loader: ?string}>
      */
     public function listModpackVersions(string $projectId): array
     {
@@ -193,31 +204,32 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
             return [];
         }
 
-        $versions = $this->http(15.0)
+        $response = $this->http(15.0)
             ->throw()
-            ->get(self::BASE_URL."/project/{$projectId}/version", ['include_changelog' => 'false'])
-            ->json();
+            ->get(self::BASE_URL."/project/{$projectId}/version", ['include_changelog' => 'false']);
+        $versions = $response->json();
 
-        if (!is_array($versions)) {
-            return [];
+        if (!is_array($versions) || !array_is_list($versions)
+            || ($versions === [] && !is_array($response->object()))) {
+            throw new Exception('Invalid Modrinth modpack version list.');
         }
 
         $choices = [];
-        foreach (array_slice($versions, 0, 25) as $version) {
+        foreach ($versions as $version) {
             if (!is_array($version)) {
                 continue;
             }
 
-            $id = trim((string) ($version['id'] ?? ''));
-            $number = trim((string) ($version['version_number'] ?? ''));
-            if ($id === '' || $number === '') {
+            $id = is_string($version['id'] ?? null) ? trim($version['id']) : '';
+            $number = is_string($version['version_number'] ?? null) ? trim($version['version_number']) : '';
+            if (preg_match('/^[A-Za-z0-9]+$/D', $id) !== 1 || $number === '') {
                 continue;
             }
 
             $gameVersions = is_array($version['game_versions'] ?? null) ? $version['game_versions'] : [];
             $loaders = is_array($version['loaders'] ?? null) ? $version['loaders'] : [];
-            $minecraft = count($gameVersions) === 1 ? trim((string) $gameVersions[0]) : null;
-            $loader = count($loaders) === 1 ? ModpackLoader::normalize($loaders[0]) : null;
+            $minecraft = count($gameVersions) === 1 && is_string($gameVersions[0] ?? null) ? trim($gameVersions[0]) : null;
+            $loader = count($loaders) === 1 && is_string($loaders[0] ?? null) ? ModpackLoader::normalize($loaders[0]) : null;
             $label = $number;
             if ($minecraft !== null && $minecraft !== '') {
                 $label .= ' · '.$minecraft;
@@ -229,9 +241,22 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
             $choices[] = [
                 'id' => $id,
                 'label' => $label,
+                'version_number' => $number,
+                'version_type' => is_string($version['version_type'] ?? null) ? $version['version_type'] : null,
+                'downloads' => isset($version['downloads']) && is_numeric($version['downloads']) ? (int) $version['downloads'] : null,
+                'date_published' => is_string($version['date_published'] ?? null) ? $version['date_published'] : null,
+                'featured' => (bool) ($version['featured'] ?? false),
                 'minecraft' => $minecraft !== '' ? $minecraft : null,
                 'loader' => $loader,
             ];
+
+            if (count($choices) === 25) {
+                break;
+            }
+        }
+
+        if ($versions !== [] && $choices === []) {
+            throw new Exception('Modrinth modpack version list contained no valid releases.');
         }
 
         return $choices;
@@ -277,15 +302,7 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
     /** @return array<string, string> */
     public function catalogVersionOptions(): array
     {
-        try {
-            $versions = Cache::remember(
-                'pelican-mod-manager:modrinth-catalog-game-versions',
-                now()->addDay(),
-                fn (): array => $this->metadata('/tag/game_version'),
-            );
-        } catch (Throwable) {
-            return [];
-        }
+        $versions = $this->catalogMetadata('game-versions', '/tag/game_version');
 
         $options = [];
         foreach ($versions as $version) {
@@ -309,15 +326,7 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
             return [];
         }
 
-        try {
-            $loaders = Cache::remember(
-                'pelican-mod-manager:modrinth-catalog-loaders',
-                now()->addDay(),
-                fn (): array => $this->metadata('/tag/loader'),
-            );
-        } catch (Throwable) {
-            return [];
-        }
+        $loaders = $this->catalogMetadata('loaders', '/tag/loader');
 
         $pluginPlatforms = ['bungeecord', 'geyser', 'velocity', 'waterfall'];
         $pluginLoaders = ['bukkit', 'folia', 'paper', 'purpur', 'spigot', 'sponge'];
@@ -354,15 +363,7 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
         $metadataProjectType = in_array($type, [ProjectType::Plugin, ProjectType::Datapack], true)
             ? ProjectType::Mod->value
             : $type->value;
-        try {
-            $categories = Cache::remember(
-                'pelican-mod-manager:modrinth-catalog-categories',
-                now()->addDay(),
-                fn (): array => $this->metadata('/tag/category'),
-            );
-        } catch (Throwable) {
-            return [];
-        }
+        $categories = $this->catalogMetadata('categories', '/tag/category');
 
         $groups = [];
         foreach ($categories as $category) {
@@ -383,15 +384,7 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
     /** @return array<string, string> */
     public function catalogLicenseOptions(): array
     {
-        try {
-            $licenses = Cache::remember(
-                'pelican-mod-manager:modrinth-catalog-licenses',
-                now()->addDay(),
-                fn (): array => $this->metadata('/tag/license'),
-            );
-        } catch (Throwable) {
-            return [];
-        }
+        $licenses = $this->catalogMetadata('licenses', '/tag/license');
 
         $options = [];
         foreach ($licenses as $license) {
@@ -430,12 +423,6 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
     private function buildSearchSpec(Server $server, ProjectType $type, int $page, ?string $search, array $filters): ?SourceFetchSpec
     {
         $minecraftLoader = $type->getLoaderSlug($server);
-        // Modrinth models plugins and datapacks as mod projects with a
-        // platform category. `project_type:plugin/datapack` is not a valid
-        // primary project-type facet and is silently ignored by the API.
-        $projectType = in_array($type, [ProjectType::Plugin, ProjectType::Datapack], true)
-            ? ProjectType::Mod->value
-            : $type->value;
         $rawVersions = array_key_exists('versions', $filters) ? $filters['versions'] : ($filters['version'] ?? []);
         $disableVersionFilter = CatalogFields::disablesVersionFilter($rawVersions);
         $requestedVersions = $disableVersionFilter ? [] : $this->versionFilterValues($rawVersions);
@@ -452,25 +439,31 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
         if ($type === ProjectType::ResourcePack) {
             $facetGroups = [
                 array_map(static fn (string $version): string => "versions:$version", $versionFacetValues),
-                ["project_type:{$projectType}"],
-            ];
-        } elseif ($type === ProjectType::Datapack) {
-            $facetGroups = [
-                ['categories:datapack'],
-                array_map(static fn (string $version): string => "versions:$version", $versionFacetValues),
-                ["project_type:{$projectType}"],
+                ["project_type:{$type->value}"],
             ];
         } else {
-            if (!$minecraftLoader && $selectedLoaders === [] && $selectedPlatforms === []) {
+            $compatibility = match ($type) {
+                ProjectType::Datapack => ['datapack'],
+                default => $selectedLoaders !== [] || $selectedPlatforms !== []
+                    ? array_values(array_unique([...$selectedLoaders, ...$selectedPlatforms]))
+                    : $this->compatibleLoaders($type, $minecraftLoader),
+            };
+            if ($compatibility === []) {
                 return null;
             }
 
-            $selectedCompatibility = [...$selectedLoaders, ...$selectedPlatforms];
             $facetGroups = [
-                array_map(static fn (string $loader): string => "categories:$loader", $selectedCompatibility !== [] ? $selectedCompatibility : [$minecraftLoader]),
+                array_map(static fn (string $loader): string => "categories:$loader", $compatibility),
                 array_map(static fn (string $version): string => "versions:$version", $versionFacetValues),
-                ["project_type:{$projectType}"],
             ];
+
+            // Provider platform categories are the project discriminator for
+            // plugins/datapacks. The v2 search index's project_type:mod
+            // excludes most compatible results, even when their v2 response
+            // represents the project as a mod.
+            if ($type === ProjectType::Mod) {
+                $facetGroups[] = ['project_type:mod'];
+            }
         }
 
         // An unresolved server version is still a valid catalog query. Do not
@@ -526,13 +519,18 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
         foreach (['downloads', 'follows'] as $numericFacet) {
             $minimum = filter_var($filters['min_'.$numericFacet] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
             if ($minimum !== false && $minimum !== null) {
-                $facetGroups[] = ["$numericFacet:>=$minimum"];
+                $facetGroups[] = ["$numericFacet>=$minimum"];
             }
         }
         foreach (['created_timestamp' => 'created_after', 'modified_timestamp' => 'updated_after'] as $facet => $filterKey) {
             $date = trim((string) ($filters[$filterKey] ?? ''));
-            if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $date) === 1) {
-                $facetGroups[] = ["$facet:>={$date}T00:00:00Z"];
+            if (preg_match('/^\d{4}-\d{2}-\d{2}$/D', $date) !== 1) {
+                continue;
+            }
+            $start = DateTimeImmutable::createFromFormat('!Y-m-d', $date, new DateTimeZone('UTC'));
+            if ($start !== false && $start->format('Y-m-d') === $date) {
+                // Modrinth compares these facets as Unix seconds, not ISO dates.
+                $facetGroups[] = [$facet.'>='.$start->getTimestamp()];
             }
         }
 
@@ -545,26 +543,25 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
                 : 'downloads',
         ];
 
-        if ($search) {
+        $search = trim((string) $search);
+        if ($search !== '') {
             $data['query'] = $search;
         }
 
         return $this->spec(self::OPERATION_SEARCH, ['query' => $data]);
     }
 
-    private function buildModpackSearchSpec(Server $server, int $page, ?string $search, bool $constrainToServer = true): SourceFetchSpec
+    private function buildModpackSearchSpec(Server $server, int $page, ?string $search, bool $constrainToServer, ?string $minecraft, ?string $loader): SourceFetchSpec
     {
         $page = max(1, $page);
         $facetGroups = [['project_type:modpack']];
-        if ($constrainToServer) {
-            $version = MinecraftVersionResolver::resolve($server);
-            if ($version !== null) {
-                $facetGroups[] = ["versions:{$version}"];
-            }
-            $loader = MinecraftLoader::fromServer($server)?->value;
-            if (in_array($loader, ['fabric', 'forge', 'neoforge', 'quilt'], true)) {
-                $facetGroups[] = ["categories:{$loader}"];
-            }
+        $minecraft ??= $constrainToServer ? MinecraftVersionResolver::resolve($server) : null;
+        if ($minecraft !== null) {
+            $facetGroups[] = ["versions:{$minecraft}"];
+        }
+        $loader ??= $constrainToServer ? MinecraftLoader::fromServer($server)?->value : null;
+        if (in_array($loader, ['fabric', 'forge', 'neoforge', 'quilt'], true)) {
+            $facetGroups[] = ["categories:{$loader}"];
         }
 
         $data = [
@@ -586,10 +583,16 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
     {
         $values = is_array($value) ? $value : [$value];
 
-        return array_values(array_unique(array_filter(array_map(
+        $values = array_values(array_unique(array_filter(array_map(
             static fn (mixed $item): string => is_scalar($item) ? trim((string) $item) : '',
             $values,
         ))));
+
+        // These selections are sets: clicking the same checkboxes in a
+        // different order must build the same search specification.
+        sort($values, SORT_STRING);
+
+        return $values;
     }
 
     /** @return array<int, string> */
@@ -619,11 +622,40 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
     }
 
     /** @return array<int, mixed> */
-    private function metadata(string $path): array
+    private function catalogMetadata(string $key, string $path): array
     {
-        $payload = $this->http(10.0)->throw()->get(self::BASE_URL.$path)->json();
+        $key = 'pelican-mod-manager:modrinth-catalog-'.$key;
+        $retryKey = $key.':retry-delayed';
 
-        return is_array($payload) ? $payload : [];
+        try {
+            $cached = Cache::get($key);
+            if (is_array($cached)) {
+                return $cached;
+            }
+            if (Cache::has($retryKey)) {
+                return [];
+            }
+
+            try {
+                $response = $this->http(10.0)->get(self::BASE_URL.$path)->throw();
+                $payload = $response->json();
+                if (!is_array($payload) || !str_starts_with(ltrim($response->body()), '[')) {
+                    throw new \UnexpectedValueException('Expected a catalog metadata list.');
+                }
+            } catch (Throwable) {
+                // One unavailable endpoint must not stall each filter
+                // field (including another request rendering the same form).
+                Cache::put($retryKey, true, 10);
+
+                return [];
+            }
+
+            Cache::put($key, $payload, now()->addDay());
+
+            return $payload;
+        } catch (Throwable) {
+            return [];
+        }
     }
 
     private function metadataLabel(string $slug): string
@@ -738,7 +770,64 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
         return is_array($versions) ? $versions : [];
     }
 
-    private function versionsSpec(string $projectId, Server $server, ProjectType $type): ?SourceFetchSpec
+    public function getPluginVersionsAcrossMinecraftReleases(string $projectId, Server $server): array
+    {
+        $spec = $this->versionsSpec($projectId, $server, ProjectType::Plugin, manualPluginSelection: true);
+        $versions = $spec !== null ? $this->sourceCache->swrForAction($spec, CacheProfile::InstalledLatest) : [];
+
+        return is_array($versions) ? $versions : [];
+    }
+
+    /** @return list<string> */
+    private function compatibleLoaders(ProjectType $type, ?string $loader): array
+    {
+        // Quilt also loads Fabric mods, Paper/Purpur Spigot and Bukkit
+        // plugins, and Waterfall BungeeCord plugins. LoaderCompatibility
+        // keeps the warning for builds that only list the compatible one.
+        return LoaderCompatibility::accepted($type, $loader);
+    }
+
+    /** @return array{loader?: string, loaders?: list<string>} */
+    private function loaderArguments(ProjectType $type, ?string $loader): array
+    {
+        $loaders = $this->compatibleLoaders($type, $loader);
+
+        // Keep existing single-loader cache keys and queued jobs intact.
+        // Do not reuse a cached Purpur-only miss for the expanded query.
+        return match (count($loaders)) {
+            0 => [],
+            1 => ['loader' => $loaders[0]],
+            default => ['loaders' => $loaders],
+        };
+    }
+
+    /** @return array<int, string> */
+    private function requestLoaders(SourceFetchSpec $spec): array
+    {
+        if (isset($spec->arguments['loaders'])) {
+            return $this->stringListArgument($spec, 'loaders');
+        }
+
+        return isset($spec->arguments['loader']) ? [$this->stringArgument($spec, 'loader')] : [];
+    }
+
+    /** @param array<int, string> $loaders */
+    private function matchesLoader(mixed $version, array $loaders): bool
+    {
+        if (!is_array($version) || !is_array($version['loaders'] ?? null)) {
+            return false;
+        }
+
+        foreach ($loaders as $loader) {
+            if (in_array($loader, $version['loaders'], true)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function versionsSpec(string $projectId, Server $server, ProjectType $type, bool $manualPluginSelection = false): ?SourceFetchSpec
     {
         $minecraftLoader = $type->getLoaderSlug($server);
 
@@ -747,15 +836,18 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
         }
 
         $minecraftVersion = MinecraftVersionResolver::resolve($server);
-        $arguments = [
-            'project_id' => $projectId,
-            'game_version' => $minecraftVersion,
-        ];
-        if ($minecraftLoader !== null) {
-            $arguments['loader'] = $minecraftLoader;
+        if ($minecraftVersion === null || $minecraftVersion === '') {
+            return null;
         }
 
-        return $this->spec(self::OPERATION_VERSIONS, $arguments);
+        $arguments = ['project_id' => $projectId];
+        if ($manualPluginSelection) {
+            $arguments['manual_plugin_selection'] = true;
+        } else {
+            $arguments['game_version'] = $minecraftVersion;
+        }
+
+        return $this->spec(self::OPERATION_VERSIONS, $arguments + $this->loaderArguments($type, $minecraftLoader));
     }
 
     /**
@@ -788,12 +880,9 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
         if ($hashesByKey === []) {
             $result = new LatestVersionLookupResult(unresolvedKeys: $unresolvedRequests);
         } else {
-            $spec = $this->spec(self::OPERATION_LATEST, [
-                'hashes_by_key' => $hashesByKey,
-                'game_version' => $minecraftVersion,
-                ...($minecraftLoader !== null ? ['loader' => $minecraftLoader] : []),
-            ]);
-            $cachedResult = $this->sourceCache->swr($spec, CacheProfile::InstalledLatest);
+            $spec = $this->spec(self::OPERATION_LATEST, ['hashes_by_key' => $hashesByKey]
+                + $this->latestUpdateScope($minecraftVersion, $type, $minecraftLoader));
+            $cachedResult = $this->sourceCache->latestForAction($spec);
             $result = $cachedResult instanceof LatestVersionLookupResult
                 ? $cachedResult
                 : $this->emptyLatestVersionResult($spec);
@@ -849,22 +938,70 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
             return new LatestVersionLookupResult(unresolvedKeys: $unresolvedRequests);
         }
 
-        $spec = $this->spec(self::OPERATION_LATEST, [
-            'hashes_by_key' => $hashesByKey,
-            'game_version' => $minecraftVersion,
-            ...($minecraftLoader !== null ? ['loader' => $minecraftLoader] : []),
-        ]);
-        $peeked = $this->sourceCache->swrDeferred($spec, CacheProfile::InstalledLatest);
+        $compatibility = $this->latestUpdateScope($minecraftVersion, $type, $minecraftLoader);
+        $entries = [];
+        foreach ($hashesByKey as $key => $hash) {
+            $entries[$key] = $this->latestHashCacheEntry($compatibility, $key, $hash);
+        }
+
+        // The batch is just the transport unit. A change to one installed
+        // hash must not make the other projects on the page cold again.
+        $versions = [];
+        $failures = [];
+        foreach ($this->sourceCache->peekMany($entries) as $key => $entry) {
+            if ($entry['retry_delayed']) {
+                unset($hashesByKey[$key]);
+                $failures[$key] = 'Latest-version check unavailable.';
+
+                continue;
+            }
+            if (!$entry['fresh']) {
+                continue;
+            }
+            unset($hashesByKey[$key]);
+            if (is_array($entry['data'])) {
+                $versions[$key] = $entry['data'];
+            } else {
+                $unresolvedRequests[] = $key;
+            }
+        }
+        $known = new LatestVersionLookupResult(versionsByKey: $versions, unresolvedKeys: $unresolvedRequests, failuresByKey: $failures);
+        if ($hashesByKey === []) {
+            return $known;
+        }
+
+        $spec = $this->spec(self::OPERATION_LATEST, ['hashes_by_key' => $hashesByKey] + $compatibility);
+        $peeked = $this->sourceCache->peekLatest($spec);
+        if ($peeked['failed']) {
+            return $known->merge(new LatestVersionLookupResult(failuresByKey: array_fill_keys(
+                array_keys($hashesByKey), 'Latest-version check unavailable.',
+            )));
+        }
 
         $result = $peeked['pending']
             ? new LatestVersionLookupResult(pendingKeys: array_keys($hashesByKey))
             : ($peeked['data'] instanceof LatestVersionLookupResult ? $peeked['data'] : $this->emptyLatestVersionResult($spec));
 
-        if ($unresolvedRequests !== []) {
-            $result = $result->merge(new LatestVersionLookupResult(unresolvedKeys: $unresolvedRequests));
-        }
+        return $known->merge($result);
+    }
 
-        return $result;
+    /** @return array<string, mixed> */
+    private function latestUpdateScope(?string $gameVersion, ProjectType $type, ?string $loader): array
+    {
+        return [
+            'game_version' => $gameVersion,
+            // Ignore pre-fix batch and row entries that were not bound to
+            // the installed project.
+            'project_scoped' => true,
+            ...$this->loaderArguments($type, $loader),
+        ];
+    }
+
+    /** @param array<string, mixed> $compatibility */
+    private function latestHashCacheEntry(array $compatibility, string $key, string $hash): SourceFetchSpec
+    {
+        // Read/write only: the worker still refreshes a batch cache operation.
+        return $this->spec(self::CACHE_LATEST_HASH, $compatibility + ['project' => $key, 'hash' => $hash]);
     }
 
     /**
@@ -1189,14 +1326,12 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
                 $responseBytes = strlen($response->body());
             }
 
-            $payload = $response->json();
-            if (!is_array($payload)) {
+            $hits = $response->json('hits');
+            $total = $response->json('total_hits');
+            if (!is_array($hits) || !array_is_list($hits)
+                || ($hits === [] && !is_array($response->object()->hits ?? null))
+                || !is_int($total) || $total < 0) {
                 throw new Exception('Invalid Modrinth search response.');
-            }
-
-            $hits = $payload['hits'] ?? [];
-            if (!is_array($hits)) {
-                throw new Exception('Invalid Modrinth search hits response.');
             }
 
             $normalizedHits = [];
@@ -1208,7 +1343,7 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
 
             return [
                 'hits' => $normalizedHits,
-                'total_hits' => (int) ($payload['total_hits'] ?? 0),
+                'total_hits' => $total,
             ];
         } finally {
             if ($debugTiming) {
@@ -1229,24 +1364,32 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
     private function requestVersions(SourceFetchSpec $spec, float $timeoutSeconds): array
     {
         $projectId = $this->stringArgument($spec, 'project_id');
-        $minecraftVersion = $this->stringArgument($spec, 'game_version');
-        $minecraftLoader = isset($spec->arguments['loader']) && is_string($spec->arguments['loader'])
-            ? $spec->arguments['loader']
-            : null;
-        $query = [
-            'game_versions' => json_encode([$minecraftVersion], JSON_THROW_ON_ERROR),
-            'include_changelog' => 'false',
-        ];
-        if ($minecraftLoader !== null && $minecraftLoader !== '') {
-            $query['loaders'] = json_encode([$minecraftLoader], JSON_THROW_ON_ERROR);
+        $manualPluginSelection = ($spec->arguments['manual_plugin_selection'] ?? false) === true;
+        $loaders = $this->requestLoaders($spec);
+        if ($manualPluginSelection && $loaders === []) {
+            throw new Exception('Missing Modrinth plugin loader.');
         }
-        $versions = $this->http($timeoutSeconds)
+        $query = [];
+        if (!$manualPluginSelection) {
+            $query['game_versions'] = json_encode([$this->stringArgument($spec, 'game_version')], JSON_THROW_ON_ERROR);
+        }
+        $query['include_changelog'] = 'false';
+        if ($loaders !== []) {
+            $query['loaders'] = json_encode($loaders, JSON_THROW_ON_ERROR);
+        }
+        $response = $this->http($timeoutSeconds)
             ->throw()
-            ->get(self::BASE_URL."/project/$projectId/version", $query)
-            ->json();
+            ->get(self::BASE_URL."/project/$projectId/version", $query);
+        $versions = $response->json();
 
-        if (!is_array($versions)) {
+        // Associative decoding collapses {} to []; only a real JSON array
+        // can confirm there are no compatible versions.
+        if (!str_starts_with(ltrim($response->body()), '[') || !is_array($versions) || !array_is_list($versions)) {
             throw new Exception('Invalid Modrinth versions response.');
+        }
+
+        if ($manualPluginSelection || count($loaders) > 1) {
+            $versions = array_values(array_filter($versions, fn (mixed $version): bool => $this->matchesLoader($version, $loaders)));
         }
 
         if (isset($versions[0]['date_published'])) {
@@ -1266,12 +1409,14 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
     private function requestProjects(SourceFetchSpec $spec, float $timeoutSeconds): array
     {
         $projectIds = $this->stringListArgument($spec, 'project_ids');
-        $projects = $this->http($timeoutSeconds)
+        $response = $this->http($timeoutSeconds)
             ->throw()
             ->get(self::BASE_URL.'/projects', [
                 'ids' => json_encode($projectIds, JSON_THROW_ON_ERROR),
-            ])
-            ->json();
+            ]);
+        // Preserve the JSON array/object distinction; an error object is not
+        // an authoritative empty list for the Installed metadata warmer.
+        $projects = json_decode($response->body());
 
         if (!is_array($projects)) {
             throw new Exception('Invalid Modrinth projects response.');
@@ -1279,9 +1424,10 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
 
         $map = [];
         foreach ($projects as $project) {
-            if (!is_array($project) || !is_string($project['id'] ?? null) || $project['id'] === '') {
-                continue;
+            if (!is_object($project) || !is_string($project->id ?? null) || $project->id === '') {
+                throw new Exception('Invalid Modrinth projects response: missing project ID.');
             }
+            $project = (array) $project;
 
             $map[$project['id']] = [
                 'project_id' => $project['id'],
@@ -1312,11 +1458,12 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
             ->get(self::BASE_URL."/project/$projectId")
             ->json();
 
-        if (!is_array($project)) {
-            throw new Exception('Invalid Modrinth project response.');
+        if (!is_array($project) || !is_string($project['id'] ?? null) || trim($project['id']) === '') {
+            throw new Exception('Invalid Modrinth project response: missing project ID.');
         }
 
-        $project['project_id'] = (string) ($project['project_id'] ?? $project['id'] ?? $projectId);
+        // The lookup can be by slug, but the response must identify the project.
+        $project['project_id'] = $project['id'];
         if (!array_key_exists('date_modified', $project)) {
             $project['date_modified'] = $project['updated'] ?? null;
         }
@@ -1355,9 +1502,7 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
     {
         $hashesByKey = $this->stringMapArgument($spec, 'hashes_by_key');
         $minecraftVersion = $this->stringArgument($spec, 'game_version');
-        $minecraftLoader = isset($spec->arguments['loader']) && is_string($spec->arguments['loader'])
-            ? $spec->arguments['loader']
-            : null;
+        $loaders = $this->requestLoaders($spec);
         $requestsByHash = [];
 
         foreach ($hashesByKey as $key => $hash) {
@@ -1372,42 +1517,91 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
             'algorithm' => 'sha512',
             'game_versions' => [$minecraftVersion],
         ];
-        if ($minecraftLoader !== null && $minecraftLoader !== '') {
-            $request['loaders'] = [$minecraftLoader];
+        if ($loaders !== []) {
+            $request['loaders'] = $loaders;
         }
 
         try {
-            $payload = $this->http($timeoutSeconds)
+            $response = $this->http($timeoutSeconds)
                 ->throw()
-                ->post(self::BASE_URL.'/version_files/update', $request)
-                ->json();
+                ->post(self::BASE_URL.'/version_files/update', $request);
+            $payload = $response->json();
 
-            if (!is_array($payload)) {
+            // The API returns a hash-keyed object, including {} for no matches.
+            // Associative decoding alone mistakes [] and error objects for
+            // authoritative absence and caches them as "no update".
+            if (!is_array($payload) || !str_starts_with(ltrim($response->body()), '{')
+                || array_diff_key($payload, $requestsByHash) !== []) {
                 throw new Exception('Invalid Modrinth bulk latest-version response.');
             }
 
             $returnedHashCount = count($payload);
             $versionsByKey = [];
             $unresolvedKeys = [];
+            $failuresByKey = [];
 
             foreach ($requestsByHash as $hash => $keys) {
-                $version = $payload[$hash] ?? null;
+                if (!array_key_exists($hash, $payload)) {
+                    array_push($unresolvedKeys, ...$keys);
 
-                if (is_array($version) && $version !== []) {
+                    continue;
+                }
+
+                $version = $payload[$hash];
+                if (!is_array($version) || !is_string($version['id'] ?? null) || trim($version['id']) === '') {
                     foreach ($keys as $key) {
-                        $versionsByKey[$key] = $version;
+                        $failuresByKey[$key] = 'Modrinth returned invalid update data for the installed project.';
                     }
 
                     continue;
                 }
 
-                array_push($unresolvedKeys, ...$keys);
+                // Identical published files can belong to different
+                // projects. The v2 batch supplies only one version per
+                // hash, so it cannot answer for every installed project.
+                $projectId = $version['project_id'] ?? null;
+                $ownerKey = is_string($projectId) && $projectId !== ''
+                    ? $this->getKey()->value.':'.$projectId
+                    : null;
+                $compatible = count($loaders) <= 1 || $this->matchesLoader($version, $loaders);
+
+                foreach ($keys as $key) {
+                    if ($key !== $ownerKey) {
+                        $failuresByKey[$key] = 'Modrinth did not confirm an update for the installed project.';
+                    } elseif ($compatible) {
+                        $versionsByKey[$key] = $version;
+                    } else {
+                        $unresolvedKeys[] = $key;
+                    }
+                }
             }
 
-            return new LatestVersionLookupResult(
+            // Write successful batch answers separately for future renders,
+            // including authoritative absence, but never ambiguous ownership.
+            $compatibility = array_diff_key($spec->arguments, ['hashes_by_key' => true]);
+            $entries = [];
+            $failedEntries = [];
+            foreach ($hashesByKey as $key => $hash) {
+                $entry = $this->latestHashCacheEntry($compatibility, $key, $hash);
+                if (isset($failuresByKey[$key])) {
+                    $failedEntries[] = $entry;
+                } else {
+                    $entries[] = ['spec' => $entry, 'data' => $versionsByKey[$key] ?? null];
+                }
+            }
+            $this->sourceCache->primeMany($entries, CacheProfile::InstalledLatest);
+            $this->sourceCache->markRetryDelayedMany($failedEntries, CacheProfile::InstalledLatest);
+
+            $result = new LatestVersionLookupResult(
                 versionsByKey: $versionsByKey,
                 unresolvedKeys: $unresolvedKeys,
+                failuresByKey: $failuresByKey,
             );
+            if ($failuresByKey !== []) {
+                throw new PartialSourceFetchException('Modrinth did not return a usable latest version for every file.', $result);
+            }
+
+            return $result;
         } finally {
             if ($debugTiming) {
                 logger()->info('Mod manager timing', [

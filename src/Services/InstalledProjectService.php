@@ -8,6 +8,7 @@ use Closure;
 use Exception;
 use GuzzleHttp\Promise\Utils as PromiseUtils;
 use GuzzleHttp\Utils as HttpUtils;
+use Illuminate\Contracts\Filesystem\FileNotFoundException;
 use Illuminate\Http\Client\Promises\LazyPromise;
 use Illuminate\Http\Client\Response as HttpClientResponse;
 use Illuminate\Support\Facades\Cache;
@@ -16,6 +17,7 @@ use InvalidArgumentException;
 use Kazaminosuke\ModManager\Contracts\ArchiveMetadataIdentificationInterface;
 use Kazaminosuke\ModManager\Contracts\ProjectSourceInterface;
 use Kazaminosuke\ModManager\Contracts\SourceFetchAuthoritativeInterface;
+use Kazaminosuke\ModManager\Enums\MinecraftLoader;
 use Kazaminosuke\ModManager\Enums\ProjectSourceKey;
 use Kazaminosuke\ModManager\Enums\ProjectType;
 use Kazaminosuke\ModManager\Exceptions\PartialSourceFetchException;
@@ -28,8 +30,10 @@ use Kazaminosuke\ModManager\Support\InstalledMetadataDocument;
 use Kazaminosuke\ModManager\Support\InstalledMetadataReadResult;
 use Kazaminosuke\ModManager\Support\InstalledMetadataReadStatus;
 use Kazaminosuke\ModManager\Support\InstalledScanResult;
+use Kazaminosuke\ModManager\Support\LoaderCompatibility;
 use Kazaminosuke\ModManager\Support\MinecraftVersionResolver;
 use Kazaminosuke\ModManager\Support\ProjectSourceRegistry;
+use Kazaminosuke\ModManager\Support\ServerProperties;
 use ReflectionMethod;
 use Throwable;
 
@@ -118,7 +122,8 @@ class InstalledProjectService
      * Wings directory listing and one metadata read.
      *
      * `$force` (an explicit rescan) ignores a fresh cache and re-identifies
-     * unknown files that were checked recently.
+     * unknown files that were checked recently. A queued directory change
+     * uses only $revalidate: bypass freshness, but keep unknown-file cooldowns.
      *
      * @param  (Closure(int, int): void)|null  $onProgress
      * @param  (Closure(): bool)|null  $heartbeat
@@ -130,6 +135,7 @@ class InstalledProjectService
         bool $force = false,
         ?Closure $onProgress = null,
         ?Closure $heartbeat = null,
+        bool $revalidate = false,
     ): InstalledScanResult {
         set_time_limit(240);
 
@@ -143,11 +149,12 @@ class InstalledProjectService
 
         $this->assertArchiveMetadataType($resolvedType);
         $cacheKey = $this->getHashScanCacheKey($server, $resolvedType);
-        $cachedResult = InstalledScanResult::fromCache(Cache::get($cacheKey));
+        $mayReuseResult = !$force && !$revalidate;
+        $cachedResult = $mayReuseResult ? InstalledScanResult::fromCache(Cache::get($cacheKey)) : null;
         $scanExecuted = false;
         $this->hashScanWingsGetCount = 0;
 
-        if (!$force && $cachedResult?->isFresh()) {
+        if ($cachedResult?->isFresh()) {
             $result = $cachedResult;
         } else {
             $lock = Cache::lock($cacheKey.':lock', self::HASH_SCAN_LOCK_SECONDS);
@@ -156,9 +163,9 @@ class InstalledProjectService
                 $result = InstalledScanResult::failed('scan_in_progress');
             } else {
                 try {
-                    $cachedAfterLock = InstalledScanResult::fromCache(Cache::get($cacheKey));
+                    $cachedAfterLock = $mayReuseResult ? InstalledScanResult::fromCache(Cache::get($cacheKey)) : null;
 
-                    if (!$force && $cachedAfterLock?->isFresh()) {
+                    if ($cachedAfterLock?->isFresh()) {
                         $result = $cachedAfterLock;
                     } else {
                         $scanExecuted = true;
@@ -170,6 +177,13 @@ class InstalledProjectService
                             $onProgress,
                             $heartbeat,
                         );
+                        // The job checks ownership before publishing its
+                        // terminal state, but this result is a separate
+                        // cache write. A slow metadata read/write can lose
+                        // the reservation after the scan's last heartbeat.
+                        if ($result->failure !== 'scan_ownership_lost' && $heartbeat !== null && !$heartbeat()) {
+                            $result = InstalledScanResult::failed('scan_ownership_lost');
+                        }
                         $this->rememberScanResult($cacheKey, $result);
                     }
                 } finally {
@@ -209,6 +223,7 @@ class InstalledProjectService
             in_array($result->failure, self::PARTIAL_SCAN_FAILURES, true) => InstalledScanResult::success(
                 $result->unknownFiles,
                 $result->diskFileCount,
+                directoryFingerprint: $result->directoryFingerprint,
             )->asStale(),
             default => null,
         };
@@ -219,11 +234,86 @@ class InstalledProjectService
     }
 
     /**
+     * Capture the pre-mutation listing only when a fresh, already reconciled
+     * disk baseline exists. The returned verifier may advance that baseline
+     * only after the transaction commits the file and its metadata.
+     *
+     * @param  array<array-key, mixed>|null  $listingBefore
+     * @return (Closure(InstalledScanResult, ?string, ?string, array{size: int, modified_at: string, changed_at?: string}|null): ?string)|null
+     */
+    public function captureManagedArchiveChange(
+        Server $server,
+        DaemonFileRepository $files,
+        ProjectType $type,
+        string $folder,
+        ?array $listingBefore = null,
+    ): ?Closure {
+        try {
+            $cached = InstalledScanResult::fromCache(Cache::get($this->getHashScanCacheKey($server, $type)));
+            if ($cached?->directoryFingerprint === null || !$cached->isFresh()) {
+                return null;
+            }
+
+            $before = $this->archiveListing($listingBefore ?? $files->setServer($server)->getDirectory($folder), $type);
+            if ($before === null || count($before) !== $cached->diskFileCount
+                || $cached->directoryFingerprint !== $this->directoryFingerprint($folder, $before)) {
+                return null;
+            }
+
+            return function (InstalledScanResult $current, ?string $added, ?string $removed, ?array $signature) use ($server, $files, $type, $folder, $cached, $before): ?string {
+                if (!$current->isFresh() || $current->directoryFingerprint !== $cached->directoryFingerprint
+                    || $current->checkedAt !== $cached->checkedAt) {
+                    return null;
+                }
+
+                $after = $this->archiveListing($files->setServer($server)->getDirectory($folder), $type);
+                $addedKey = $added === null ? null : strtolower($added);
+                $removedKey = $removed === null ? null : strtolower($removed);
+                if ($after === null || ($addedKey === null && $removedKey === null)
+                    || ($addedKey !== null && ($signature === null || ($after[$addedKey]['filename'] ?? null) !== $added
+                        || ($after[$addedKey]['file_signature'] ?? null) !== $signature))
+                    || ($removedKey !== null && (($before[$removedKey]['filename'] ?? null) !== $removed
+                        || $before[$removedKey]['file_signature'] === null || isset($after[$removedKey])))) {
+                    return null;
+                }
+
+                $touched = [];
+                if ($addedKey !== null) {
+                    $touched[$addedKey] = true;
+                }
+                if ($removedKey !== null) {
+                    $touched[$removedKey] = true;
+                }
+                $untouchedBefore = array_diff_key($before, $touched);
+                $untouchedAfter = array_diff_key($after, $touched);
+                foreach ($untouchedBefore as $unchanged) {
+                    // A listing without a full signature does not prove an
+                    // untouched archive was unchanged.
+                    if ($unchanged['file_signature'] === null) {
+                        return null;
+                    }
+                }
+
+                return $this->directoryFingerprint($folder, $untouchedBefore) === $this->directoryFingerprint($folder, $untouchedAfter)
+                    ? $this->directoryFingerprint($folder, $after)
+                    : null;
+            };
+        } catch (Throwable $exception) {
+            report($exception);
+
+            return null;
+        }
+    }
+
+    /**
      * Reflect one managed install, update, or removal in the cached scan
      * result instead of discarding it and rescanning the whole folder.
      * Callers hold the installed-file operation lease, so no scan can write
      * a result concurrently. Without a cached result there is nothing to
      * patch; the next page load queues a scan as usual.
+     *
+     * @param (Closure(InstalledScanResult, ?string, ?string, array{size: int, modified_at: string, changed_at?: string}|null): ?string)|null $verifyFingerprint
+     * @param array{size: int, modified_at: string, changed_at?: string}|null $committedSignature
      */
     public function applyFileChangeToScanResult(
         Server $server,
@@ -231,19 +321,43 @@ class InstalledProjectService
         ?string $addedFilename,
         ?string $removedFilename,
         bool $addedExisted = false,
+        ?Closure $verifyFingerprint = null,
+        ?array $committedSignature = null,
     ): void {
         $cacheKey = $this->getHashScanCacheKey($server, $type);
-        $cached = InstalledScanResult::fromCache(Cache::get($cacheKey));
+        try {
+            $cached = InstalledScanResult::fromCache(Cache::get($cacheKey));
+            if ($cached === null) {
+                return;
+            }
 
-        if ($cached === null) {
-            return;
+            $verifiedFingerprint = null;
+            if ($verifyFingerprint !== null) {
+                try {
+                    $verifiedFingerprint = $verifyFingerprint($cached, $addedFilename, $removedFilename, $committedSignature);
+                } catch (Throwable $exception) {
+                    report($exception);
+                }
+            }
+
+            if (Cache::put(
+                $cacheKey,
+                $cached->withFileChange($addedFilename, $removedFilename, $addedExisted, $verifiedFingerprint)->toCachePayload(),
+                now()->addDays(self::HASH_SCAN_CACHE_DAYS),
+            )) {
+                return;
+            }
+        } catch (Throwable $exception) {
+            report($exception);
         }
 
-        Cache::put(
-            $cacheKey,
-            $cached->withFileChange($addedFilename, $removedFilename, $addedExisted)->toCachePayload(),
-            now()->addDays(self::HASH_SCAN_CACHE_DAYS),
-        );
+        // A scan snapshot is expendable. Do not report the completed Wings
+        // mutation as failed, and invalidate the stale entry if possible.
+        try {
+            Cache::forget($cacheKey);
+        } catch (Throwable $exception) {
+            report($exception);
+        }
     }
 
     /**
@@ -251,20 +365,56 @@ class InstalledProjectService
      * directory-listing item.
      *
      * @param  array<string, mixed>  $item
-     * @return array{size: int, modified_at: string}|null
+     * @return array{size: int, modified_at: string, changed_at?: string}|null
      */
     public static function fileSignatureFromListing(array $item): ?array
     {
-        $size = $item['size'] ?? null;
-        $modified = $item['modified'] ?? null;
+        $observed = self::listingObservation($item);
 
-        if (!is_numeric($size) || (!is_string($modified) && !is_numeric($modified))) {
-            return null;
+        return $observed['size'] !== null && $observed['modified_at'] !== null
+            ? $observed
+            : null;
+    }
+
+    /**
+     * A known conflicting field proves a replacement; a missing timestamp
+     * from older Wings alone does not prove a change.
+     *
+     * @param array<string, mixed> $item
+     */
+    public static function listingConflictsWithRecordedSignature(array $item, mixed $recorded): bool
+    {
+        if (!is_array($recorded)) {
+            return false;
         }
 
+        foreach (self::listingObservation($item) as $field => $observed) {
+            if ($observed !== null && isset($recorded[$field]) && $recorded[$field] !== $observed) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * A partial observation is insufficient to reuse hashes, but sufficient
+     * to notice a change to the one field the listing actually supplied.
+     *
+     * @param  array<string, mixed>  $item
+     * @return array{size: int|null, modified_at: string|null, changed_at?: string}
+     */
+    private static function listingObservation(array $item): array
+    {
+        $size = $item['size'] ?? null;
+        $modified = $item['modified'] ?? $item['modified_at'] ?? null;
+        // Wings/Linux calls inode change time "created" in its listing JSON.
+        $changed = $item['created'] ?? $item['created_at'] ?? null;
+
         return [
-            'size' => (int) $size,
-            'modified_at' => (string) $modified,
+            'size' => is_numeric($size) && (int) $size >= 0 ? (int) $size : null,
+            'modified_at' => (is_string($modified) || is_numeric($modified)) && $modified !== '' ? (string) $modified : null,
+            ...((is_string($changed) || is_numeric($changed)) && $changed !== '' ? ['changed_at' => (string) $changed] : []),
         ];
     }
 
@@ -312,6 +462,11 @@ class InstalledProjectService
     {
         $resolvedType = $type ?? ProjectType::fromServer($server);
 
+        // Sponge loads its plugins from mods/, on SpongeVanilla as well.
+        if ($resolvedType === ProjectType::Plugin && $resolvedType->getLoaderSlug($server) === MinecraftLoader::Sponge->value) {
+            return 'mods';
+        }
+
         if ($resolvedType !== ProjectType::Datapack) {
             return $resolvedType?->getFolder() ?? 'mods';
         }
@@ -321,16 +476,12 @@ class InstalledProjectService
 
     public function getDatapackWorldName(Server $server, DaemonFileRepository $fileRepository): string
     {
-        $rawWorldName = (string) $this->getServerPropertiesValue($server, $fileRepository, 'level-name');
+        $worldName = (string) $this->getServerPropertiesValue($server, $fileRepository, 'level-name');
 
-        // Check control characters before trim(), which would otherwise
-        // discard a NUL at either edge and turn an invalid value into a valid
-        // path segment.
-        if (preg_match('/[\x00-\x1F\x7F]/', $rawWorldName) === 1) {
+        // Check the decoded name, since Java can store escaped characters.
+        if (preg_match('/[\x00-\x1F\x7F]/', $worldName) === 1) {
             throw new Exception('Invalid datapack world name.');
         }
-
-        $worldName = trim($rawWorldName);
 
         if ($worldName === '') {
             return 'world';
@@ -361,8 +512,10 @@ class InstalledProjectService
     {
         try {
             $content = $fileRepository->setServer($server)->getContent('server.properties');
-        } catch (Exception $exception) {
+        } catch (FileNotFoundException) {
             return null;
+        } catch (Exception $exception) {
+            throw new Exception('Unable to read the datapack world from server.properties.', previous: $exception);
         }
 
         if (empty($content)) {
@@ -370,18 +523,127 @@ class InstalledProjectService
         }
 
         $properties = [];
-        foreach (preg_split('/\r\n|\r|\n/', $content) ?: [] as $line) {
-            $line = trim($line);
-
-            if ($line === '' || str_starts_with($line, '#') || !str_contains($line, '=')) {
-                continue;
+        foreach (ServerProperties::unfoldedLines($content) as $line) {
+            // Use Java Properties' plain-key separators. Reading an ordinary
+            // colon/whitespace form as missing would select the wrong world.
+            if (preg_match('/^[ \t\f]*(?![#!])([^\\\\=:\t\f ]+)(?:(?:[ \t\f]*[=:][ \t\f]*|[ \t\f]+)(.*))?$/D', $line, $matches) === 1) {
+                $properties[$matches[1]] = $matches[2] ?? '';
             }
+        }
 
-            [$propertyKey, $value] = array_map('trim', explode('=', $line, 2));
-            $properties[$propertyKey] = $value;
+        if (isset($properties['level-name'])) {
+            $properties['level-name'] = ServerProperties::decodeValue($properties['level-name']);
         }
 
         return $properties;
+    }
+
+    /**
+     * A read-only probe for the page. Never hash/download archives, read
+     * metadata or hold a mutation lease here. The worker lists again under
+     * its lease so a probe racing a write cannot commit an obsolete listing.
+     */
+    public function probeDirectory(Server $server, DaemonFileRepository $fileRepository, ProjectType $type): ?string
+    {
+        $this->assertArchiveMetadataType($type);
+
+        try {
+            $folder = $this->getProjectFolder($server, $fileRepository, $type);
+            $listing = $this->readInstalledDirectory($server, $fileRepository, $folder);
+        } catch (Throwable $exception) {
+            report($exception);
+
+            return null;
+        }
+
+        $files = $listing === null ? null : $this->archiveListing($listing, $type);
+
+        return $files === null ? null : $this->directoryFingerprint($folder, $files);
+    }
+
+    /** @return list<mixed>|null */
+    private function readInstalledDirectory(Server $server, DaemonFileRepository $files, string $folder): ?array
+    {
+        $response = $files->setServer($server)->getHttpClient()
+            ->get("/api/servers/{$server->uuid}/files/list-directory", ['directory' => $folder]);
+        $response->throw();
+        if ($response->status() !== 200) {
+            throw new Exception('Unable to read the installed directory.');
+        }
+
+        // Panel's getDirectory() decodes both [] and {} into a PHP array.
+        // Only a genuine JSON array proves the directory contents.
+        $body = $response->body();
+        if (!str_starts_with(ltrim($body), '[')) {
+            return null;
+        }
+
+        $rows = json_decode($body, true);
+
+        return is_array($rows) && array_is_list($rows) ? $rows : null;
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $directoryContents
+     * @return array<string, array{filename: string, file_signature: array{size: int, modified_at: string, changed_at?: string}|null, partial_observation?: array{size: int|null, modified_at: string|null, changed_at?: string}}>|null
+     */
+    private function archiveListing(array $directoryContents, ProjectType $type): ?array
+    {
+        if (!array_is_list($directoryContents)) {
+            return null;
+        }
+
+        $extension = $type->getFileExtension();
+        $diskFiles = [];
+
+        foreach ($directoryContents as $item) {
+            if (!is_array($item) || !is_string($item['name'] ?? null) || $item['name'] === '') {
+                return null;
+            }
+
+            if (!str_ends_with(strtolower($item['name']), $extension)
+                || ($item['directory'] ?? $item['is_directory'] ?? false) === true
+                || ($item['symlink'] ?? $item['is_symlink'] ?? false) === true
+                || ($item['file'] ?? $item['is_file'] ?? true) !== true
+                || strpbrk($item['name'], "/\\\0") !== false) {
+                continue;
+            }
+
+            $filename = $item['name'];
+            $key = strtolower($filename);
+            $signature = $this->normalizeFileSignature($item);
+
+            // A case-insensitive filename collision is not safe to identify by
+            // the persisted index. Keep the first display name, but force a
+            // fresh hash by discarding its reusable signature.
+            if (isset($diskFiles[$key])) {
+                $diskFiles[$key]['file_signature'] = null;
+
+                continue;
+            }
+
+            $diskFiles[$key] = [
+                'filename' => $filename,
+                'file_signature' => $signature,
+                ...($signature === null ? ['partial_observation' => self::listingObservation($item)] : []),
+            ];
+        }
+
+        return $diskFiles;
+    }
+
+    /**
+     * Exclude unrelated files (especially the metadata we write ourselves)
+     * and listing order. Include the actual world folder, spelling and mtime
+     * so same-count replacements and case-only renames are visible.
+     *
+     * @param  array<string, array{filename: string, file_signature: array{size: int, modified_at: string, changed_at?: string}|null, partial_observation?: array{size: int|null, modified_at: string|null, changed_at?: string}}>  $files
+     */
+    private function directoryFingerprint(string $folder, array $files): string
+    {
+        ksort($files, SORT_STRING);
+
+        return hash('sha256', serialize([$folder, $files]));
     }
 
     /**
@@ -435,48 +697,19 @@ class InstalledProjectService
 
         try {
             $folder = $this->getProjectFolder($server, $fileRepository, $type);
-            $directoryContents = $fileRepository->setServer($server)->getDirectory($folder);
+            $directoryContents = $this->readInstalledDirectory($server, $fileRepository, $folder);
         } catch (Exception $exception) {
             report($exception);
 
             return InstalledScanResult::failed('wings_directory_unavailable');
         }
 
-        if (!is_array($directoryContents) || isset($directoryContents['error'])) {
+        $diskFiles = $directoryContents === null ? null : $this->archiveListing($directoryContents, $type);
+        if ($diskFiles === null) {
             return InstalledScanResult::failed('wings_directory_invalid');
         }
 
-        $extension = $type->getFileExtension();
-        $diskFiles = [];
-
-        foreach ($directoryContents as $item) {
-            if (!is_array($item)
-                || !is_string($item['name'] ?? null)
-                || !str($item['name'])->lower()->endsWith($extension)
-                || ($item['directory'] ?? false) === true
-                || (array_key_exists('file', $item) && $item['file'] !== true)) {
-                continue;
-            }
-
-            $filename = $item['name'];
-            $key = strtolower($filename);
-            $signature = $this->normalizeFileSignature($item);
-
-            // A case-insensitive filename collision is not safe to identify by
-            // the persisted index. Keep the first display name, but force a
-            // fresh hash by discarding its reusable signature.
-            if (isset($diskFiles[$key])) {
-                $diskFiles[$key]['file_signature'] = null;
-
-                continue;
-            }
-
-            $diskFiles[$key] = [
-                'filename' => $filename,
-                'file_signature' => $signature,
-            ];
-        }
-
+        $directoryFingerprint = $this->directoryFingerprint($folder, $diskFiles);
         $totalDiskFiles = count($diskFiles);
         $reportProgress(0, $totalDiskFiles);
 
@@ -531,6 +764,8 @@ class InstalledProjectService
         }
 
         $reusedHashCount = 0;
+        /** @var array<string, BukkitPluginDescriptor|null> $preextractedDescriptors */
+        $preextractedDescriptors = [];
 
         foreach ($diskFiles as $key => $diskFile) {
             $existingInstalled = $installedByFilename[$key] ?? null;
@@ -545,7 +780,9 @@ class InstalledProjectService
             // hash set is not required to trust the entry.
             if ($existingInstalled !== null
                 && $diskFile['file_signature'] !== null
-                && ($existingInstalled['file_signature'] ?? null) === $diskFile['file_signature']) {
+                && self::sameScanSignature($existingInstalled['file_signature'] ?? null, $diskFile['file_signature'])) {
+                $existingInstalled['filename'] = $diskFile['filename'];
+                $existingInstalled['file_signature'] = $diskFile['file_signature'] + $existingInstalled['file_signature'];
                 $scannedInstalled[] = $existingInstalled;
 
                 continue;
@@ -558,6 +795,8 @@ class InstalledProjectService
                 && $existingInstalled === null
                 && $reusableHashes !== null
                 && $this->wasCheckedRecently($indexed)) {
+                $indexed['filename'] = $diskFile['filename'];
+                $indexed['file_signature'] = $diskFile['file_signature'] + $indexed['file_signature'];
                 $keptUnresolved[] = $indexed;
                 $keptUnknownFilenames[] = $diskFile['filename'];
 
@@ -568,6 +807,10 @@ class InstalledProjectService
             $filesToResolve[$filename] = $diskFile;
 
             if ($reusableHashes !== null) {
+                $pending = $indexed['pending_plugin_descriptor'] ?? null;
+                if ($type === ProjectType::Plugin && is_array($pending) && $pending !== []) {
+                    $preextractedDescriptors[$filename] = BukkitPluginDescriptor::fromArray([...$pending, 'filename' => $filename]);
+                }
                 $hashesByFilename[$filename] = $reusableHashes;
                 $reusedHashCount++;
             }
@@ -581,8 +824,6 @@ class InstalledProjectService
         $hashResolutionStartedAt = $this->debugTimingEnabled ? microtime(true) : 0.0;
         $hashComputationStartedAt = $hashResolutionStartedAt;
         $hashFailures = [];
-        /** @var array<string, BukkitPluginDescriptor|null> $preextractedDescriptors */
-        $preextractedDescriptors = [];
         $shouldExtractDescriptors = $type === ProjectType::Plugin && $this->canIdentifyFromArchiveMetadata($server, $type);
 
         $filesNeedingHash = [];
@@ -602,11 +843,17 @@ class InstalledProjectService
                 $reportProgress($displayProgress, $totalDiskFiles);
             };
 
+            $expectedSizes = [];
+            foreach ($filesNeedingHash as $filename) {
+                $expectedSizes[$filename] = $filesToResolve[$filename]['file_signature']['size'] ?? null;
+            }
+
             $this->computeScanHashesBatch(
                 $fileRepository,
                 $server,
                 $folder,
                 $filesNeedingHash,
+                $expectedSizes,
                 $shouldExtractDescriptors,
                 $computeMurmur2,
                 $hashesByFilename,
@@ -780,6 +1027,19 @@ class InstalledProjectService
                     'file_signature' => $filesToResolve[$filename]['file_signature'],
                     'hashes' => $hashesByFilename[$filename],
                 ];
+                if (is_string($versionData['date_published'] ?? null)) {
+                    $entry['date_published'] = $versionData['date_published'];
+                }
+                if (($loaders = LoaderCompatibility::buildLoaders($versionData)) !== null) {
+                    $entry['loaders'] = $loaders;
+                }
+                $previous = $installedByFilename[strtolower($filename)] ?? [];
+                // An external replacement at the same path may be another project.
+                if (($previous['managed_by'] ?? null) === 'catalog'
+                    && ($previous['source'] ?? null) === $entry['source']
+                    && ($previous['project_id'] ?? null) === $projectId) {
+                    $entry['managed_by'] = 'catalog';
+                }
 
                 $author = $this->resolveMatchAuthor($hashSource, $project, $versionData);
 
@@ -811,11 +1071,17 @@ class InstalledProjectService
             $remainingFilenames = array_values(array_diff($remainingFilenames, array_keys($matchedEntries)));
         }
 
+        $deferredDescriptors = [];
+        $descriptorFailures = [];
         if ($type === ProjectType::Plugin && $remainingFilenames !== []) {
             if (!$pulseHeartbeat()) {
                 return InstalledScanResult::failed('scan_ownership_lost');
             }
 
+            // A manual rescan also revisits previous misses. Give the files
+            // that have not had a turn yet first access to the lookup budget.
+            $pending = array_filter($remainingFilenames, static fn (string $filename): bool => isset($unresolvedByFilename[strtolower($filename)]['pending_plugin_descriptor']));
+            $remainingFilenames = [...$pending, ...array_diff($remainingFilenames, $pending)];
             $archiveStartedAt = $this->debugTimingEnabled ? microtime(true) : 0.0;
             $archiveHadFailure = false;
             try {
@@ -831,6 +1097,8 @@ class InstalledProjectService
                     $preextractedDescriptors,
                     $archiveHadFailure,
                     $pulseHeartbeat,
+                    $deferredDescriptors,
+                    $descriptorFailures,
                 );
             } catch (Exception $exception) {
                 report($exception);
@@ -860,6 +1128,17 @@ class InstalledProjectService
             return InstalledScanResult::failed('scan_ownership_lost');
         }
 
+        $spigotEntries = array_values(array_filter(
+            [...array_values($matchedEntries), ...array_values($scannedInstalled)],
+            static fn (mixed $entry): bool => is_array($entry) && ($entry['source'] ?? null) === ProjectSourceKey::Spigot->value,
+        ));
+        if ($spigotEntries !== []) {
+            $spigot = $this->sourceRegistry->get(ProjectSourceKey::Spigot);
+            if ($spigot instanceof SpigotSource) {
+                // One read for every entry; only new or changed rows are written.
+                $spigot->preloadInstalledEntries($spigotEntries);
+            }
+        }
         foreach ($matchedEntries as $entry) {
             $this->rememberSpigotIndex($entry);
         }
@@ -871,12 +1150,14 @@ class InstalledProjectService
 
         $resolvedUnmatched = $this->resolveUnmatchedScanFiles(
             $remainingFilenames,
-            $hashFailures,
+            [...$hashFailures, ...array_keys($descriptorFailures)],
             $lookupFailures,
             $filesToResolve,
             $hashesByFilename,
             $installedByFilename,
             $unresolvedByFilename,
+            $deferredDescriptors,
+            $descriptorFailures,
         );
         $scannedInstalled = array_merge($scannedInstalled, $resolvedUnmatched['installed']);
         $scannedUnresolved = [...$resolvedUnmatched['unresolved'], ...$keptUnresolved];
@@ -918,7 +1199,7 @@ class InstalledProjectService
             ? 'metadata_write_failed'
             : ($hashFailures !== []
                 ? 'hash_computation_partial_failure'
-                : ($lookupFailures !== [] ? 'hash_lookup_partial_failure' : null));
+                : ($lookupFailures !== [] || $descriptorFailures !== [] ? 'hash_lookup_partial_failure' : null));
 
         if ($this->debugTimingEnabled) {
             $this->logModManagerTiming('hash_resolution', $hashResolutionStartedAt, [
@@ -933,24 +1214,38 @@ class InstalledProjectService
         $reportProgress($totalDiskFiles, $totalDiskFiles);
 
         if ($failure !== null) {
-            return InstalledScanResult::failed($failure, $unknownFilenames, $totalDiskFiles);
+            return InstalledScanResult::failed($failure, $unknownFilenames, $totalDiskFiles, $directoryFingerprint);
         }
 
-        return InstalledScanResult::success($unknownFilenames, $totalDiskFiles);
+        return InstalledScanResult::success($unknownFilenames, $totalDiskFiles, directoryFingerprint: $directoryFingerprint);
     }
 
     /**
      * @param array<string, mixed> $item
-     * @return array{size: int, modified_at: string}|null
+     * @return array{size: int, modified_at: string, changed_at?: string}|null
      */
     protected function normalizeFileSignature(array $item): ?array
     {
         return self::fileSignatureFromListing($item);
     }
 
+    private static function sameScanSignature(mixed $previous, ?array $current): bool
+    {
+        if (!is_array($previous) || $current === null
+            || ($previous['size'] ?? null) !== $current['size']
+            || ($previous['modified_at'] ?? null) !== $current['modified_at']) {
+            return false;
+        }
+
+        // Seed the new field without redownloading every existing archive.
+        // A temporarily absent field on an older Wings must not erase it.
+        return !isset($previous['changed_at'], $current['changed_at'])
+            || $previous['changed_at'] === $current['changed_at'];
+    }
+
     /**
      * @param  array<string, mixed>  $entry
-     * @param  array{size: int, modified_at: string}|null  $signature
+     * @param  array{size: int, modified_at: string, changed_at?: string}|null  $signature
      * @param  array<int, string>  $requiredAlgorithms
      * @return array{murmur2?: string, sha512?: string, sha256?: string}|null
      */
@@ -959,7 +1254,7 @@ class InstalledProjectService
         ?array $signature,
         array $requiredAlgorithms = ['murmur2', 'sha512', 'sha256'],
     ): ?array {
-        if ($signature === null || ($entry['file_signature'] ?? null) !== $signature || !is_array($entry['hashes'] ?? null)) {
+        if ($signature === null || !self::sameScanSignature($entry['file_signature'] ?? null, $signature) || !is_array($entry['hashes'] ?? null)) {
             return null;
         }
 
@@ -995,6 +1290,8 @@ class InstalledProjectService
      * @param  array<string, array{murmur2?: string, sha512?: string, sha256?: string}>  $hashesByFilename
      * @param  array<string, array<string, mixed>>  $installedByFilename
      * @param  array<string, array<string, mixed>>  $unresolvedByFilename
+     * @param  array<string, array<string, mixed>>  $deferredDescriptors
+     * @param  array<string, bool>  $descriptorFailures
      * @return array{installed: array<int, array<string, mixed>>, unresolved: array<int, array<string, mixed>>}
      */
     protected function resolveUnmatchedScanFiles(
@@ -1005,17 +1302,22 @@ class InstalledProjectService
         array $hashesByFilename,
         array $installedByFilename,
         array $unresolvedByFilename,
+        array $deferredDescriptors = [],
+        array $descriptorFailures = [],
     ): array {
         $installed = [];
         $unresolved = [];
+        $providerFailed = $lookupFailures !== [];
+        $hashFailureByFilename = $providerFailed ? [] : array_fill_keys($hashFailures, true);
 
         foreach ($remainingFilenames as $filename) {
             $key = strtolower($filename);
-            $transient = $this->isTransientScanIdentificationFailure($filename, $hashFailures, $lookupFailures);
+            $transient = $providerFailed || isset($hashFailureByFilename[$filename]);
             $existingInstalled = $installedByFilename[$key] ?? null;
 
             if ($transient && is_array($existingInstalled)) {
-                $existingInstalled['file_signature'] = $filesToResolve[$filename]['file_signature'];
+                // Never attach a replacement's signature to the old identity:
+                // the next retry would incorrectly treat it as unchanged.
                 $installed[] = $existingInstalled;
 
                 continue;
@@ -1024,6 +1326,10 @@ class InstalledProjectService
             $existingUnresolved = $unresolvedByFilename[$key] ?? null;
 
             if ($transient && is_array($existingUnresolved)) {
+                if ($descriptorFailures[$filename] ?? false) {
+                    // The cached hashes and freshly read descriptor described different bytes.
+                    unset($existingUnresolved['hashes'], $existingUnresolved['last_checked_at'], $existingUnresolved['pending_plugin_descriptor']);
+                }
                 $unresolved[] = $existingUnresolved;
 
                 continue;
@@ -1040,7 +1346,9 @@ class InstalledProjectService
 
             // Only a completed identification attempt counts as a check. A
             // file that could not be hashed or looked up is retried next scan.
-            if (!$transient) {
+            if (isset($deferredDescriptors[$filename])) {
+                $entry['pending_plugin_descriptor'] = $deferredDescriptors[$filename];
+            } elseif (!$transient) {
                 $entry['last_checked_at'] = $this->unresolvedLastCheckedAt($existingUnresolved, $entry);
             }
 
@@ -1051,15 +1359,6 @@ class InstalledProjectService
             'installed' => $installed,
             'unresolved' => $unresolved,
         ];
-    }
-
-    /**
-     * @param  array<int, string>  $hashFailures
-     * @param  array<int, string>  $lookupFailures
-     */
-    protected function isTransientScanIdentificationFailure(string $filename, array $hashFailures, array $lookupFailures): bool
-    {
-        return in_array($filename, $hashFailures, true) || $lookupFailures !== [];
     }
 
     /**
@@ -1331,6 +1630,7 @@ class InstalledProjectService
      * second time from Wings.
      *
      * @param  array<int, string>  $filenames
+     * @param  array<string, int|null>  $expectedSizes
      * @param  array<string, array{murmur2?: string, sha512?: string, sha256?: string}>  $hashesByFilename
      * @param  array<string, BukkitPluginDescriptor|null>  $preextractedDescriptors
      * @param  array<int, string>  $hashFailures
@@ -1342,6 +1642,7 @@ class InstalledProjectService
         Server $server,
         string $folder,
         array $filenames,
+        array $expectedSizes,
         bool $extractPluginDescriptors,
         bool $computeMurmur2,
         array &$hashesByFilename,
@@ -1356,6 +1657,7 @@ class InstalledProjectService
                 $server,
                 $folder,
                 $filenames,
+                $expectedSizes,
                 $extractPluginDescriptors,
                 $computeMurmur2,
                 $hashesByFilename,
@@ -1377,28 +1679,34 @@ class InstalledProjectService
             $extractDescriptor = $extractPluginDescriptors && str_ends_with(strtolower($filename), '.jar');
 
             try {
-                if ($extractDescriptor && !$this->hasCustomHashComputationOverride()) {
+                $byteCount = null;
+                $descriptor = null;
+                if ($this->hasCustomHashComputationOverride()) {
+                    $hashes = $this->computeDaemonFileHashes($fileRepository, $server, $path);
+                } elseif ($extractDescriptor) {
                     [$hashes, $descriptor] = $this->computeDaemonFileHashesAndDescriptor(
                         $fileRepository,
                         $server,
                         $path,
                         $filename,
                         $computeMurmur2,
+                        $byteCount,
                     );
-                    $hashesByFilename[$filename] = $hashes;
-                    $preextractedDescriptors[$filename] = $descriptor;
-                } elseif (!$computeMurmur2 && !$this->hasCustomHashComputationOverride()) {
-                    $hashesByFilename[$filename] = $this->computeDaemonFileCryptoHashes(
-                        $fileRepository,
-                        $server,
-                        $path,
-                    );
+                } elseif (!$computeMurmur2) {
+                    $hashes = $this->computeDaemonFileCryptoHashes($fileRepository, $server, $path, $byteCount);
                 } else {
-                    $hashesByFilename[$filename] = $this->computeDaemonFileHashes(
-                        $fileRepository,
-                        $server,
-                        $path,
-                    );
+                    $hashes = $this->computeDaemonFileHashesWithSize($fileRepository, $server, $path, $byteCount);
+                }
+
+                $expectedSize = $expectedSizes[$filename] ?? null;
+                if ($expectedSize !== null && $byteCount !== null && $byteCount !== $expectedSize) {
+                    $preextractedDescriptors[$filename] = null;
+                    throw new Exception("Installed file size changed during scan [{$filename}].");
+                }
+
+                $hashesByFilename[$filename] = $hashes;
+                if ($extractDescriptor && !$this->hasCustomHashComputationOverride()) {
+                    $preextractedDescriptors[$filename] = $descriptor;
                 }
             } catch (Exception $exception) {
                 report($exception);
@@ -1433,6 +1741,7 @@ class InstalledProjectService
      * before unlinking each temp file.
      *
      * @param  array<int, string>  $filenames
+     * @param  array<string, int|null>  $expectedSizes
      * @param  array<string, array{murmur2?: string, sha512?: string, sha256?: string}>  $hashesByFilename
      * @param  array<string, BukkitPluginDescriptor|null>  $preextractedDescriptors
      * @param  array<int, string>  $hashFailures
@@ -1444,6 +1753,7 @@ class InstalledProjectService
         Server $server,
         string $folder,
         array $filenames,
+        array $expectedSizes,
         bool $extractPluginDescriptors,
         bool $computeMurmur2,
         array &$hashesByFilename,
@@ -1517,10 +1827,15 @@ class InstalledProjectService
                     if ($response instanceof Throwable) {
                         throw $response;
                     }
-                    if (!$response instanceof HttpClientResponse || !$response->successful()) {
-                        throw new Exception("Wings did not return a file for [{$filename}].");
+                    if (!$response instanceof HttpClientResponse || $response->status() !== 200) {
+                        throw new Exception("Wings did not return a complete file for [{$filename}].");
                     }
 
+                    $expectedSize = $expectedSizes[$filename] ?? null;
+                    if ($expectedSize !== null && filesize($tmp) !== $expectedSize) {
+                        $preextractedDescriptors[$filename] = null;
+                        throw new Exception("Installed file size changed during scan [{$filename}].");
+                    }
                     $hashesByFilename[$filename] = $this->computeLocalFileHashes($tmp, $computeMurmur2);
 
                     if ($extractPluginDescriptors && str_ends_with(strtolower($filename), '.jar')) {
@@ -1549,6 +1864,8 @@ class InstalledProjectService
      * @param  array<string, array<string, mixed>>  $installedByFilename
      * @param  array<string, BukkitPluginDescriptor|null>  $preextractedDescriptors
      * @param  (Closure(bool=): bool)|null  $pulseHeartbeat
+     * @param  array<string, array<string, mixed>>  $deferredDescriptors
+     * @param  array<string, bool>  $descriptorFailures
      * @return array<string, array<string, mixed>>
      */
     protected function identifyRemainingFromArchiveMetadata(
@@ -1563,6 +1880,8 @@ class InstalledProjectService
         array $preextractedDescriptors = [],
         bool &$hadFailure = false,
         ?Closure $pulseHeartbeat = null,
+        array &$deferredDescriptors = [],
+        array &$descriptorFailures = [],
     ): array {
         $source = $this->sourceRegistry->get(ProjectSourceKey::Spigot);
         if (!$source instanceof ArchiveMetadataIdentificationInterface
@@ -1592,7 +1911,7 @@ class InstalledProjectService
             // replaced outside the manager, so its saved version is stale.
             $replaced = is_array($existing)
                 && ($existing['file_signature'] ?? null) !== null
-                && $existing['file_signature'] !== ($filesToResolve[$filename]['file_signature'] ?? null);
+                && !self::sameScanSignature($existing['file_signature'], $filesToResolve[$filename]['file_signature'] ?? null);
 
             if (!$replaced && $this->isReusableSpigotIdentity($existing)) {
                 $entry = $existing;
@@ -1606,25 +1925,55 @@ class InstalledProjectService
                 continue;
             }
 
+            // No descriptor means no Spigot lookup; it costs no budget.
+            if (array_key_exists($filename, $preextractedDescriptors) && $preextractedDescriptors[$filename] === null) {
+                continue;
+            }
+
             if ($examined >= self::ARCHIVE_IDENTIFICATION_MAX_FILES) {
+                // We already downloaded and hashed the JAR. Retain its small
+                // descriptor until the next scan, not a 24h negative result.
+                $descriptor = $preextractedDescriptors[$filename] ?? null;
+                $data = $descriptor?->toArray() ?? [];
+                $encoded = json_encode($data);
+                $deferredDescriptors[$filename] = is_string($encoded) && strlen($encoded) <= 4096 ? $data : [];
+
                 continue;
             }
 
             $examined++;
-            $descriptor = array_key_exists($filename, $preextractedDescriptors)
-                ? $preextractedDescriptors[$filename]
-                : $this->extractBukkitPluginDescriptor(
-                    $fileRepository,
-                    $server,
-                    "{$folder}/{$filename}",
-                    $filename,
-                );
+            $snapshotMismatch = false;
+            try {
+                $descriptor = array_key_exists($filename, $preextractedDescriptors)
+                    ? $preextractedDescriptors[$filename]
+                    : $this->extractBukkitPluginDescriptor(
+                        $fileRepository,
+                        $server,
+                        "{$folder}/{$filename}",
+                        $filename,
+                        $hashesByFilename[$filename]['sha256'] ?? null,
+                        $snapshotMismatch,
+                    );
+            } catch (Throwable $exception) {
+                report($exception);
+                $descriptorFailures[$filename] = false;
+
+                continue;
+            }
+            if ($snapshotMismatch) {
+                $descriptorFailures[$filename] = true;
+
+                continue;
+            }
             if ($descriptor === null) {
                 continue;
             }
 
             $metadata = $descriptor->toArray();
             if (is_array($existing)
+                && (!$replaced || ($descriptor->spigotResourceId() === null
+                    && $descriptor->normalizedName() !== null
+                    && $descriptor->normalizedName() === BukkitPluginDescriptor::normalizeIdentity((string) ($existing['project_title'] ?? ''))))
                 && ($existing['source'] ?? null) === ProjectSourceKey::Spigot->value
                 && is_string($existing['project_id'] ?? null)
                 && $existing['project_id'] !== '') {
@@ -1693,6 +2042,12 @@ class InstalledProjectService
                 'file_signature' => $filesToResolve[$filename]['file_signature'] ?? null,
                 'hashes' => $hashesByFilename[$filename] ?? [],
             ];
+            if (is_string($versionData['date_published'] ?? null)) {
+                $entry['date_published'] = $versionData['date_published'];
+            }
+            if (($loaders = LoaderCompatibility::buildLoaders($versionData)) !== null) {
+                $entry['loaders'] = $loaders;
+            }
             $author = $this->resolveMatchAuthor($source, $project, $versionData);
             if ($author !== null) {
                 $entry['author'] = $author;
@@ -1709,40 +2064,58 @@ class InstalledProjectService
         Server $server,
         string $path,
         string $filename,
+        ?string $expectedSha256 = null,
+        bool &$snapshotMismatch = false,
     ): ?BukkitPluginDescriptor {
         $tmp = tempnam(sys_get_temp_dir(), 'pmm-plugin-');
         if ($tmp === false) {
-            return null;
+            throw new Exception('Unable to create a temporary plugin descriptor file.');
         }
 
+        $sha256 = $expectedSha256 === null ? null : hash_init('sha256');
         $jar = $tmp.'.jar';
         @unlink($tmp);
 
         try {
             $body = $this->openDaemonFileStream($fileRepository, $server, $path);
-            $out = fopen($jar, 'wb');
-            if ($out === false) {
+            try {
+                $out = fopen($jar, 'wb');
+                if ($out === false) {
+                    throw new Exception('Unable to open the temporary plugin descriptor file.');
+                }
+
+                try {
+                    while (!$body->eof()) {
+                        $chunk = $body->read(65536);
+                        if ($chunk === '') {
+                            if (!$body->eof()) {
+                                throw new Exception('Wings plugin descriptor stream made no progress.');
+                            }
+
+                            break;
+                        }
+
+                        if ($sha256 !== null) {
+                            hash_update($sha256, $chunk);
+                        }
+                        if (fwrite($out, $chunk) !== strlen($chunk)) {
+                            throw new Exception('Unable to write the temporary plugin descriptor file.');
+                        }
+                    }
+                } finally {
+                    fclose($out);
+                }
+            } finally {
+                $body->close();
+            }
+
+            if ($sha256 !== null && hash_final($sha256) !== strtolower($expectedSha256)) {
+                $snapshotMismatch = true;
+
                 return null;
             }
 
-            try {
-                while (!$body->eof()) {
-                    $chunk = $body->read(65536);
-                    if ($chunk === '') {
-                        break;
-                    }
-
-                    fwrite($out, $chunk);
-                }
-            } finally {
-                fclose($out);
-            }
-
             return BukkitPluginDescriptor::fromJar($jar, $filename);
-        } catch (Throwable $exception) {
-            report($exception);
-
-            return null;
         } finally {
             @unlink($jar);
         }
@@ -1785,12 +2158,22 @@ class InstalledProjectService
      */
     protected function computeDaemonFileHashes(DaemonFileRepository $fileRepository, Server $server, string $path): array
     {
+        $byteCount = null;
+
+        return $this->computeDaemonFileHashesWithSize($fileRepository, $server, $path, $byteCount);
+    }
+
+    /** @return array{murmur2: string, sha512: string, sha256: string} */
+    private function computeDaemonFileHashesWithSize(DaemonFileRepository $fileRepository, Server $server, string $path, ?int &$byteCount): array
+    {
+        $byteCount = 0;
         $sha512 = hash_init('sha512');
         $sha256 = hash_init('sha256');
 
         $murmur2 = CurseForgeFingerprint::hashStream(
             fn () => $this->openDaemonFileStream($fileRepository, $server, $path),
-            static function (string $chunk) use ($sha512, $sha256): void {
+            static function (string $chunk) use ($sha512, $sha256, &$byteCount): void {
+                $byteCount += strlen($chunk);
                 hash_update($sha512, $chunk);
                 hash_update($sha256, $chunk);
             },
@@ -1809,8 +2192,9 @@ class InstalledProjectService
      *
      * @return array{sha512: string, sha256: string}
      */
-    protected function computeDaemonFileCryptoHashes(DaemonFileRepository $fileRepository, Server $server, string $path): array
+    protected function computeDaemonFileCryptoHashes(DaemonFileRepository $fileRepository, Server $server, string $path, ?int &$byteCount = null): array
     {
+        $byteCount = 0;
         $sha512 = hash_init('sha512');
         $sha256 = hash_init('sha256');
         $stream = $this->openDaemonFileStream($fileRepository, $server, $path);
@@ -1821,6 +2205,7 @@ class InstalledProjectService
                 if ($chunk === '') {
                     continue;
                 }
+                $byteCount += strlen($chunk);
                 hash_update($sha512, $chunk);
                 hash_update($sha256, $chunk);
             }
@@ -1846,7 +2231,9 @@ class InstalledProjectService
         string $path,
         string $filename,
         bool $computeMurmur2 = true,
+        ?int &$byteCount = null,
     ): array {
+        $byteCount = 0;
         $tmp = tempnam(sys_get_temp_dir(), 'pmm-scan-jar-');
         $jarPath = $tmp !== false ? $tmp.'.jar' : null;
         if ($tmp !== false) {
@@ -1862,7 +2249,8 @@ class InstalledProjectService
         $sha256 = hash_init('sha256');
 
         try {
-            $consumeChunk = static function (string $chunk) use ($sha512, $sha256, &$jarOut): void {
+            $consumeChunk = static function (string $chunk) use ($sha512, $sha256, &$jarOut, &$byteCount): void {
+                $byteCount += strlen($chunk);
                 hash_update($sha512, $chunk);
                 hash_update($sha256, $chunk);
                 if (is_resource($jarOut)) {
@@ -1984,7 +2372,13 @@ class InstalledProjectService
 
         $response = $fileRepository->setServer($server)->getHttpClient()->withOptions(['stream' => true])->get("/api/servers/{$server->uuid}/files/contents", ['file' => $path]);
 
-        return $response->toPsrResponse()->getBody();
+        $body = $response->toPsrResponse()->getBody();
+        if ($response->status() !== 200) {
+            $body->close();
+            throw new Exception("Wings did not return a complete file for [{$path}] (HTTP {$response->status()}).");
+        }
+
+        return $body;
     }
 
     /**
@@ -2062,14 +2456,6 @@ class InstalledProjectService
         ProjectSourceKey $source = ProjectSourceKey::Modrinth,
         array $fileDetails = [],
     ): bool {
-        try {
-            $folder = $this->resolveMetadataFolder($server, $fileRepository, $type);
-        } catch (Exception $exception) {
-            report($exception);
-
-            return false;
-        }
-
         $entry = [
             'source' => $source->value,
             'project_id' => $projectId,
@@ -2081,13 +2467,30 @@ class InstalledProjectService
             'installed_at' => now()->toIso8601String(),
         ];
 
+        if ($type === ProjectType::Mod) {
+            $entry['managed_by'] = 'catalog';
+        }
         if ($author !== null) {
             $entry['author'] = $author;
         }
 
         // file_signature / hashes let the next scan trust this file without
         // downloading it again.
-        $entry += array_intersect_key($fileDetails, ['file_signature' => true, 'hashes' => true]);
+        $entry += array_intersect_key($fileDetails, ['file_signature' => true, 'hashes' => true, 'date_published' => true, 'loaders' => true]);
+
+        return $this->upsertInstalledMetadataEntry($server, $fileRepository, $entry, $type);
+    }
+
+    /** @param array<string, mixed> $entry */
+    public function upsertInstalledMetadataEntry(Server $server, DaemonFileRepository $fileRepository, array $entry, ?ProjectType $type = null): bool
+    {
+        try {
+            $folder = $this->resolveMetadataFolder($server, $fileRepository, $type);
+        } catch (Exception $exception) {
+            report($exception);
+
+            return false;
+        }
 
         return $this->metadataRepository->mutate(
             $server,

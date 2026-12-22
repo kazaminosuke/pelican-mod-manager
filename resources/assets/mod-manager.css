@@ -1,14 +1,32 @@
 .mcloader-badge .fi-icon{width:1em!important;height:1em!important;}
-.mmr-table-scroll-ctn .fi-ta-main{display:flex;flex-direction:column;height:calc(var(--mmr-viewport-height, 100dvh) - var(--mmr-table-top, 24rem) - var(--mmr-table-bottom, 2rem));min-height:15rem;}
+/* If expanded panels above the table already fill the page, leave a usable
+   minimum instead of making the table unreachable. Normal layouts use the
+   measured remaining viewport, without a desktop/mobile height floor. */
+.mmr-table-scroll-ctn .fi-ta-main{display:flex;flex-direction:column;height:max(min(4rem,20dvh),calc(var(--mmr-viewport-height, 100dvh) - var(--mmr-table-top, min(24rem, 45dvh)) - var(--mmr-table-bottom, 2rem)));min-height:0;overflow:auto;container:mmr-table/size;}
 .mmr-table-scroll-ctn{container-type:inline-size;}
+/* Filament's mobile menu can sit above .fi-layout even when the pane
+   below it has a 100dvh minimum. The actual document then always overflows
+   by the menu height, no matter how short the table is. Only release that
+   minimum on a Mod Manager page; the body keeps its own viewport minimum. */
+body.fi-panel-server .fi-main-ctn:has(.mmr-table-scroll-ctn){min-height:0;}
+/* If the page's controls already occupy the usable viewport, keeping a tiny
+   independently scrolling table creates two unusable scroll surfaces.
+   In this exceptional layout let the page expose the whole table instead. */
+.mmr-table-scroll-ctn[data-mmr-page-scroll] .fi-ta-main{height:auto;overflow:visible;container-type:normal;}
+.mmr-table-scroll-ctn[data-mmr-page-scroll] .fi-ta-content-ctn{flex:0 0 auto;overflow-x:auto;overflow-y:hidden;}
 .mmr-table-scroll-ctn .mmr-project-icon-cell .fi-ta-image img{display:block;inline-size:4.5cqi;height:auto!important;block-size:auto!important;aspect-ratio:1;object-fit:cover;}
 .mmr-table-scroll-ctn .fi-ta-main>*{flex:0 0 auto;}
 .mmr-table-scroll-ctn .fi-ta-content-ctn,.mmr-table-scroll-ctn .fi-ta-empty-state{flex:1 1 auto;min-height:0;}
 .mmr-table-scroll-ctn .fi-ta-content-ctn{overflow-y:auto;}
+/* On very short viewports, keep the toolbar, rows, and pager reachable with
+   one scrollbar on the table card instead of an inner and an outer one. */
+@container mmr-table (height < 12rem){
+    .mmr-table-scroll-ctn .fi-ta-content-ctn{flex:1 0 auto;overflow:visible;}
+}
 .mmr-table-scroll-ctn .fi-ta-content-ctn:has(>.fi-ta-table-loading-ctn){display:flex;flex-direction:column;}
 .mmr-table-scroll-ctn .fi-ta-table-loading-ctn{flex:1 1 auto;height:100%;min-height:8rem;}
 .mmr-table-scroll-ctn .fi-ta-empty-state{display:flex;align-items:center;justify-content:center;}
-.mmr-table-scroll-ctn .fi-ta-main:has(>.mmr-installed-scan-pending){height:auto;min-height:0;}
+.mmr-table-scroll-ctn .fi-ta-main:has(>.mmr-installed-scan-pending){height:auto;overflow:visible;container-type:normal;}
 .mmr-table-scroll-ctn .fi-ta-main:has(>.mmr-installed-scan-pending)>.fi-ta-content-ctn{display:none;}
 .mmr-installed-scan-pending{display:flex;align-items:center;gap:.5rem;padding:1rem;}
 .fi-ta-split.mmr-tile-stats{flex-wrap:wrap;gap:.25rem .75rem;}
@@ -33,8 +51,10 @@
 .mmr-table-scroll-ctn .mmr-pagination-placeholder-icon{transform:scaleX(-1);}
 .mmr-catalog-sort-toolbar{width:12rem;min-width:10rem;}
 .mmr-table-scroll-ctn [data-mmr-active-filters="0"] .fi-icon-btn-badge-ctn{display:none;}
-@media (max-width:40rem){.mmr-table-scroll-ctn .fi-ta-main{min-height:36rem;}.mmr-table-scroll-ctn .fi-ta-header-toolbar>div:last-child{width:100%;max-width:100%;flex:1 1 100%;flex-wrap:wrap;}.mmr-catalog-sort-toolbar{width:min(100%,10rem);min-width:8rem;}}
+@media (max-width:40rem){.mmr-table-scroll-ctn .fi-ta-header-toolbar>div:last-child{width:100%;max-width:100%;flex:1 1 100%;flex-wrap:wrap;}.mmr-catalog-sort-toolbar{width:min(100%,10rem);min-width:8rem;}}
 .mmr-table-scroll-ctn .fi-ta-table>thead{position:sticky;top:0;z-index:1;}
+.dark .mmr-table-scroll-ctn .fi-ta-table>thead{background:var(--gray-900);}
+.mmr-table-scroll-ctn .fi-ta-content-ctn[data-mmr-swr-stale]{opacity:.7;cursor:progress;transition:opacity .15s;}
 .mmr-table-scroll-ctn .mmr-row-action{flex-shrink:0;}
 .mmr-table-scroll-ctn .mmr-row-action[data-mmr-swr-row-action-color="info"]{color:rgb(59 130 246);}
 .mmr-table-scroll-ctn .mmr-row-action[data-mmr-swr-row-action-color="success"]{color:rgb(16 185 129);}
@@ -45,6 +65,12 @@
 .dark .mmr-table-scroll-ctn .mmr-row-action[data-mmr-swr-row-action-color="warning"]{color:rgb(251 191 36);}
 .dark .mmr-table-scroll-ctn .mmr-row-action[data-mmr-swr-row-action-color="danger"]{color:rgb(248 113 113);}
 .mmr-table-scroll-ctn .mmr-row-action-icon{display:block;width:1.75rem;height:1.75rem;flex:0 0 1.75rem;background:currentColor;-webkit-mask:var(--mmr-row-action-mask) center/contain no-repeat;mask:var(--mmr-row-action-mask) center/contain no-repeat;}
+/* Livewire marks only the originating button between send and finish. */
+.mmr-table-scroll-ctn .mmr-row-action[data-loading]:not(:disabled){cursor:progress;}
+.mmr-table-scroll-ctn .mmr-row-action[data-loading]:not(:disabled) .mmr-row-action-icon{display:grid;place-items:center;background:none;-webkit-mask:none;mask:none;}
+.mmr-table-scroll-ctn .mmr-row-action[data-loading]:not(:disabled) .mmr-row-action-icon::before{content:"";width:1.1rem;height:1.1rem;box-sizing:border-box;border:2px solid currentColor;border-inline-end-color:transparent;border-radius:50%;animation:mmr-version-loading .7s linear infinite;}
+@keyframes mmr-version-loading{to{transform:rotate(1turn);}}
+@media (prefers-reduced-motion:reduce){.mmr-table-scroll-ctn .mmr-row-action[data-loading]:not(:disabled) .mmr-row-action-icon::before{animation:none;}}
 .mmr-table-scroll-ctn .mmr-row-action[data-mmr-swr-row-action="versions"]{--mmr-row-action-mask:url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20viewBox%3D%270%200%2024%2024%27%20fill%3D%27none%27%20stroke%3D%27black%27%20stroke-width%3D%272%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27%3E%3Cpath%20d%3D%22M9%206l11%200%22%2F%3E%3Cpath%20d%3D%22M9%2012l11%200%22%2F%3E%3Cpath%20d%3D%22M9%2018l11%200%22%2F%3E%3Cpath%20d%3D%22M5%206l0%20.01%22%2F%3E%3Cpath%20d%3D%22M5%2012l0%20.01%22%2F%3E%3Cpath%20d%3D%22M5%2018l0%20.01%22%2F%3E%3C%2Fsvg%3E");}
 .mmr-table-scroll-ctn .mmr-row-action[data-mmr-swr-row-action="install_latest"]{--mmr-row-action-mask:url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20viewBox%3D%270%200%2024%2024%27%20fill%3D%27none%27%20stroke%3D%27black%27%20stroke-width%3D%272%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27%3E%3Cpath%20d%3D%22M4%2017v2a2%202%200%200%200%202%202h12a2%202%200%200%200%202%20-2v-2%22%2F%3E%3Cpath%20d%3D%22M7%2011l5%205l5%20-5%22%2F%3E%3Cpath%20d%3D%22M12%204l0%2012%22%2F%3E%3C%2Fsvg%3E");}
 .mmr-table-scroll-ctn .mmr-row-action[data-mmr-swr-row-action="update"]{--mmr-row-action-mask:url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20viewBox%3D%270%200%2024%2024%27%20fill%3D%27none%27%20stroke%3D%27black%27%20stroke-width%3D%272%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27%3E%3Cpath%20d%3D%22M20%2011a8.1%208.1%200%200%200%20-15.5%20-2m-.5%20-4v4h4%22%2F%3E%3Cpath%20d%3D%22M4%2013a8.1%208.1%200%200%200%2015.5%202m.5%204v-4h-4%22%2F%3E%3C%2Fsvg%3E");}

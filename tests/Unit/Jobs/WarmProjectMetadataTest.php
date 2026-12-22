@@ -155,6 +155,67 @@ class WarmProjectMetadataTest extends TestCase
         self::assertTrue(true);
     }
 
+    public function test_overlapping_non_batch_job_does_not_fetch_a_project_during_priming(): void
+    {
+        $cache = new LaravelCacheRepository(new ArrayStore());
+        $source = Mockery::mock(implode(',', [ProjectSourceInterface::class, ProjectMetadataPeekManyInterface::class]));
+        $registry = Mockery::mock(ProjectSourceRegistry::class);
+        $registry->shouldReceive('getByValue')->with('hangar')->andReturn($source);
+        $source->shouldReceive('isConfigured')->andReturnTrue();
+
+        $primed = [];
+        $fetches = [];
+        $source->shouldReceive('peekProjects')->andReturnUsing(function (array $ids) use (&$primed): array {
+            $peek = [];
+            foreach ($ids as $id) {
+                $peek[$id] = ['data' => $primed[$id] ?? null, 'pending' => !isset($primed[$id])];
+            }
+
+            return $peek;
+        });
+        $source->shouldReceive('getProjectsByIds')->andReturnUsing(function (array $ids) use (&$fetches): array {
+            $fetches[] = $ids;
+
+            return array_fill_keys($ids, ['title' => 'Project']);
+        });
+        $source->shouldReceive('primeProjects')->andReturnUsing(function (array $projects) use ($registry, $cache, &$primed): void {
+            if (array_keys($projects) === ['a']) {
+                (new WarmProjectMetadata('hangar', ['a', 'b']))->handle($registry, $cache);
+            }
+            $primed += $projects;
+        });
+
+        (new WarmProjectMetadata('hangar', ['a']))->handle($registry, $cache);
+
+        self::assertSame([['a'], ['b']], $fetches);
+        self::assertCount(2, $primed);
+    }
+
+    public function test_non_batch_priming_failure_propagates_and_releases_all_project_locks(): void
+    {
+        $cache = new LaravelCacheRepository(new ArrayStore());
+        $source = Mockery::mock(ProjectSourceInterface::class);
+        $registry = Mockery::mock(ProjectSourceRegistry::class);
+        $registry->shouldReceive('getByValue')->with('hangar')->andReturn($source);
+        $source->shouldReceive('isConfigured')->andReturnTrue();
+        $source->shouldReceive('getProjectsByIds')->with(['a', 'b'])->andReturn(['a' => ['title' => 'A']]);
+        $failure = new RuntimeException('cache unavailable');
+        $source->shouldReceive('primeProjects')->once()->andThrow($failure);
+
+        try {
+            (new WarmProjectMetadata('hangar', ['a', 'b']))->handle($registry, $cache);
+            self::fail('The priming error should reach the worker.');
+        } catch (RuntimeException $error) {
+            self::assertSame($failure, $error);
+        }
+
+        foreach (['a', 'b'] as $id) {
+            $lock = $cache->lock('mmr_warm_project:hangar:'.hash('sha256', $id), 30);
+            self::assertTrue($lock->get());
+            $lock->release();
+        }
+    }
+
     public function test_handle_refetches_only_ids_still_pending_when_an_overlapping_job_already_filled_cache(): void
     {
         $modrinth = Mockery::mock(ModrinthSource::class);

@@ -104,6 +104,42 @@ enum MinecraftLoader: string implements HasIcon, HasLabel
         return $loader !== null ? self::tryFrom($loader) : null;
     }
 
+    /**
+     * The loader a page for $type works with. A hybrid server (Mohist,
+     * Arclight, Ketting...) runs mods with its primary loader and plugins
+     * through a Bukkit-family API.
+     */
+    public static function forType(Server $server, ProjectType $type): ?MinecraftLoader
+    {
+        if (($override = CatalogCompatibilityOverride::loader($server)) !== null) {
+            return self::tryFrom($override);
+        }
+
+        if ($type === ProjectType::Plugin && ($plugin = self::hybridPluginLoader($server)) !== null) {
+            return self::tryFrom($plugin);
+        }
+
+        return self::fromServer($server);
+    }
+
+    /**
+     * The plugin API of an auto-detected hybrid egg whose primary project
+     * type is mods, or null. Eggs that declare their own type through
+     * features or tags are never treated as hybrids.
+     */
+    public static function hybridPluginLoader(Server $server): ?string
+    {
+        if (!(bool) config('pelican-mod-manager.egg_autodetect_enabled', true)
+            || ProjectType::fromServerExplicit($server) !== null
+            || self::fromTags($server->egg->tags ?? []) !== null) {
+            return null;
+        }
+
+        $resolved = EggProfileResolver::resolve($server);
+
+        return $resolved->projectType === 'mod' ? $resolved->pluginLoader : null;
+    }
+
     /** @param string[] $tags */
     public static function fromTags(array $tags): ?MinecraftLoader
     {
@@ -124,15 +160,17 @@ enum MinecraftLoader: string implements HasIcon, HasLabel
                 return self::Quilt;
             }
 
-            if (in_array('folia', $tags)) {
+            // Canvas (CanvasMC) is a Folia fork, DivineMC a Purpur fork, and
+            // the rest Paper forks that load Paper plugins.
+            if (in_array('folia', $tags) || in_array('canvasmc', $tags)) {
                 return self::Folia;
             }
 
-            if (in_array('purpur', $tags)) {
+            if (in_array('purpur', $tags) || in_array('divinemc', $tags)) {
                 return self::Purpur;
             }
 
-            if (in_array('paper', $tags) || in_array('leaf', $tags)) {
+            if (array_intersect(['paper', 'leaf', 'pufferfish', 'gale', 'leaves', 'plazma'], $tags) !== []) {
                 return self::Paper;
             }
 

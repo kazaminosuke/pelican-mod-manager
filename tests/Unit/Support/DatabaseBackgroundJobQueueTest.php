@@ -186,6 +186,18 @@ class DatabaseBackgroundJobQueueTest extends TestCase
         }
     }
 
+    public function test_heartbeat_query_failure_is_not_reported_as_a_superseded_reservation(): void
+    {
+        $queue = new DatabaseBackgroundJobQueue();
+        self::assertTrue($queue->push(BackgroundJob::SCAN, ['server_id' => 1]));
+        $claimed = $queue->claim();
+        self::assertIsArray($claimed);
+
+        Capsule::schema()->drop('mod_manager_background_jobs');
+
+        self::assertTrue($queue->heartbeat($claimed['id'], $claimed['attempts']));
+    }
+
     public function test_claim_prioritizes_interactive_jobs_ahead_of_speculative_warm_search(): void
     {
         $queue = new DatabaseBackgroundJobQueue();

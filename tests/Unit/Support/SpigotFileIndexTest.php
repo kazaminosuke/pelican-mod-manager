@@ -73,5 +73,17 @@ class SpigotFileIndexTest extends TestCase
         self::assertCount(2, $found);
         self::assertSame('28140', $found[$hashA]['resource_id']);
         self::assertSame('34315', $found[$hashB]['resource_id']);
+
+        // After the batch read, remembering unchanged rows touches no table:
+        // a scan of many unchanged plugins writes only what changed.
+        Capsule::connection()->flushQueryLog();
+        Capsule::connection()->enableQueryLog();
+        try {
+            $freshIndex->remember($hashA, '28140', '648014', '5.5.71', 'LuckPerms');
+            $freshIndex->remember($hashB, '34315', '344916', '1.7.3', 'Vault');
+            self::assertSame([], Capsule::connection()->getQueryLog());
+        } finally {
+            Capsule::connection()->disableQueryLog();
+        }
     }
 }

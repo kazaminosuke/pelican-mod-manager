@@ -12,6 +12,10 @@ final class InstalledOperationState
 
     public const STATUS_RUNNING = 'running';
 
+    public const STATUS_WAITING_FILES = 'waiting_files';
+
+    public const STATUS_WAITING_REVIEW = 'waiting_review';
+
     public const STATUS_COMPLETED = 'completed';
 
     public const STATUS_FAILED = 'failed';
@@ -28,6 +32,8 @@ final class InstalledOperationState
     private const STATUSES = [
         self::STATUS_QUEUED,
         self::STATUS_RUNNING,
+        self::STATUS_WAITING_FILES,
+        self::STATUS_WAITING_REVIEW,
         self::STATUS_COMPLETED,
         self::STATUS_FAILED,
     ];
@@ -47,6 +53,7 @@ final class InstalledOperationState
         public readonly string $queuedAt,
         public readonly ?string $startedAt,
         public readonly ?string $finishedAt,
+        private readonly ?string $terminalId = null,
     ) {
         if (!in_array($status, self::STATUSES, true)) {
             throw new InvalidArgumentException("Invalid installed operation status [{$status}].");
@@ -150,6 +157,23 @@ final class InstalledOperationState
         );
     }
 
+    public function waitingForFiles(string $status = self::STATUS_WAITING_FILES): self
+    {
+        return new self(
+            status: $status,
+            operation: $this->operation,
+            serverId: $this->serverId,
+            projectType: $this->projectType,
+            progress: $this->progress,
+            total: $this->total,
+            result: [],
+            error: null,
+            queuedAt: $this->queuedAt,
+            startedAt: $this->startedAt,
+            finishedAt: null,
+        );
+    }
+
     /**
      * @param array<string, mixed> $result
      */
@@ -167,6 +191,7 @@ final class InstalledOperationState
             queuedAt: $this->queuedAt,
             startedAt: $this->startedAt ?? self::timestamp($now),
             finishedAt: self::timestamp($now),
+            terminalId: bin2hex(random_bytes(16)),
         );
     }
 
@@ -187,6 +212,7 @@ final class InstalledOperationState
             queuedAt: $this->queuedAt,
             startedAt: $this->startedAt,
             finishedAt: self::timestamp($now),
+            terminalId: bin2hex(random_bytes(16)),
         );
     }
 
@@ -209,6 +235,7 @@ final class InstalledOperationState
             queuedAt: $this->queuedAt,
             startedAt: $this->startedAt,
             finishedAt: $this->finishedAt,
+            terminalId: $this->terminalId,
         );
     }
 
@@ -243,6 +270,13 @@ final class InstalledOperationState
         return in_array($this->status, [self::STATUS_COMPLETED, self::STATUS_FAILED], true);
     }
 
+    public function terminalReceipt(): string
+    {
+        // Pre-upgrade cache entries have no random receipt. Hash their
+        // normalized payload so each reader computes the same legacy key.
+        return $this->terminalId ?? hash('sha256', serialize($this->toCachePayload()));
+    }
+
     /** @return array<string, mixed> */
     public function toCachePayload(): array
     {
@@ -259,6 +293,7 @@ final class InstalledOperationState
             'queued_at' => $this->queuedAt,
             'started_at' => $this->startedAt,
             'finished_at' => $this->finishedAt,
+            ...($this->terminalId === null ? [] : ['terminal_id' => $this->terminalId]),
         ];
     }
 
@@ -299,6 +334,8 @@ final class InstalledOperationState
                 queuedAt: $payload['queued_at'],
                 startedAt: $payload['started_at'],
                 finishedAt: $payload['finished_at'],
+                terminalId: is_string($payload['terminal_id'] ?? null)
+                    && preg_match('/^[a-f0-9]{32}$/D', $payload['terminal_id']) ? $payload['terminal_id'] : null,
             );
         } catch (InvalidArgumentException) {
             return null;

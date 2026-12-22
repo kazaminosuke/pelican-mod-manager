@@ -39,7 +39,7 @@ interface ProjectSourceInterface
     /** @return string|null e.g. 'sha512', 'murmur2', or null when `supportsHashLookup()` is false */
     public function getHashAlgorithm(): ?string;
 
-    /** @return array{hits: array<int, array<string, mixed>>, total_hits: int} */
+    /** @return array{hits: array<int, array<string, mixed>>, total_hits: int, error?: bool} */
     public function search(Server $server, ProjectType $type, int $page, ?string $search = null, array $filters = []): array;
 
     /**

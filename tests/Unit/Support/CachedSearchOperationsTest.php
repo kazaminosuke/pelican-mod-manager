@@ -11,6 +11,7 @@ use Kazaminosuke\ModManager\Support\CachedSearchOperations;
 use Kazaminosuke\ModManager\Support\SourceCache;
 use Kazaminosuke\ModManager\Support\SourceFetchSpec;
 use Mockery;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 class CachedSearchOperationsTest extends TestCase
@@ -53,6 +54,36 @@ class CachedSearchOperationsTest extends TestCase
         self::assertTrue($search->hasFreshCached($spec));
         self::assertSame($payload, $search->search($spec));
         self::assertFalse($search->warm($spec));
+    }
+
+    /** @param array{hits: array<int, mixed>, total_hits: int} $payload */
+    #[DataProvider('cachedSearchResults')]
+    public function test_search_failure_with_cached_data(array $payload, bool $fresh, bool $error): void
+    {
+        $spec = new SourceFetchSpec('modrinth', 'search', ['query' => 'fixture']);
+        $store = new LaravelCacheRepository(new ArrayStore());
+        $store->put($spec->cacheKey(), [
+            'v' => SourceCache::SCHEMA_VERSION,
+            'data' => $payload,
+            'fresh_until' => time() + ($fresh ? 60 : -1),
+        ], 300);
+        $executor = Mockery::mock(SourceFetchExecutorInterface::class);
+        $executor->shouldReceive('fetch')->times($fresh ? 0 : 1)->andThrow(new \RuntimeException('provider offline'));
+        $config = new LaravelConfigRepository(['queue' => ['default' => 'sync']]);
+        $cache = new SourceCache($store, new InstalledOperationManager($store, $config), $executor);
+        $search = new CachedSearchOperations($cache);
+
+        self::assertSame($payload + ['error' => $error], $search->searchWithStatus($spec));
+        self::assertFalse($cache->peek($spec)['retry_delayed']);
+    }
+
+    public static function cachedSearchResults(): iterable
+    {
+        $empty = ['hits' => [], 'total_hits' => 0];
+
+        yield 'failed refresh of stale empty' => [$empty, false, true];
+        yield 'fresh empty without a fetch' => [$empty, true, false];
+        yield 'stale rows survive a failed refresh' => [['hits' => [['project_id' => 'fixture']], 'total_hits' => 1], false, false];
     }
 
     private function sourceCache(SourceFetchExecutorInterface $executor): SourceCache

@@ -5,6 +5,7 @@ namespace Kazaminosuke\ModManager\Support;
 use App\Models\Egg;
 use App\Models\Server;
 use Kazaminosuke\ModManager\Models\ModManagerEggProfile;
+use Kazaminosuke\ModManager\Services\ServerJarDetector;
 
 /**
  * Resolves what an egg is (project type / loader / datapack support / which
@@ -59,6 +60,9 @@ final class EggProfileResolver
         'LOADER_VERSION',
     ];
 
+    /** Sources that identify the egg itself, never replaced by a JAR match. */
+    public const EXACT_SOURCES = ['manual', 'uuid', 'update_url', 'name_signature'];
+
     /** @var array<string, ResolvedEggProfile> */
     private static array $resolved = [];
 
@@ -73,7 +77,35 @@ final class EggProfileResolver
             return self::$resolved[$key];
         }
 
-        return self::$resolved[$key] = self::resolveForEgg($egg);
+        $resolved = self::resolveForEgg($egg);
+
+        // A single egg can install different server software, chosen by a
+        // variable (MohistMC's PROJECT picks Mohist or Banner, Arclight's
+        // ARCLIGHT_LOADER picks Forge, NeoForge or Fabric).
+        if ($resolved->loaderVariable !== null) {
+            $resolved = self::withVariableLoader($server, $resolved);
+        }
+
+        // The server JAR's MCJars match fills in only where the egg itself
+        // was not identified exactly; a manual profile always wins, and an
+        // exact egg match that disagrees is left for diagnostics to show.
+        if (!in_array($resolved->source, self::EXACT_SOURCES, true) && ServerJarDetector::enabled()) {
+            $match = app(ServerJarDetector::class)->storedMatch($server);
+            if ($match !== null) {
+                $resolved = ResolvedEggProfile::fromServerJar($match, $resolved);
+            }
+        }
+
+        return self::$resolved[$key] = $resolved;
+    }
+
+    private static function withVariableLoader(Server $server, ResolvedEggProfile $resolved): ResolvedEggProfile
+    {
+        $variable = $resolved->loaderVariable;
+        $value = EffectiveEggVariableValues::read($server, [$variable['name']])->get($variable['name']);
+        $loader = is_string($value) ? ($variable['values'][strtolower(trim($value))] ?? null) : null;
+
+        return $loader !== null ? $resolved->withLoader($loader) : $resolved;
     }
 
     public static function clear(): void
@@ -115,21 +147,22 @@ final class EggProfileResolver
             return ResolvedEggProfile::none();
         }
 
+        // An operator's saved profile always wins over the shipped
+        // database, including for eggs the database resolves on its own.
+        $manual = ModManagerEggProfile::query()->where('egg_id', $egg->getKey())->first();
+        if ($manual !== null) {
+            return ResolvedEggProfile::fromManual($manual);
+        }
+
         if ($profile !== null && $profile->status === 'resolved') {
             return ResolvedEggProfile::fromProfile($profile, $source);
         }
 
         // From here, $profile is either null (no JSON match at all) or a
         // manual_required match (a known-but-unresolvable-automatically egg,
-        // e.g. a modpack). Both fall through to the same manual-profile
-        // check and, failing that, the same "is this worth prompting for"
-        // decision.
+        // e.g. a modpack). Both fall through to the same "is this worth
+        // prompting for" decision.
         $heuristicType = $profile === null ? self::heuristicProjectType($egg) : null;
-
-        $manual = ModManagerEggProfile::query()->where('egg_id', $egg->getKey())->first();
-        if ($manual !== null) {
-            return ResolvedEggProfile::fromManual($manual);
-        }
 
         $plausiblyMinecraft = $profile !== null
             || $heuristicType !== null

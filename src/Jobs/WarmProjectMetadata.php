@@ -102,44 +102,47 @@ final class WarmProjectMetadata
         }
 
         try {
-            if ($locks !== [] && $source instanceof ProjectMetadataPeekManyInterface) {
-                $projectIds = $this->stillPendingProjectIds($source, $projectIds);
+            try {
+                if ($locks !== [] && $source instanceof ProjectMetadataPeekManyInterface) {
+                    $projectIds = $this->stillPendingProjectIds($source, $projectIds);
 
-                if ($projectIds === []) {
+                    if ($projectIds === []) {
+                        return;
+                    }
+                }
+
+                if ($source instanceof AuthoritativeBatchProjectSourceInterface) {
+                    // Only the sources with a real batch endpoint make a missing
+                    // id conclusive. Their fresh-only method prevents stale batch
+                    // cache data from becoming a newly fresh negative entry.
+                    $map = $source->getProjectsByIdsForMetadataWarm($projectIds);
+                    $source->primeProjects($this->includeConfirmedMissingProjects($projectIds, $map));
+
                     return;
                 }
-            }
 
-            if ($source instanceof AuthoritativeBatchProjectSourceInterface) {
-                // Only the sources with a real batch endpoint make a missing
-                // id conclusive. Their fresh-only method prevents stale batch
-                // cache data from becoming a newly fresh negative entry.
-                $map = $source->getProjectsByIdsForMetadataWarm($projectIds);
-                $source->primeProjects($this->includeConfirmedMissingProjects($projectIds, $map));
+                $map = $source->getProjectsByIds($projectIds);
+            } catch (Throwable $exception) {
+                report($exception);
+
+                // Modrinth and CurseForge warm several individual metadata keys
+                // through one authoritative batch cache key. The batch-level
+                // failure marker alone is invisible to the Installed render path,
+                // which reads those individual keys; fan its short retry cooldown
+                // out without treating the projects as definitively missing.
+                if ($source instanceof AuthoritativeBatchProjectSourceInterface) {
+                    $source->deferProjectMetadataRetries($projectIds);
+                }
 
                 return;
             }
 
-            $map = $source->getProjectsByIds($projectIds);
-        } catch (Throwable $exception) {
-            report($exception);
-
-            // Modrinth and CurseForge warm several individual metadata keys
-            // through one authoritative batch cache key. The batch-level
-            // failure marker alone is invisible to the Installed render path,
-            // which reads those individual keys; fan its short retry cooldown
-            // out without treating the projects as definitively missing.
-            if ($source instanceof AuthoritativeBatchProjectSourceInterface) {
-                $source->deferProjectMetadataRetries($projectIds);
+            if ($map !== []) {
+                // Keep the claim until the individual entries are visible.
+                $source->primeProjects($map);
             }
-
-            return;
         } finally {
             $this->releaseProjectLocks($locks);
-        }
-
-        if ($map !== []) {
-            $source->primeProjects($map);
         }
     }
 

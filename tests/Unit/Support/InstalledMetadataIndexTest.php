@@ -48,6 +48,68 @@ final class InstalledMetadataIndexTest extends TestCase
         self::assertSame(['modrinth:lithium'], array_keys($second));
     }
 
+    public function test_warm_generation_reads_marker_and_visible_entries_together(): void
+    {
+        $cache = new class(new ArrayStore()) extends Repository
+        {
+            /** @var list<list<string>|string> */
+            public array $reads = [];
+
+            public function get($key, $default = null): mixed
+            {
+                $this->reads[] = $key;
+
+                return parent::get($key, $default);
+            }
+
+            public function many(array $keys)
+            {
+                $this->reads[] = $keys;
+
+                return parent::many($keys);
+            }
+        };
+        $server = $this->server();
+        $index = new InstalledMetadataIndex($cache);
+        $index->prime($server, ProjectType::Mod, 4, [$this->entry('sodium'), $this->entry('hidden')]);
+        $cache->reads = [];
+
+        $entries = $index->getMany(
+            $server, ProjectType::Mod, 4, ['modrinth:sodium', 'modrinth:missing', 'modrinth:sodium'],
+            static fn () => throw new \RuntimeException('Warm metadata must not reload Wings.'),
+        );
+
+        $prefix = 'installed_metadata_index:v1:42:mod:4';
+        self::assertSame(['modrinth:sodium'], array_keys($entries));
+        self::assertSame([[
+            $prefix.':ready',
+            $prefix.':entry:'.hash('sha256', 'modrinth:sodium'),
+            $prefix.':entry:'.hash('sha256', 'modrinth:missing'),
+        ]], $cache->reads);
+    }
+
+    public function test_unpublished_rows_are_ignored_and_ready_empty_generation_stays_empty(): void
+    {
+        $cache = new Repository(new ArrayStore());
+        $index = new InstalledMetadataIndex($cache);
+        $server = $this->server();
+        $identity = 'modrinth:sodium';
+        $cache->put('installed_metadata_index:v1:42:mod:4:entry:'.hash('sha256', $identity), $this->entry('sodium'), 60);
+
+        $loads = 0;
+        $unavailable = static function () use (&$loads): InstalledMetadataReadResult {
+            $loads++;
+
+            return new InstalledMetadataReadResult(InstalledMetadataDocument::empty(), InstalledMetadataReadStatus::Unavailable);
+        };
+        self::assertSame([], $index->getMany($server, ProjectType::Mod, 4, [$identity], $unavailable));
+        self::assertSame(1, $loads);
+
+        $index->prime($server, ProjectType::Mod, 5, []);
+        self::assertSame([], $index->getMany($server, ProjectType::Mod, 5, [$identity], $unavailable));
+        self::assertSame(1, $loads);
+    }
+
     public function test_hydration_generation_change_reloads_the_source_document(): void
     {
         $index = new InstalledMetadataIndex(new Repository(new ArrayStore()));

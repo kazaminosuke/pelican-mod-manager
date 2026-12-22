@@ -16,6 +16,7 @@ use Kazaminosuke\ModManager\Contracts\ProjectSourceInterface;
 use Kazaminosuke\ModManager\Contracts\SourceFetchExecutorInterface;
 use Kazaminosuke\ModManager\Contracts\SourceFetchHandlerInterface;
 use Kazaminosuke\ModManager\Exceptions\PartialSourceFetchException;
+use Kazaminosuke\ModManager\Exceptions\SourceFetchInFlightException;
 use Kazaminosuke\ModManager\Exceptions\SourceFetchNotFoundException;
 use Kazaminosuke\ModManager\Jobs\BackgroundJob;
 use Kazaminosuke\ModManager\Jobs\RevalidateSourceCache;
@@ -341,11 +342,44 @@ class SourceCacheTest extends TestCase
         $executor->shouldNotReceive('fetch');
         $executor->shouldReceive('emptyResult')->once()->with($spec)->andReturn($empty);
 
-        $result = $this->sourceCache($cache, 'sync', $executor)
-            ->swr($spec, CacheProfile::Search);
+        $sourceCache = $this->sourceCache($cache, 'sync', $executor);
+        $result = $sourceCache->swr($spec, CacheProfile::Search);
 
         self::assertSame($empty, $result);
-        self::assertIsArray($cache->get($spec->cacheKey().':failure:v1'));
+        // Waiting on another request's fetch is not an upstream outage: no
+        // cooldown for other visitors, but this render still reads as
+        // "try again" rather than "no results".
+        self::assertNull($cache->get($spec->cacheKey().':failure:v1'));
+        self::assertTrue($sourceCache->hasSearchRefreshFailure($spec));
+    }
+
+    public function test_required_lock_timeout_is_rethrown_without_a_failure_marker(): void
+    {
+        $lock = Mockery::mock(CacheLock::class);
+        $lock->shouldReceive('block')->once()->andThrow(new LockTimeoutException());
+        $store = new class($lock) extends ArrayStore
+        {
+            public function __construct(private readonly CacheLock $forcedLock)
+            {
+                parent::__construct();
+            }
+
+            public function lock($name, $seconds = 0, $owner = null): CacheLock
+            {
+                return $this->forcedLock;
+            }
+        };
+        $cache = new LaravelCacheRepository($store);
+        $spec = new SourceFetchSpec('modrinth', 'project', ['project_id' => 'one']);
+        $executor = Mockery::mock(SourceFetchExecutorInterface::class);
+        $executor->shouldNotReceive('fetch');
+
+        try {
+            $this->sourceCache($cache, 'sync', $executor)->swrRequired($spec, CacheProfile::ProjectMetadata);
+            self::fail('A required read must not report an in-flight fetch as a result.');
+        } catch (SourceFetchInFlightException) {
+            self::assertNull($cache->get($spec->cacheKey().':failure:v1'));
+        }
     }
 
     public function test_queue_runtime_reset_discards_process_probe_memos(): void
@@ -577,6 +611,26 @@ class SourceCacheTest extends TestCase
             ->swrForAction($spec, CacheProfile::InstalledLatest));
     }
 
+    public function test_action_read_does_not_reuse_an_expired_empty_result_when_the_provider_fails(): void
+    {
+        $cache = $this->cache();
+        $spec = $this->versionsSpec();
+        $cache->put($spec->cacheKey(), $this->entry([], time() - 1), 300);
+        $executor = Mockery::mock(SourceFetchExecutorInterface::class);
+        $executor->shouldReceive('fetch')->once()->andThrow(new RuntimeException('offline'));
+        $sourceCache = $this->sourceCache($cache, 'database', $executor);
+
+        try {
+            $sourceCache->swrForAction($spec, CacheProfile::InstalledLatest);
+            self::fail('The expired empty result must not mask the upstream failure.');
+        } catch (RuntimeException $exception) {
+            self::assertSame('offline', $exception->getMessage());
+        }
+
+        $this->expectExceptionMessage('temporarily unavailable');
+        $sourceCache->swrForAction($spec, CacheProfile::InstalledLatest);
+    }
+
     public function test_action_read_uses_a_fresh_entry_without_fetching(): void
     {
         $cache = $this->cache();
@@ -623,6 +677,61 @@ class SourceCacheTest extends TestCase
 
         self::assertSame($data, $result['data']);
         self::assertFalse($result['pending']);
+    }
+
+    public function test_stale_update_check_keeps_polling_until_the_new_candidate_lands(): void
+    {
+        $cache = $this->cache();
+        $spec = new SourceFetchSpec('hangar', 'latest', ['project_ids' => ['a']]);
+        $cache->put($spec->cacheKey(), $this->entry(['old'], time() - 1), 300);
+        $executor = Mockery::mock(SourceFetchExecutorInterface::class);
+        $executor->shouldReceive('fetch')->once()
+            ->with($spec, CacheProfile::InstalledLatest->backgroundTimeoutSeconds())
+            ->andReturn(['new']);
+        $source = $this->sourceCache($cache, 'database', $executor);
+
+        self::assertTrue($source->peekLatest($spec)['pending']);
+        self::assertTrue($source->peekLatest($spec)['pending']);
+        self::assertCount(1, $this->backgroundRunner->spawned);
+
+        self::assertTrue($source->revalidate($spec, CacheProfile::InstalledLatest));
+        self::assertSame(['new'], $source->peekLatest($spec)['data']);
+        self::assertFalse($source->peekLatest($spec)['pending']);
+        self::assertSame(['new'], $source->latestForAction($spec));
+    }
+
+    public function test_partial_update_check_keeps_successful_rows_without_committing_a_partial_batch(): void
+    {
+        $cache = $this->cache();
+        $spec = new SourceFetchSpec('spigot', 'latest', ['project_ids' => ['4', '5']]);
+        $partial = ['versions' => [4 => ['id' => '123']], 'failures' => [5 => 'timeout']];
+        $executor = Mockery::mock(SourceFetchExecutorInterface::class);
+        $executor->shouldReceive('fetch')->once()->andThrow(new PartialSourceFetchException('failed', $partial));
+        $source = $this->sourceCache($cache, 'database', $executor);
+        $cache->put($spec->cacheKey(), $this->entry(['old'], time() - 1), 300);
+
+        self::assertFalse($source->revalidate($spec, CacheProfile::InstalledLatest));
+        self::assertSame($partial, $source->peekLatest($spec)['data']);
+        self::assertFalse($source->peekLatest($spec)['pending']);
+        self::assertSame(['old'], $cache->get($spec->cacheKey())['data']);
+
+        $this->expectException(RuntimeException::class);
+        $source->latestForAction($spec);
+    }
+
+    public function test_unavailable_update_dispatch_or_failed_refresh_is_not_a_negative_match(): void
+    {
+        $cache = $this->cache();
+        $spec = new SourceFetchSpec('spigot', 'latest');
+        $executor = Mockery::mock(SourceFetchExecutorInterface::class);
+        $executor->shouldNotReceive('fetch');
+        self::assertTrue($this->sourceCache($cache, 'sync', $executor)->peekLatest($spec)['failed']);
+
+        $source = $this->sourceCache($cache, 'database', $executor);
+        $source->markRetryDelayedMany([$spec], CacheProfile::InstalledLatest);
+        self::assertTrue($source->peekLatest($spec)['failed']);
+        self::assertFalse($source->peekLatest($spec)['pending']);
+        self::assertCount(0, $this->backgroundRunner->spawned);
     }
 
     public function test_deferred_stale_hit_returns_data_immediately_and_queues_one_revalidation(): void
