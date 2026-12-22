@@ -25,6 +25,7 @@ use Kazaminosuke\ModManager\Support\CacheProfile;
 use Kazaminosuke\ModManager\Support\CatalogFields;
 use Kazaminosuke\ModManager\Support\LatestVersionLookupRequest;
 use Kazaminosuke\ModManager\Support\LatestVersionLookupResult;
+use Kazaminosuke\ModManager\Support\LoaderCompatibility;
 use Kazaminosuke\ModManager\Support\MinecraftVersionResolver;
 use Kazaminosuke\ModManager\Support\Modpacks\ModpackFileSelector;
 use Kazaminosuke\ModManager\Support\Modpacks\ModpackLoader;
@@ -780,15 +781,10 @@ class ModrinthSource implements AuthoritativeBatchProjectSourceInterface, BatchL
     /** @return list<string> */
     private function compatibleLoaders(ProjectType $type, ?string $loader): array
     {
-        if ($loader === null) {
-            return [];
-        }
-
-        // Many Paper plugins run on Purpur but do not list it separately.
-        // This is one-way and does not make Folia or proxy builds compatible.
-        return $type === ProjectType::Plugin && $loader === MinecraftLoader::Purpur->value
-            ? [$loader, MinecraftLoader::Paper->value]
-            : [$loader];
+        // Quilt also loads Fabric mods, Paper/Purpur Spigot and Bukkit
+        // plugins, and Waterfall BungeeCord plugins. LoaderCompatibility
+        // keeps the warning for builds that only list the compatible one.
+        return LoaderCompatibility::accepted($type, $loader);
     }
 
     /** @return array{loader?: string, loaders?: list<string>} */
