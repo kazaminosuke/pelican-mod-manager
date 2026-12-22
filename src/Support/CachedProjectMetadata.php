@@ -144,7 +144,7 @@ final class CachedProjectMetadata
     /**
      * @param array<int, string|int> $projectIds
      * @param callable(string): ?SourceFetchSpec $specForProject
-     * @param (callable(list<string>): array<string, mixed>)|null $fetchPending
+     * @param (callable(list<string>): array<string, mixed>)|null $fetchPending Returns loaded projects, with null for a confirmed miss
      * @return array<string, mixed>
      */
     public function getMany(
@@ -210,8 +210,22 @@ final class CachedProjectMetadata
             $fetched = [];
         }
 
+        // A null value is a confirmed miss and is primed as one. An id left out
+        // entirely failed to load: give it the short retry cooldown, or the
+        // render path would keep reporting it as pending and re-queue it.
+        $unanswered = [];
+        foreach ($pending as $projectId) {
+            if (!array_key_exists($projectId, $fetched)) {
+                $unanswered[] = $projectId;
+            }
+        }
+
         if ($fetched !== []) {
             $this->primeMany($fetched, $specForProject);
+        }
+
+        if ($unanswered !== [] && !$authoritative) {
+            $this->markRetryDelayedMany($unanswered, $specForProject);
         }
 
         foreach ($pending as $projectId) {
