@@ -178,7 +178,10 @@ final class DatabaseBackgroundJobQueue implements BackgroundJobQueue
             return $claim->update(['reserved_at' => $now]) === 1
                 || $claim->where('reserved_at', $now)->exists();
         } catch (Throwable) {
-            return false;
+            // A failed query says nothing about who owns the row. Reporting
+            // "superseded" would abandon healthy work and strand its lease.
+            // A real replacement claim is still fenced by its newer lease epoch.
+            return true;
         }
     }
 
