@@ -1403,22 +1403,10 @@
 
             controller.lastRenderedView = debugEnabled() ? describeViewState(wire) : null;
 
-            // The Installed tab's icon/downloads/date_modified enrichment is
-            // deliberately non-blocking (see ModManagerPage::pollEnrichment()):
-            // this exact morph can be a real, complete render where those
-            // fields are still the PROJECT_ICON_PLACEHOLDER_DATA_URI placeholder because
-            // the background fetch hasn't landed yet, not a loading state
-            // .fi-ta-table-loading-ctn would catch. Caching that placeholder
-            // snapshot here would make it the "last known good" projection
-            // replayed by holdCachedProjection() on every later navigation
-            // until this exact component instance happens to re-render after
-            // enrichment finishes and overwrites it - which is what made
-            // Installed-tab icons stay blank until leaving the page and
-            // coming back started a fresh component (and a fresh, already-
-            // resolved records() read). Skipping the write here instead
-            // leaves whichever snapshot was last captured while nothing was
-            // pending in place, so a stale-but-complete preview keeps being
-            // held rather than a fresher-but-incomplete one replacing it.
+            // Installed enrichment (icons, downloads, dates) fills in after a
+            // complete render (see ModManagerPage::pollEnrichment()). Do not
+            // store a snapshot that still has placeholders: it would be
+            // replayed on later visits. Keep the last complete one instead.
             const enrichmentPending = getWireValue(wire, 'pollEnrichment', false) === true;
 
             if (getRows(content).length > 0) {
@@ -1512,6 +1500,21 @@
                     skip();
                 }
             });
+
+            // A failed load never morphs: release the inert preview.
+            register('commit', ({ component, fail }) => fail(() => {
+                if (!activeComponents.has(component?.el)) {
+                    return;
+                }
+
+                wrappersIn(component.el).forEach((wrapper) => {
+                    const controller = getController(wrapper);
+                    if (controller.holding) {
+                        controller.heldContent?.querySelectorAll('[data-mmr-swr-action-projection]').forEach((n) => n.remove());
+                        stopHolding(controller);
+                    }
+                });
+            }));
 
             register('morphed', ({ component, el }) => {
                 const context = contextByComponent.get(component?.el);
