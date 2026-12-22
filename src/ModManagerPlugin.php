@@ -32,6 +32,7 @@ use Kazaminosuke\ModManager\Filament\Admin\ModpackCreationStep;
 use Kazaminosuke\ModManager\Filament\Admin\ServerModManagerTab;
 use Kazaminosuke\ModManager\Filament\Components\ModpackCatalogTable;
 use Kazaminosuke\ModManager\Filament\Server\Pages\MinecraftDatapackPage;
+use Kazaminosuke\ModManager\Filament\Server\Pages\MinecraftHybridPluginPage;
 use Kazaminosuke\ModManager\Filament\Server\Pages\MinecraftResourcePackPage;
 use Kazaminosuke\ModManager\Filament\Server\Pages\ModManagerPage;
 use Kazaminosuke\ModManager\Http\Middleware\ShiftCoreNavigationRows;
@@ -126,7 +127,7 @@ class ModManagerPlugin implements HasPluginSettings, Plugin
         // renders through the exact same content()/table. Every hook below
         // that targets this page's own table chrome must list every
         // concrete page class it needs to appear on.
-        $pageClasses = [ModManagerPage::class, MinecraftDatapackPage::class, MinecraftResourcePackPage::class];
+        $pageClasses = [ModManagerPage::class, MinecraftHybridPluginPage::class, MinecraftDatapackPage::class, MinecraftResourcePackPage::class];
         $tableClasses = [...$pageClasses, ModpackCatalogTable::class];
         $panel->renderHook(
             TablesRenderHook::TOOLBAR_SEARCH_AFTER,
@@ -657,6 +658,10 @@ class ModManagerPlugin implements HasPluginSettings, Plugin
 
         if (in_array($primaryType, [ProjectType::Mod, ProjectType::Plugin], true)) {
             $types[] = $primaryType;
+        }
+
+        if ($primaryType === ProjectType::Mod && ProjectType::supportsHybridPlugins($server)) {
+            $types[] = ProjectType::Plugin;
         }
 
         if (ProjectType::supportsDatapacks($server)) {

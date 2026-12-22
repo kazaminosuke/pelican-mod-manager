@@ -325,7 +325,8 @@ final class ServerModManagerTab
 
         $detected = ProjectType::fromServer($server);
 
-        return $detected === null || $detected === $type;
+        return $detected === null || $detected === $type
+            || ($type === ProjectType::Plugin && ProjectType::supportsHybridPlugins($server));
     }
 
     private static function overrideState(Server $server, string $globalKey): string
