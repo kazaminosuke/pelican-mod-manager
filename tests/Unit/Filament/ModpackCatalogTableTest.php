@@ -510,7 +510,20 @@ final class ModpackCatalogTableTest extends TestCase
             'titleStatePath' => 'mountedActions.0.data.project_title',
             'versionStatePath' => 'mountedActions.0.data.version',
         ]);
-        $server->callTableAction('install_latest', 'curseforge:925200');
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+        try {
+            $server->callTableAction('install_latest', 'curseforge:925200');
+            // The plan modal evaluates the plan from many closures; the
+            // server row is looked up once for the whole render.
+            self::assertCount(1, array_filter(
+                DB::getQueryLog(),
+                static fn (array $row): bool => preg_match('/from "servers" where "servers"."id" = \\? limit 1/', $row['query']) === 1,
+            ));
+        } finally {
+            DB::disableQueryLog();
+            DB::flushQueryLog();
+        }
         self::assertSame('reviewModpackPlan', $server->instance()->getMountedAction()?->getName());
         $serverPlanHtml = $server->getMountedActionModalHtml();
         self::assertStringContainsString('All the Mods 10', $serverPlanHtml);
