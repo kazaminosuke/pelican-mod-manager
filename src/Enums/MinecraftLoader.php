@@ -160,15 +160,17 @@ enum MinecraftLoader: string implements HasIcon, HasLabel
                 return self::Quilt;
             }
 
-            if (in_array('folia', $tags)) {
+            // Canvas (CanvasMC) is a Folia fork, DivineMC a Purpur fork, and
+            // the rest Paper forks that load Paper plugins.
+            if (in_array('folia', $tags) || in_array('canvasmc', $tags)) {
                 return self::Folia;
             }
 
-            if (in_array('purpur', $tags)) {
+            if (in_array('purpur', $tags) || in_array('divinemc', $tags)) {
                 return self::Purpur;
             }
 
-            if (in_array('paper', $tags) || in_array('leaf', $tags)) {
+            if (array_intersect(['paper', 'leaf', 'pufferfish', 'gale', 'leaves', 'plazma'], $tags) !== []) {
                 return self::Paper;
             }
 
