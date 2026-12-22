@@ -36,6 +36,7 @@ use Kazaminosuke\ModManager\Enums\ModpackProvider;
 use Kazaminosuke\ModManager\Exceptions\VersionSelectionException;
 use Kazaminosuke\ModManager\Filament\Actions\CatalogRowAction;
 use Kazaminosuke\ModManager\Filament\Admin\ModpackCreationStep;
+use Kazaminosuke\ModManager\Services\CreateModpackServer;
 use Kazaminosuke\ModManager\Services\InstalledOperationManager;
 use Kazaminosuke\ModManager\Services\ModpackCatalog;
 use Kazaminosuke\ModManager\Services\ModpackInstallCoordinator;
@@ -791,6 +792,12 @@ final class ModpackCatalogTable extends Component implements HasActions, HasSche
 
         if ($this->mode === self::MODE_SERVER) {
             return $this->existingServerBlocker($selection, $versionId);
+        }
+
+        // Matches the creation step's guard, so the modal never advances to a
+        // step that this Panel cannot submit.
+        if ($result->mode === ProvisioningMode::Archive && !CreateModpackServer::canStageBeforeWings()) {
+            return trans('pelican-mod-manager::strings.modpacks.managed_panel_required');
         }
 
         return null;
