@@ -866,7 +866,10 @@ final class ModpackCreationWizardTest extends TestCase
             ->set('data.mm_project', 'atlauncher:SevTechAges')
             ->set('data.mm_version', '3.2.3')
             ->call('create')
-            ->assertHasErrors('data.mm_guard');
+            ->assertHasErrors('data.mm_guard')
+            // The hidden guard's reason is shown on the visible catalog field.
+            ->assertSeeHtml('data-validation-error')
+            ->assertSee('ATLauncher has no Pelican egg');
         self::assertStringContainsString(
             'ATLauncher has no Pelican egg',
             (string) ModpackCreationStep::evaluateSelection('atlauncher:SevTechAges', '3.2.3')?->reasonDetail,
