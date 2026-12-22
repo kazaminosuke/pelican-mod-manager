@@ -15,7 +15,7 @@
         const button = event.target instanceof Element
             ? event.target.closest('.mmr-table-scroll-ctn button.mmr-row-action[data-loading]')
             : null;
-        if (['install_latest', 'update', 'uninstall'].includes(button?.dataset.mmrSwrRowAction)) {
+        if (['versions', 'install_latest', 'update', 'uninstall'].includes(button?.dataset.mmrSwrRowAction)) {
             event.preventDefault();
             event.stopImmediatePropagation();
         }
