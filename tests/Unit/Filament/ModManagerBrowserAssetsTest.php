@@ -295,6 +295,10 @@ final class ModManagerBrowserAssetsTest extends TestCase
         $swr = $this->asset('table-swr-cache.js');
 
         self::assertStringContainsString("target.querySelector(':scope > .fi-ta-content-ctn')", $layout);
+        // A modal's own scroll and opening transition do not change the table height.
+        self::assertStringContainsString("if (el.classList.contains('fi-modal-window-ctn')) break;", $layout);
+        self::assertStringContainsString("top = Math.max(Math.round(rect.top + scrolled), 0);", $layout);
+        self::assertStringContainsString("addEventListener('transitionend', () => measure(wrapper, 'modal-open'), { once: true });", $layout);
         self::assertStringContainsString("element.scrollTo({ top, left, behavior: 'instant' })", $layout);
         // A held cached preview shows that work started, and a failed load
         // releases it instead of leaving the table inert.
