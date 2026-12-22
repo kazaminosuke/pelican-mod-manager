@@ -73,7 +73,25 @@ final class EggProfileResolver
             return self::$resolved[$key];
         }
 
-        return self::$resolved[$key] = self::resolveForEgg($egg);
+        $resolved = self::resolveForEgg($egg);
+
+        // A single egg can install different server software, chosen by a
+        // variable (MohistMC's PROJECT picks Mohist or Banner, Arclight's
+        // ARCLIGHT_LOADER picks Forge, NeoForge or Fabric).
+        if ($resolved->loaderVariable !== null) {
+            $resolved = self::withVariableLoader($server, $resolved);
+        }
+
+        return self::$resolved[$key] = $resolved;
+    }
+
+    private static function withVariableLoader(Server $server, ResolvedEggProfile $resolved): ResolvedEggProfile
+    {
+        $variable = $resolved->loaderVariable;
+        $value = EffectiveEggVariableValues::read($server, [$variable['name']])->get($variable['name']);
+        $loader = is_string($value) ? ($variable['values'][strtolower(trim($value))] ?? null) : null;
+
+        return $loader !== null ? $resolved->withLoader($loader) : $resolved;
     }
 
     public static function clear(): void

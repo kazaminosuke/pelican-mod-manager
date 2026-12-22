@@ -54,6 +54,21 @@ class ShippedEggProfilesTest extends TestCase
         self::assertSame($loader, $resolved->loader);
     }
 
+    public function test_community_arclight_and_canvas_eggs_resolve_by_name_and_variables(): void
+    {
+        $arclight = $this->egg(null, 'Arclight', ['SERVER_JARFILE', 'MINECRAFT_VERSION', 'DOWNLOAD_URL', 'ARCLIGHT_CHANNEL', 'ARCLIGHT_LOADER']);
+        $resolved = EggProfileResolver::resolveForEgg($arclight);
+        self::assertSame('name_signature', $resolved->source);
+        self::assertSame('mod', $resolved->projectType);
+        self::assertSame('spigot', $resolved->pluginLoader);
+        self::assertSame('ARCLIGHT_LOADER', $resolved->loaderVariable['name'] ?? null);
+
+        $canvas = EggProfileResolver::resolveForEgg($this->egg(null, 'CanvasMC', ['MC_VERSION', 'CANVAS_BUILD']));
+        // Canvas is a Folia fork; Modrinth's "canvas" loader is a shader loader.
+        self::assertSame('folia', $canvas->loader);
+        self::assertSame('plugin', $canvas->projectType);
+    }
+
     public function test_every_profile_uuid_is_unique_to_one_family(): void
     {
         $owners = [];
@@ -68,18 +83,19 @@ class ShippedEggProfilesTest extends TestCase
         }
     }
 
-    private function egg(string $updateUrl): Egg
+    /** @param list<string> $variables */
+    private function egg(?string $updateUrl, string $name = 'Imported egg', array $variables = []): Egg
     {
         $egg = new Egg();
         $egg->forceFill([
             'id' => 1,
             'uuid' => '00000000-0000-4000-8000-000000000001',
-            'name' => 'Imported egg',
+            'name' => $name,
             'update_url' => $updateUrl,
             'tags' => ['minecraft'],
             'features' => [],
         ]);
-        $egg->setRelation('variables', collect());
+        $egg->setRelation('variables', collect($variables)->map(fn (string $variable) => (object) ['env_variable' => $variable]));
 
         return $egg;
     }

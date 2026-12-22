@@ -29,6 +29,42 @@
             "minecraft_version_variables": []
         },
         {
+            "id": "arclight",
+            "source_name": "Arclight (community)",
+            "match": {
+                "uuid": [],
+                "update_url_contains": [],
+                "name_aliases": [
+                    "arclight"
+                ],
+                "variable_signatures": [
+                    [
+                        "ARCLIGHT_CHANNEL",
+                        "ARCLIGHT_LOADER",
+                        "DOWNLOAD_URL",
+                        "MINECRAFT_VERSION",
+                        "SERVER_JARFILE"
+                    ]
+                ]
+            },
+            "status": "resolved",
+            "loader": "forge",
+            "project_type": "mod",
+            "is_proxy": false,
+            "minecraft_version_variables": [
+                "MINECRAFT_VERSION"
+            ],
+            "plugin_loader": "spigot",
+            "loader_variable": {
+                "name": "ARCLIGHT_LOADER",
+                "values": {
+                    "forge": "forge",
+                    "neoforge": "neoforge",
+                    "fabric": "fabric"
+                }
+            }
+        },
+        {
             "id": "attack-of-the-b-team",
             "source_name": "Attack of the B-Team",
             "match": {
@@ -106,6 +142,30 @@
             "project_type": "plugin",
             "is_proxy": true,
             "minecraft_version_variables": []
+        },
+        {
+            "id": "canvasmc",
+            "source_name": "CanvasMC (community)",
+            "match": {
+                "uuid": [],
+                "update_url_contains": [],
+                "name_aliases": [
+                    "canvasmc"
+                ],
+                "variable_signatures": [
+                    [
+                        "CANVAS_BUILD",
+                        "MC_VERSION"
+                    ]
+                ]
+            },
+            "status": "resolved",
+            "loader": "folia",
+            "project_type": "plugin",
+            "is_proxy": false,
+            "minecraft_version_variables": [
+                "MC_VERSION"
+            ]
         },
         {
             "id": "cuberite",
@@ -512,13 +572,14 @@
                     ]
                 ]
             },
-            "status": "manual_required",
-            "loader": null,
-            "project_type": null,
+            "status": "resolved",
+            "loader": "forge",
+            "project_type": "mod",
             "is_proxy": false,
             "minecraft_version_variables": [
                 "GAME_VERSION"
-            ]
+            ],
+            "plugin_loader": "spigot"
         },
         {
             "id": "krypton",
@@ -628,13 +689,14 @@
                     ]
                 ]
             },
-            "status": "manual_required",
-            "loader": null,
-            "project_type": null,
+            "status": "resolved",
+            "loader": "forge",
+            "project_type": "mod",
             "is_proxy": false,
             "minecraft_version_variables": [
                 "MC_VERSION"
-            ]
+            ],
+            "plugin_loader": "spigot"
         },
         {
             "id": "modrinth-generic",
@@ -694,13 +756,21 @@
                     ]
                 ]
             },
-            "status": "manual_required",
-            "loader": null,
-            "project_type": null,
+            "status": "resolved",
+            "loader": "forge",
+            "project_type": "mod",
             "is_proxy": false,
             "minecraft_version_variables": [
                 "MC_VERSION"
-            ]
+            ],
+            "plugin_loader": "spigot",
+            "loader_variable": {
+                "name": "PROJECT",
+                "values": {
+                    "mohist": "forge",
+                    "banner": "fabric"
+                }
+            }
         },
         {
             "id": "nanolimbo",
@@ -1034,7 +1104,15 @@
             "is_proxy": false,
             "minecraft_version_variables": [
                 "MINECRAFT_VERSION"
-            ]
+            ],
+            "loader_variable": {
+                "name": "SPONGE_TYPE",
+                "values": {
+                    "spongevanilla": "sponge",
+                    "spongeforge": "forge",
+                    "spongeneo": "neoforge"
+                }
+            }
         },
         {
             "id": "spongeforge",
@@ -1058,9 +1136,9 @@
                     ]
                 ]
             },
-            "status": "manual_required",
-            "loader": null,
-            "project_type": null,
+            "status": "resolved",
+            "loader": "forge",
+            "project_type": "mod",
             "is_proxy": false,
             "minecraft_version_variables": []
         },
