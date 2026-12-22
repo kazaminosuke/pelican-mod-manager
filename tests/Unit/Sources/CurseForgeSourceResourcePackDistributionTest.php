@@ -670,6 +670,50 @@ class CurseForgeSourceResourcePackDistributionTest extends TestCase
         Http::assertSentCount(1);
     }
 
+    /** @return array<string, array{0: mixed}> */
+    public static function malformedFingerprintBodies(): array
+    {
+        return [
+            'null data' => [['data' => null]],
+            'missing matches' => [['data' => ['exactFingerprints' => []]]],
+            'object matches' => [['data' => ['exactMatches' => ['file' => ['id' => 1]]]]],
+        ];
+    }
+
+    #[DataProvider('malformedFingerprintBodies')]
+    public function test_a_malformed_fingerprint_response_is_a_failure_not_an_empty_match(mixed $body): void
+    {
+        Http::preventStrayRequests();
+        Http::fake(['https://api.curseforge.com/v1/fingerprints' => Http::response($body)]);
+
+        $this->expectException(\Exception::class);
+        $this->expectExceptionMessage('Invalid CurseForge fingerprint response.');
+
+        $this->source()->fetchSourceData(new SourceFetchSpec('curseforge', 'hashes', ['fingerprints' => [123]]), 10.0);
+    }
+
+    public function test_an_empty_fingerprint_match_list_is_a_valid_answer(): void
+    {
+        Http::preventStrayRequests();
+        Http::fake(['https://api.curseforge.com/v1/fingerprints' => Http::response(['data' => ['exactMatches' => []]])]);
+
+        self::assertSame([], $this->source()->fetchSourceData(
+            new SourceFetchSpec('curseforge', 'hashes', ['fingerprints' => [123]]),
+            10.0,
+        ));
+    }
+
+    public function test_a_malformed_bulk_file_response_is_a_failure_not_missing_files(): void
+    {
+        Http::preventStrayRequests();
+        Http::fake(['https://api.curseforge.com/v1/mods/files' => Http::response(['data' => ['id' => 1]])]);
+
+        $this->expectException(\Exception::class);
+        $this->expectExceptionMessage('Invalid CurseForge bulk files response.');
+
+        (new \ReflectionMethod(CurseForgeSource::class, 'getBulkFiles'))->invoke($this->source(), ['1'], 10.0);
+    }
+
     private function source(?LaravelCacheRepository $cache = null, ?PluginBackgroundRunner $runner = null): CurseForgeSource
     {
         $cache ??= new LaravelCacheRepository(new ArrayStore());

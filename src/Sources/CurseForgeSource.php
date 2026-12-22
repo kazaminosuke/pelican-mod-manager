@@ -1730,7 +1730,15 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
                 'fileIds' => array_map('intval', $chunk),
             ], $this->remainingTimeout($deadline));
 
-            foreach ($response['data'] ?? [] as $file) {
+            $data = $response['data'] ?? null;
+
+            // A malformed body must read as a failed lookup, not as files that
+            // CurseForge no longer serves.
+            if (!is_array($data) || !array_is_list($data)) {
+                throw new Exception('Invalid CurseForge bulk files response.');
+            }
+
+            foreach ($data as $file) {
                 if (is_array($file)) {
                     $files[] = $file;
                 }
@@ -1919,10 +1927,13 @@ class CurseForgeSource implements AuthoritativeBatchProjectSourceInterface, Batc
             $timeoutSeconds,
         );
 
-        $exactMatches = $response['data']['exactMatches'] ?? [];
+        $data = $response['data'] ?? null;
+        $exactMatches = is_array($data) ? ($data['exactMatches'] ?? null) : null;
 
-        if (!is_array($exactMatches)) {
-            return [];
+        // A hash match is cached for a long time, so a malformed body must not
+        // be stored as "no installed file matched".
+        if (!is_array($exactMatches) || !array_is_list($exactMatches)) {
+            throw new Exception('Invalid CurseForge fingerprint response.');
         }
 
         $results = [];
