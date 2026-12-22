@@ -436,7 +436,7 @@ class ScanPerformanceAndResilienceTest extends TestCase
         $server = new Server();
         $server->forceFill(['id' => 99, 'uuid' => 'srv-99']);
         $egg = new Egg();
-        $egg->forceFill(['tags' => ['minecraft'], 'features' => ['plugin_manager'], 'name' => 'Paper']);
+        $egg->forceFill(['tags' => ['minecraft', 'paper'], 'features' => ['plugin_manager'], 'name' => 'Paper']);
         $server->setRelation('egg', $egg);
 
         $fileRepository = Mockery::mock(DaemonFileRepository::class);
