@@ -56,8 +56,14 @@ enum ProjectType: string implements HasLabel
         return match ($this) {
             self::Datapack => 'datapack',
             self::ResourcePack => null,
-            default => MinecraftLoader::fromServer($server)?->value,
+            default => MinecraftLoader::forType($server, $this)?->value,
         };
+    }
+
+    /** Whether a hybrid server also takes Bukkit-family plugins beside its mods. */
+    public static function supportsHybridPlugins(Server $server): bool
+    {
+        return MinecraftLoader::hybridPluginLoader($server) !== null;
     }
 
     /**

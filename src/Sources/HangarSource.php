@@ -1389,7 +1389,7 @@ class HangarSource implements BatchLatestVersionSourceInterface, PluginVersionHi
 
     protected function platformFor(Server $server): ?string
     {
-        return self::platformForLoader(MinecraftLoader::fromServer($server));
+        return self::platformForLoader(MinecraftLoader::forType($server, ProjectType::Plugin));
     }
 
     public static function platformForLoader(?MinecraftLoader $loader): ?string

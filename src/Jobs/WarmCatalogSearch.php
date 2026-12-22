@@ -80,7 +80,8 @@ final class WarmCatalogSearch
 
         $settings ??= app(ServerModManagerSettings::class);
         $typeIsCurrent = match ($type) {
-            ProjectType::Mod, ProjectType::Plugin => ProjectType::fromServer($server) === $type,
+            ProjectType::Mod => ProjectType::fromServer($server) === $type,
+            ProjectType::Plugin => ProjectType::fromServer($server) === $type || ProjectType::supportsHybridPlugins($server),
             ProjectType::Datapack => ProjectType::supportsDatapacks($server),
             ProjectType::ResourcePack => true,
         };
