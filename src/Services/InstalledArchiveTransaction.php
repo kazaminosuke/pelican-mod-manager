@@ -15,6 +15,7 @@ use Kazaminosuke\ModManager\Support\ArchiveSignature;
 use Kazaminosuke\ModManager\Support\InstalledMetadataDocument;
 use Kazaminosuke\ModManager\Support\InstalledMetadataReadStatus;
 use Kazaminosuke\ModManager\Support\InstalledMetadataWriteSession;
+use Kazaminosuke\ModManager\Support\LoaderCompatibility;
 use Kazaminosuke\ModManager\Support\WingsRemoteFilesystem;
 use Psr\Http\Message\StreamInterface;
 use Throwable;
@@ -227,6 +228,12 @@ class InstalledArchiveTransaction
             $fileDetails = $this->fileDetails($listedAfterMove, $primaryFile);
             if (is_string($versionData['date_published'] ?? null)) {
                 $fileDetails['date_published'] = $versionData['date_published'];
+            }
+            // Lets bulk updates tell whether a later build still names the
+            // server's own loader (see LoaderCompatibility).
+            $loaders = LoaderCompatibility::buildLoaders($versionData);
+            if ($loaders !== null) {
+                $fileDetails['loaders'] = $loaders;
             }
 
             $saved = $this->commitMetadataEntry(

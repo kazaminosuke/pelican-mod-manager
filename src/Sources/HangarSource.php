@@ -1476,6 +1476,9 @@ class HangarSource implements BatchLatestVersionSourceInterface, PluginVersionHi
             'id' => (string) ($version['id'] ?? ''),
             'version_number' => $version['name'] ?? '',
             'game_versions' => $version['platformDependencies'][$platform] ?? [],
+            // The platform this build was published for, so the catalog can
+            // tell a Folia server that the author only listed Paper.
+            'loaders' => [strtolower($platform)],
             'version_type' => $versionType,
             'downloads' => (int) ($version['stats']['totalDownloads'] ?? 0),
             'date_published' => $version['createdAt'] ?? null,

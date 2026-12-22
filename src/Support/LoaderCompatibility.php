@@ -2,6 +2,7 @@
 
 namespace Kazaminosuke\ModManager\Support;
 
+use Closure;
 use Kazaminosuke\ModManager\Enums\ProjectType;
 
 /**
@@ -79,14 +80,12 @@ final class LoaderCompatibility
             return self::UNKNOWN;
         }
 
-        $buildLoaders = array_map('strtolower', $buildLoaders);
-        if (array_intersect(self::declared($type, $loader), $buildLoaders) !== []) {
-            return self::CONFIRMED;
-        }
-
-        return array_intersect(self::accepted($type, $loader), $buildLoaders) !== []
-            ? self::UNCONFIRMED
-            : self::UNKNOWN;
+        // A source can only offer builds it judged loadable (Hangar maps
+        // Folia to its Paper platform), so any build that does not name the
+        // server's loader is one its distributor never confirmed.
+        return array_intersect(self::declared($type, $loader), array_map('strtolower', $buildLoaders)) !== []
+            ? self::CONFIRMED
+            : self::UNCONFIRMED;
     }
 
     /**
@@ -126,12 +125,19 @@ final class LoaderCompatibility
      * only ever returned builds for the server's own loader, so they count
      * as confirmed; other sources keep their previous update behaviour.
      *
+     * @param (Closure(): ?string)|string|null $loader resolved only when the candidate lists loaders
      * @param array<string, mixed> $installed
      * @param array<string, mixed> $candidate
      */
-    public static function lowersConfirmation(ProjectType $type, ?string $loader, array $installed, array $candidate): bool
+    public static function lowersConfirmation(ProjectType $type, Closure|string|null $loader, array $installed, array $candidate): bool
     {
-        if (self::confirmation($type, $loader, self::buildLoaders($candidate)) !== self::UNCONFIRMED) {
+        $listed = self::buildLoaders($candidate);
+        if ($listed === null) {
+            return false;
+        }
+
+        $loader = $loader instanceof Closure ? $loader() : $loader;
+        if (self::confirmation($type, $loader, $listed) !== self::UNCONFIRMED) {
             return false;
         }
 

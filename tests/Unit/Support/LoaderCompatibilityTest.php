@@ -27,7 +27,7 @@ class LoaderCompatibilityTest extends TestCase
     #[TestWith(['plugin', 'paper', ['spigot'], 'unconfirmed'])]
     #[TestWith(['plugin', 'purpur', ['paper'], 'confirmed'])]
     #[TestWith(['plugin', 'purpur', ['bukkit'], 'unconfirmed'])]
-    #[TestWith(['plugin', 'folia', ['paper'], 'unknown'])]
+    #[TestWith(['plugin', 'folia', ['paper'], 'unconfirmed'])]
     #[TestWith(['plugin', 'paper', null, 'unknown'])]
     public function test_confirmation_names_builds_that_only_list_a_compatible_loader(string $type, string $loader, ?array $listed, string $expected): void
     {
