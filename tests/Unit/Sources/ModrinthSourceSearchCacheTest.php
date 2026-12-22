@@ -195,7 +195,7 @@ class ModrinthSourceSearchCacheTest extends TestCase
         $executor->shouldReceive('fetch')->once()->withArgs(function ($spec): bool {
             $query = $spec->arguments['query'];
             self::assertSame([
-                ['categories:purpur', 'categories:paper'],
+                ['categories:purpur', 'categories:paper', 'categories:spigot', 'categories:bukkit'],
                 ['versions:1.21.4'],
             ], json_decode($query['facets'], true, 512, JSON_THROW_ON_ERROR));
             self::assertSame('ViaVersion', $query['query']);

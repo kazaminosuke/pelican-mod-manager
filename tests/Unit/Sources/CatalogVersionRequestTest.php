@@ -230,7 +230,7 @@ class CatalogVersionRequestTest extends TestCase
         $beta = ['id' => 'e0mLzqqD', 'project_id' => 'P1OZGk5p', 'loaders' => ['paper'], 'version_type' => 'beta'];
         Http::fake([
             'api.modrinth.com/v2/version_files/update' => static fn ($request) => Http::response(
-                $request['loaders'] === ['purpur', 'paper'] && $request['game_versions'] === ['26.3']
+                $request['loaders'] === ['purpur', 'paper', 'spigot', 'bukkit'] && $request['game_versions'] === ['26.3']
                     ? [$hash => $beta, $proxyHash => ['id' => 'proxy', 'project_id' => 'proxy', 'loaders' => ['velocity']]]
                     : '{ }'
             ),
@@ -252,11 +252,11 @@ class CatalogVersionRequestTest extends TestCase
         Http::assertSentCount(5);
         $sent = Http::recorded()->map(static fn ($pair) => $pair[0]->data());
         self::assertArrayNotHasKey('version_types', $sent[0]);
-        self::assertSame('["purpur","paper"]', $sent[1]['loaders']);
+        self::assertSame('["purpur","paper","spigot","bukkit"]', $sent[1]['loaders']);
         self::assertSame('["26.3"]', $sent[1]['game_versions']);
-        self::assertSame('["purpur","paper"]', $sent[2]['loaders']);
+        self::assertSame('["purpur","paper","spigot","bukkit"]', $sent[2]['loaders']);
         self::assertArrayNotHasKey('game_versions', $sent[2]);
-        self::assertSame(['categories:purpur', 'categories:paper'], json_decode($sent[3]['facets'], true)[0]);
+        self::assertSame(['categories:purpur', 'categories:paper', 'categories:spigot', 'categories:bukkit'], json_decode($sent[3]['facets'], true)[0]);
         self::assertSame(['categories:purpur'], json_decode($sent[4]['facets'], true)[0]);
     }
 
@@ -419,7 +419,7 @@ class CatalogVersionRequestTest extends TestCase
                 ['game_versions' => '["1.21.4"]', 'loaders' => '["folia"]']],
             'Modrinth Paper plugin' => [ModrinthSource::class, ProjectType::Plugin, 'paper', 'demo',
                 'https://api.modrinth.com/v2/project/demo/version', [],
-                ['game_versions' => '["1.21.4"]', 'loaders' => '["paper"]']],
+                ['game_versions' => '["1.21.4"]', 'loaders' => '["paper","spigot","bukkit"]']],
             'CurseForge Fabric mod' => [CurseForgeSource::class, ProjectType::Mod, 'fabric', '42',
                 'https://api.curseforge.com/v1/mods/42/files', ['data' => []],
                 ['gameVersion' => '1.21.4', 'pageSize' => '50', 'modLoaderType' => '4']],

@@ -448,7 +448,7 @@ final class CatalogViewUnificationTest extends TestCase
         self::assertStringContainsString('Install Paper demo without verified compatibility?', $page->getMountedActionModalHtml());
 
         Http::assertSent(fn ($request): bool => str_contains($request->url(), '/project/AANobbMI/version')
-            && !isset($request['game_versions']) && $request['loaders'] === '["paper"]');
+            && !isset($request['game_versions']) && $request['loaders'] === '["paper","spigot","bukkit"]');
     }
 
     #[TestWith([true, false, false])]
