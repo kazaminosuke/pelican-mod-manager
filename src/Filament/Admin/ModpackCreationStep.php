@@ -64,7 +64,15 @@ final class ModpackCreationStep
         return Step::make('modpack')
             ->label(fn (): string => trans('pelican-mod-manager::strings.modpacks.create_step'))
             ->visible(fn (CreateServer $livewire): bool => ($livewire->restoreSource ?? null) === null)
-            ->afterValidation(fn (Set $set, Get $get) => self::apply($set, $get, $get('mm_egg')))
+            ->afterValidation(function (Set $set, Get $get): void {
+                // Returning to this step and pressing Next again must not reset
+                // the image, startup or variables the admin edited later.
+                if (is_array($get('mm_original_startup')) && $get('mm_applied') === self::selectionSignature($get, $get('mm_egg'))) {
+                    return;
+                }
+
+                self::apply($set, $get, $get('mm_egg'));
+            })
             ->schema([
                 Toggle::make('mm_modpack')
                     ->label(fn (): string => trans('pelican-mod-manager::strings.modpacks.use_modpack'))
@@ -80,6 +88,7 @@ final class ModpackCreationStep
                         }
                     }),
                 Hidden::make('mm_original_startup')->dehydrated(false),
+                Hidden::make('mm_applied')->dehydrated(false),
                 Hidden::make('mm_query')->dehydrated(false),
                 Hidden::make('mm_provider')
                     ->default(ModpackProvider::Modrinth->value)
@@ -374,6 +383,16 @@ final class ModpackCreationStep
             $set($field, $previous[$field] ?? null);
         }
         $set('mm_original_startup', null);
+        $set('mm_applied', null);
+    }
+
+    private static function selectionSignature(Get $get, mixed $explicitEggId): string
+    {
+        return hash('sha256', serialize([
+            (string) $get('mm_project'),
+            (string) $get('mm_version'),
+            is_scalar($explicitEggId) ? (string) $explicitEggId : '',
+        ]));
     }
 
     private static function apply(Set $set, Get $get, mixed $explicitEggId): void
@@ -433,6 +452,7 @@ final class ModpackCreationStep
             $set('startup', ModpackLoaderInstaller::startup($result->loader, $result->minecraftVersion, $environment['SERVER_JARFILE'] ?? 'server.jar'));
             $set('select_startup', 'custom');
         }
+        $set('mm_applied', self::selectionSignature($get, $explicitEggId));
     }
 
     public static function evaluateSelection(string $project, string $version, mixed $explicitEggId = null): ?CompatibilityResult
