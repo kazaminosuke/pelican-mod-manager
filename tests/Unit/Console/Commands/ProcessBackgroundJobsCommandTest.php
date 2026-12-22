@@ -2,11 +2,18 @@
 
 namespace Kazaminosuke\ModManager\Tests\Unit\Console\Commands;
 
+use App\Repositories\Daemon\DaemonFileRepository;
 use Illuminate\Cache\ArrayStore;
 use Illuminate\Cache\Repository as LaravelCacheRepository;
+use Illuminate\Config\Repository as ConfigRepository;
 use Illuminate\Console\OutputStyle;
+use Illuminate\Container\Container;
 use Kazaminosuke\ModManager\Console\Commands\ProcessBackgroundJobsCommand;
 use Kazaminosuke\ModManager\Contracts\BackgroundJobQueue;
+use Kazaminosuke\ModManager\Enums\ProjectType;
+use Kazaminosuke\ModManager\Jobs\BackgroundJob;
+use Kazaminosuke\ModManager\Services\InstalledOperationManager;
+use Kazaminosuke\ModManager\Support\InstalledOperationLease;
 use Kazaminosuke\ModManager\Support\PluginBackgroundRunner;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Console\Input\ArrayInput;
@@ -88,6 +95,60 @@ class ProcessBackgroundJobsCommandTest extends TestCase
         self::assertSame(0, $this->command()->handle($queue, $runner));
         self::assertSame([9], $queue->acked);
         self::assertTrue($cache->has($uniqueKey));
+    }
+
+    public function test_a_job_that_kept_dying_is_abandoned_and_frees_its_lease(): void
+    {
+        $previous = Container::getInstance();
+        $cache = new LaravelCacheRepository(new ArrayStore());
+        $leases = new InstalledOperationLease($cache);
+        $operations = new InstalledOperationManager($cache, new ConfigRepository(), $leases);
+        $container = new Container();
+        $container->instance(InstalledOperationLease::class, $leases);
+        $container->instance(InstalledOperationManager::class, $operations);
+        $started = false;
+        $container->bind(DaemonFileRepository::class, static function () use (&$started): never {
+            $started = true;
+
+            throw new \RuntimeException('The job ran.');
+        });
+        Container::setInstance($container);
+
+        try {
+            $token = $leases->tryAcquire(42, ProjectType::Mod, InstalledOperationLease::OPERATION_BULK_UPDATE);
+            self::assertNotNull($token);
+            $operations->queue(42, ProjectType::Mod, InstalledOperationManager::OPERATION_BULK_UPDATE);
+            $runner = PluginBackgroundRunner::fake($cache);
+            $uniqueKey = $runner->uniqueCacheKey('bulk');
+            $cache->add($uniqueKey, 1, 60);
+            $queue = new RecordingBackgroundJobQueue([[
+                'id' => 10,
+                'type' => BackgroundJob::BULK_UPDATE,
+                'payload' => [
+                    '_unique_key' => $uniqueKey,
+                    'server_id' => 42,
+                    'project_type' => 'mod',
+                    'lease_token' => $token,
+                ],
+                // Three reclaims of a stale reservation: no attempt finished.
+                'attempts' => ProcessBackgroundJobsCommand::MAX_ATTEMPTS + 1,
+            ]]);
+
+            self::assertSame(0, $this->command()->handle($queue, $runner));
+
+            // The job is not started a fourth time: it would only have died again.
+            self::assertFalse($started);
+            self::assertSame([10], $queue->acked);
+            self::assertSame([], $queue->retried);
+            self::assertFalse($cache->has($uniqueKey));
+            self::assertFalse($leases->isHeld(42, ProjectType::Mod));
+            self::assertSame(
+                'bulk_update_job_exception',
+                $operations->state(42, ProjectType::Mod, InstalledOperationManager::OPERATION_BULK_UPDATE)?->error,
+            );
+        } finally {
+            Container::setInstance($previous);
+        }
     }
 
     private function command(): ProcessBackgroundJobsCommand
