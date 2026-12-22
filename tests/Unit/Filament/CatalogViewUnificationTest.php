@@ -1660,6 +1660,24 @@ final class CatalogViewUnificationTest extends TestCase
         self::assertNull($workflow->review($server));
     }
 
+    public function test_an_unreachable_legacy_modpack_marker_is_not_probed_on_every_render(): void
+    {
+        $this->fakeCatalogSources();
+        $this->bindStubDaemonFileRepository();
+        $this->configureServerPanelFor(ProjectType::Mod);
+        $wings = \Mockery::mock(WingsRemoteFilesystem::class)->makePartial();
+        $wings->shouldReceive('findListedFile')
+            ->with(\Mockery::any(), \Mockery::any(), '', '.mod-manager-modpack.json')
+            ->once()
+            ->andThrow(new \RuntimeException('Wings is offline.'));
+        $this->app->instance(WingsRemoteFilesystem::class, $wings);
+
+        Livewire::test(ModManagerPage::class)
+            ->call('$refresh')
+            ->call('$refresh')
+            ->assertOk();
+    }
+
     public function test_a_refused_modpack_apply_keeps_the_confirmation_choices(): void
     {
         $this->fakeCatalogSources();

@@ -4905,11 +4905,31 @@ class ModManagerPage extends Page implements HasTable
         return $this->modpackInventoryForRequest ??= (function () use ($server) {
             $inventory = app(ModpackInventory::class);
             $state = $inventory->read($server);
-            try {
-                $state['inventory'] ??= $inventory->legacy($server, app(DaemonFileRepository::class));
-            } catch (Throwable) {
-                // Keep the normal Mod/Plugin catalog available while Wings is unreachable.
-                $state['legacy_unavailable'] = true;
+            if ($state['inventory'] === null) {
+                // Every render of a Mod page reaches this point. After a failed
+                // probe, wait a minute before asking Wings again, so an offline
+                // node or a broken marker does not slow down every catalog click.
+                $pauseKey = 'modpack-legacy-unavailable:'.$server->uuid;
+                try {
+                    $paused = Cache::has($pauseKey);
+                } catch (Throwable) {
+                    $paused = false;
+                }
+                if ($paused) {
+                    $state['legacy_unavailable'] = true;
+                } else {
+                    try {
+                        $state['inventory'] = $inventory->legacy($server, app(DaemonFileRepository::class));
+                    } catch (Throwable) {
+                        // Keep the normal Mod/Plugin catalog available while Wings is unreachable.
+                        $state['legacy_unavailable'] = true;
+                        try {
+                            Cache::put($pauseKey, true, 60);
+                        } catch (Throwable) {
+                            // The next render probes again.
+                        }
+                    }
+                }
             }
 
             return $state;
