@@ -1273,6 +1273,9 @@
 
         const isIncomingLoading = (toEl) => toEl?.querySelector?.('.fi-ta-table-loading-ctn') !== null;
 
+        // Rows and tiles; warm catalog pages also render in place.
+        const SCROLLABLE_RECORD_SELECTOR = 'tbody > tr.fi-ta-row, .fi-ta-record';
+
         const scrollOffset = (element, keep) => ({
             top: keep ? (element?.scrollTop ?? 0) : 0,
             left: keep ? (element?.scrollLeft ?? 0) : 0,
@@ -1301,8 +1304,7 @@
                 } else if (controller.lastRenderedKey !== null) {
                     const wire = findWire(wrapper);
                     const content = getContent(wrapper);
-                    if (getWireValue(wire, 'activeTab') !== 'installed'
-                        || !content?.querySelector('tbody > tr.fi-ta-row')) {
+                    if (!content?.querySelector(SCROLLABLE_RECORD_SELECTOR)) {
                         return;
                     }
 
@@ -1349,8 +1351,7 @@
 
                 const wire = findWire(wrapper);
                 const content = getContent(wrapper);
-                if (getWireValue(wire, 'activeTab') !== 'installed'
-                    || !content?.querySelector('tbody > tr.fi-ta-row')) {
+                if (!content?.querySelector(SCROLLABLE_RECORD_SELECTOR)) {
                     return;
                 }
 

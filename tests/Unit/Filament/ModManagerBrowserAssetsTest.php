@@ -296,7 +296,9 @@ final class ModManagerBrowserAssetsTest extends TestCase
 
         self::assertStringContainsString("target.querySelector(':scope > .fi-ta-content-ctn')", $layout);
         self::assertStringContainsString("element.scrollTo({ top, left, behavior: 'instant' })", $layout);
-        self::assertStringContainsString("getWireValue(wire, 'activeTab') !== 'installed'", $swr);
+        // Every tab: a warm catalog page also renders in place.
+        self::assertStringNotContainsString("getWireValue(wire, 'activeTab') !== 'installed'", $swr);
+        self::assertStringContainsString("const SCROLLABLE_RECORD_SELECTOR = 'tbody > tr.fi-ta-row, .fi-ta-record';", $swr);
         self::assertStringContainsString('const sameView = key === controller.lastRenderedKey;', $swr);
         self::assertStringContainsString("table: scrollOffset(wrapper.querySelector('.fi-ta-main'), sameView),", $swr);
         self::assertStringContainsString('content: scrollOffset(content, sameView),', $swr);
