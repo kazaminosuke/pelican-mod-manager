@@ -213,6 +213,7 @@ class ModManagerPlugin implements HasPluginSettings, Plugin
             'allow_user_project_install' => (bool) config('pelican-mod-manager.allow_user_project_install', false),
             'allow_user_project_update' => (bool) config('pelican-mod-manager.allow_user_project_update', false),
             'allow_user_project_delete' => (bool) config('pelican-mod-manager.allow_user_project_delete', false),
+            'mcjars_detection_enabled' => (bool) config('pelican-mod-manager.mcjars_detection_enabled', false),
         ];
     }
 
@@ -299,6 +300,10 @@ class ModManagerPlugin implements HasPluginSettings, Plugin
                 ->label(trans('pelican-mod-manager::strings.settings.allow_user_project_delete'))
                 ->helperText(trans('pelican-mod-manager::strings.settings.allow_user_project_delete_helper'))
                 ->default(fn () => (bool) config('pelican-mod-manager.allow_user_project_delete', false)),
+            Toggle::make('mcjars_detection_enabled')
+                ->label(trans('pelican-mod-manager::strings.settings.mcjars_detection_enabled'))
+                ->helperText(trans('pelican-mod-manager::strings.settings.mcjars_detection_enabled_helper'))
+                ->default(fn () => (bool) config('pelican-mod-manager.mcjars_detection_enabled', false)),
             // A standalone action embedded in the settings form's schema
             // (rather than a plugin-settings form field) - it runs
             // independently of the "Save" submission that PluginResource
@@ -384,6 +389,7 @@ class ModManagerPlugin implements HasPluginSettings, Plugin
             'MOD_MANAGER_ALLOW_USER_PROJECT_INSTALL' => ($data['allow_user_project_install'] ?? false) ? 'true' : 'false',
             'MOD_MANAGER_ALLOW_USER_PROJECT_UPDATE' => ($data['allow_user_project_update'] ?? false) ? 'true' : 'false',
             'MOD_MANAGER_ALLOW_USER_PROJECT_DELETE' => ($data['allow_user_project_delete'] ?? false) ? 'true' : 'false',
+            'MOD_MANAGER_MCJARS_DETECTION' => ($data['mcjars_detection_enabled'] ?? false) ? 'true' : 'false',
         ]);
 
         Notification::make()

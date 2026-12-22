@@ -122,6 +122,8 @@ return [
         'allow_user_project_update_helper' => 'Standardmäßig deaktiviert. Root-Admins und Rollen mit „Minecraft Mod Manager: Update“ bleiben berechtigt. Nach dem Aktivieren brauchen Servernutzer File Create und File Delete, da ein Update ein Archiv ersetzt. Dies gilt auch für Massenaktualisierungen.',
         'allow_user_project_delete' => 'Servernutzern das Entfernen von Projekten erlauben',
         'allow_user_project_delete_helper' => 'Standardmäßig deaktiviert. Root-Admins und Rollen mit „Minecraft Mod Manager: Delete“ bleiben berechtigt. Nach dem Aktivieren dürfen Servernutzer mit File Delete Mods, Plugins, Datapacks und Resource Packs entfernen.',
+        'mcjars_detection_enabled' => 'Server-Software mit MCJars erkennen',
+        'mcjars_detection_enabled_helper' => 'Hintergrund-Scans berechnen den SHA-256 der Server-JAR, nur nach einer Änderung, und schlagen ihn bei MCJars nach. Ein Treffer wird nur verwendet, wenn das Egg nicht eindeutig erkannt wird; manuelle Egg-Profile haben immer Vorrang. Gesendet wird nur der Hash.',
         'egg_profiles' => 'Egg-Profile',
         'egg_profiles_helper' => 'Die meisten Minecraft-Eggs werden automatisch erkannt. Dies nur für ein Egg verwenden, bei dem „Dieses Egg muss konfiguriert werden" angezeigt wird - unten auswählen, ausfüllen und speichern. „Automatische Erkennung" entfernt ein hier gespeichertes Profil und lässt das Plugin wieder selbst erkennen.',
         'egg_profiles_confirmation_heading' => 'Egg-Profil konfigurieren',

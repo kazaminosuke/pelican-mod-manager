@@ -122,6 +122,8 @@ return [
         'allow_user_project_update_helper' => '既定ではOFFです。Root Adminと、Rolesで「Minecraft Mod Manager: Update」を付与されたロールは常に許可されます。ONにすると、更新では新しいアーカイブの追加と旧ファイルの削除を行うため、File CreateとFile Deleteの両方を持つサーバーユーザーが更新できます。一括更新もこの設定に従います。',
         'allow_user_project_delete' => '一般サーバーユーザーにプロジェクトの削除を許可する',
         'allow_user_project_delete_helper' => '既定ではOFFです。Root Adminと、Rolesで「Minecraft Mod Manager: Delete」を付与されたロールは常に許可されます。ONにすると、File Delete権限を持つサーバーユーザーもMod / Plugin / Datapack / Resource Packを削除できます。',
+        'mcjars_detection_enabled' => 'MCJarsでサーバー環境を補助判定する',
+        'mcjars_detection_enabled_helper' => 'バックグラウンドのスキャンでサーバーJARのSHA-256を計算し（変更があったときのみ）、MCJarsで照合します。Eggを正確に判定できない場合だけ結果を使い、手動のEgg設定が常に優先されます。送信するのはハッシュ値のみです。',
         'egg_profiles' => 'Eggプロファイル',
         'egg_profiles_helper' => 'ほとんどのMinecraft eggは自動的に認識されます。「このeggの設定が必要です」と表示されたeggについてのみ、以下で対象を選び、内容を入力して保存してください。「自動検出」を選ぶと、ここで保存したプロファイルが削除され、再び自動検出に戻ります。',
         'egg_profiles_confirmation_heading' => 'Eggプロファイルを設定',

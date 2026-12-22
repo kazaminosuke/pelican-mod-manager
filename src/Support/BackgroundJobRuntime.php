@@ -5,6 +5,7 @@ namespace Kazaminosuke\ModManager\Support;
 use Illuminate\Container\Container;
 use Kazaminosuke\ModManager\Services\InstalledOperationManager;
 use Kazaminosuke\ModManager\Services\InstalledProjectService;
+use Kazaminosuke\ModManager\Services\ServerJarDetector;
 use Throwable;
 
 /**
@@ -16,6 +17,7 @@ final class BackgroundJobRuntime
     public static function forgetRequestState(): void
     {
         EggProfileResolver::clear();
+        ServerJarDetector::clearRequestState();
         MinecraftVersionResolver::clear();
         CatalogCompatibilityOverride::clear();
 

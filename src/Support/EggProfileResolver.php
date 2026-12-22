@@ -5,6 +5,7 @@ namespace Kazaminosuke\ModManager\Support;
 use App\Models\Egg;
 use App\Models\Server;
 use Kazaminosuke\ModManager\Models\ModManagerEggProfile;
+use Kazaminosuke\ModManager\Services\ServerJarDetector;
 
 /**
  * Resolves what an egg is (project type / loader / datapack support / which
@@ -59,6 +60,9 @@ final class EggProfileResolver
         'LOADER_VERSION',
     ];
 
+    /** Sources that identify the egg itself, never replaced by a JAR match. */
+    public const EXACT_SOURCES = ['manual', 'uuid', 'update_url', 'name_signature'];
+
     /** @var array<string, ResolvedEggProfile> */
     private static array $resolved = [];
 
@@ -80,6 +84,16 @@ final class EggProfileResolver
         // ARCLIGHT_LOADER picks Forge, NeoForge or Fabric).
         if ($resolved->loaderVariable !== null) {
             $resolved = self::withVariableLoader($server, $resolved);
+        }
+
+        // The server JAR's MCJars match fills in only where the egg itself
+        // was not identified exactly; a manual profile always wins, and an
+        // exact egg match that disagrees is left for diagnostics to show.
+        if (!in_array($resolved->source, self::EXACT_SOURCES, true) && ServerJarDetector::enabled()) {
+            $match = app(ServerJarDetector::class)->storedMatch($server);
+            if ($match !== null) {
+                $resolved = ResolvedEggProfile::fromServerJar($match, $resolved);
+            }
         }
 
         return self::$resolved[$key] = $resolved;
