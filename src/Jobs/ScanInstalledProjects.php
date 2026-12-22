@@ -196,7 +196,9 @@ final class ScanInstalledProjects
 
             if (!$result->successful && $result->failure === 'scan_ownership_lost') {
                 // Another worker or operation replaced this claim; stop without
-                // touching shared operation state.
+                // touching its shared operation state.
+                $this->releaseUnreplacedLease($operations, $leases, $type);
+
                 return;
             }
 
@@ -238,6 +240,8 @@ final class ScanInstalledProjects
             }
 
             if (!$heartbeat()) {
+                $this->releaseUnreplacedLease($operations, $leases, $type);
+
                 return;
             }
 
@@ -294,6 +298,33 @@ final class ScanInstalledProjects
             ['reason' => 'operation_busy'],
         );
         $this->releaseAfterSeconds = self::BUSY_RETRY_SECONDS;
+    }
+
+    /**
+     * The reservation heartbeat can fail without another worker taking over,
+     * for example on a short database error. The lease was created for this
+     * claim, so when no newer claim fenced it, nobody else can ever finish
+     * the scan: record the failure and free the server instead of leaving it
+     * busy until the lease expires. A newer owner is left untouched.
+     */
+    private function releaseUnreplacedLease(
+        InstalledOperationManager $operations,
+        InstalledOperationLease $leases,
+        ProjectType $type,
+    ): void {
+        if ($this->leaseToken === null
+            || !$leases->owns($this->serverId, $type, $this->leaseToken, $this->claimEpoch)) {
+            return;
+        }
+
+        $operations->fail(
+            $this->serverId,
+            $type,
+            InstalledOperationManager::OPERATION_SCAN,
+            'scan_ownership_lost',
+            leaseToken: $this->leaseToken,
+            leaseEpoch: $this->claimEpoch,
+        );
     }
 
     public function failed(?Throwable $exception): void
