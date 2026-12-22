@@ -83,6 +83,7 @@ use Kazaminosuke\ModManager\Services\ModpackInventory;
 use Kazaminosuke\ModManager\Services\ModpackProvisioning;
 use Kazaminosuke\ModManager\Services\ModpackUpdateWorkflow;
 use Kazaminosuke\ModManager\Services\ResourcePackService;
+use Kazaminosuke\ModManager\Services\ServerJarDetector;
 use Kazaminosuke\ModManager\Services\VersionLookupCoordinator;
 use Kazaminosuke\ModManager\Sources\CurseForgeSource;
 use Kazaminosuke\ModManager\Sources\HangarSource;
@@ -689,8 +690,38 @@ class ModManagerPage extends Page implements HasTable
         $this->paginators[self::TABLE_PAGINATOR_NAME] = $this->catalogPage;
         $this->refreshInstalledOperationState();
         $this->scheduleInstalledDirectoryCheck();
+        $this->scheduleServerJarCheck();
 
         $this->catalogWarmPending = true;
+    }
+
+    /**
+     * An egg that needs manual setup never gets an installed scan, which is
+     * where the server JAR is otherwise re-checked. Ask the background
+     * runner once instead; the page never waits for it.
+     */
+    protected function scheduleServerJarCheck(): void
+    {
+        if (!ServerJarDetector::enabled()) {
+            return;
+        }
+
+        /** @var Server $server */
+        $server = Filament::getTenant();
+        if (!static::needsManualEggSetup($server)) {
+            return;
+        }
+
+        try {
+            app(InstalledOperationManager::class)->startBackgroundJob(
+                BackgroundJob::IDENTIFY_SERVER_JAR,
+                ['server_id' => (int) $server->getKey()],
+                'identify-server-jar:'.$server->getKey(),
+                600,
+            );
+        } catch (Throwable $exception) {
+            report($exception);
+        }
     }
 
     public function toggleCatalogView(): void

@@ -2,9 +2,12 @@
 
 namespace Kazaminosuke\ModManager\Jobs;
 
+use App\Models\Server;
+use App\Repositories\Daemon\DaemonFileRepository;
 use Closure;
 use Illuminate\Container\Container;
 use InvalidArgumentException;
+use Kazaminosuke\ModManager\Services\ServerJarDetector;
 use Kazaminosuke\ModManager\Support\CacheProfile;
 use Kazaminosuke\ModManager\Support\SourceFetchSpec;
 use RuntimeException;
@@ -34,6 +37,8 @@ final class BackgroundJob
     public const WARM_PROJECT_METADATA = 'warm_project_metadata';
 
     public const REVALIDATE = 'revalidate';
+
+    public const IDENTIFY_SERVER_JAR = 'identify_server_jar';
 
     /**
      * Run one job. A non-null return value asks the queue to start the same
@@ -65,6 +70,7 @@ final class BackgroundJob
             self::WARM_SEARCH => self::executeWarmSearch($payload),
             self::WARM_PROJECT_METADATA => self::executeWarmProjectMetadata($payload),
             self::REVALIDATE => self::executeRevalidate($payload),
+            self::IDENTIFY_SERVER_JAR => self::executeIdentifyServerJar($payload),
             default => throw new InvalidArgumentException("Unknown Mod Manager background job [{$type}]."),
         };
 
@@ -265,6 +271,18 @@ final class BackgroundJob
     /**
      * @param  array<string, mixed>  $payload
      */
+    /** @param array<string, mixed> $payload */
+    private static function executeIdentifyServerJar(array $payload): void
+    {
+        $server = Server::query()->find(self::int($payload, 'server_id'));
+        if ($server === null) {
+            return;
+        }
+
+        $container = Container::getInstance();
+        $container->make(ServerJarDetector::class)->refresh($server, $container->make(DaemonFileRepository::class));
+    }
+
     private static function executeWarmProjectMetadata(array $payload): void
     {
         $projectIds = $payload['project_ids'] ?? [];

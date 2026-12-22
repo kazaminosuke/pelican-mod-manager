@@ -28,6 +28,7 @@ final class DatabaseBackgroundJobQueue implements BackgroundJobQueue
         BackgroundJob::BULK_UPDATE => 2,
         BackgroundJob::MODPACK => 2,
         BackgroundJob::REVALIDATE => 3,
+        BackgroundJob::IDENTIFY_SERVER_JAR => 3,
         BackgroundJob::WARM_SEARCH => 4,
     ];
 

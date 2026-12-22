@@ -11,6 +11,7 @@ use Kazaminosuke\ModManager\Enums\ProjectOperation;
 use Kazaminosuke\ModManager\Enums\ProjectType;
 use Kazaminosuke\ModManager\Services\InstalledOperationManager;
 use Kazaminosuke\ModManager\Services\InstalledProjectService;
+use Kazaminosuke\ModManager\Services\ServerJarDetector;
 use Kazaminosuke\ModManager\Support\InstalledOperationLease;
 use Kazaminosuke\ModManager\Support\ProjectOperationAuthorizer;
 use Throwable;
@@ -260,6 +261,14 @@ final class ScanInstalledProjects
                 $this->leaseToken,
                 $this->claimEpoch,
             );
+
+            // Advisory and throttled: re-checks the server JAR only after
+            // it changed, and never fails the scan that already finished.
+            try {
+                app(ServerJarDetector::class)->refresh($server, $fileRepository);
+            } catch (Throwable $exception) {
+                report($exception);
+            }
         } catch (Throwable $exception) {
             report($exception);
 
