@@ -868,6 +868,9 @@ final class ModpackCreationWizardTest extends TestCase
             ->set('data.mm_query', 'SevTech')
             ->set('data.mm_modpack', true)
             ->assertSee('SevTech: Ages')
+            // Applying a release from the plan modal shows a scoped status.
+            ->assertSeeHtml('wire:target="data.mm_project,data.mm_version,data.mm_egg,data.mm_confirm_compatibility"')
+            ->assertSee('Applying the selected release')
             ->set('data.mm_project', 'atlauncher:SevTechAges')
             ->set('data.mm_version', '3.2.3')
             ->call('create')
