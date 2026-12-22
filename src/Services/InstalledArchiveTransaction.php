@@ -256,6 +256,11 @@ class InstalledArchiveTransaction
                 );
                 $backupFilename = null;
 
+                // A write whose confirmation failed may still have reached
+                // Wings. Put the previous entry back too, so metadata never
+                // names the new version while the old archive is on disk.
+                $this->restoreInstalledMetadata($server, $fileRepository, $originalInstalledMod, $type, $metadataSession);
+
                 throw new Exception('Failed to save mod metadata');
             }
 
@@ -485,11 +490,18 @@ class InstalledArchiveTransaction
             return;
         }
 
-        $saved = $metadataSession === null
-            ? $this->projects->upsertInstalledMetadataEntry($server, $fileRepository, $installedMod, $type)
-            : $metadataSession->upsert($installedMod);
-        if (!$saved) {
-            report(new Exception('Failed to restore old mod metadata during rollback'));
+        try {
+            $saved = $metadataSession === null
+                ? $this->projects->upsertInstalledMetadataEntry($server, $fileRepository, $installedMod, $type)
+                : $metadataSession->upsert($installedMod);
+            if (!$saved) {
+                throw new Exception('Failed to restore old mod metadata during rollback');
+            }
+        } catch (Throwable $exception) {
+            // The rollback's own error must not hide the failure that caused it.
+            if (function_exists('report') && app()->bound(ExceptionHandler::class)) {
+                report($exception);
+            }
         }
     }
 
