@@ -41,6 +41,7 @@ final class InstalledProjectMutationService
         ?array $installedMod = null,
         ?array $primaryFile = null,
         ?CurseForgeFile $manualFile = null,
+        bool $confirmTrustedNative = false,
     ): string {
         if (!$type->usesArchiveMetadata()) {
             throw new Exception('Resource packs must use the dedicated direct URL and SHA-1 transaction.');
@@ -68,9 +69,9 @@ final class InstalledProjectMutationService
             $serverId,
             $type,
             $operation,
-            function () use ($server, $fileRepository, $type, $record, $versionData, $file, $installedMod, $manualFile): string {
+            function () use ($server, $fileRepository, $type, $record, $versionData, $file, $installedMod, $manualFile, $confirmTrustedNative): string {
                 if ($manualFile === null) {
-                    $this->archives->installOrUpdate($server, $fileRepository, $type, $record, $versionData, $file, $installedMod);
+                    $this->archives->installOrUpdate($server, $fileRepository, $type, $record, $versionData, $file, $installedMod, confirmTrustedNative: $confirmTrustedNative);
                 } else {
                     $snapshot = ($this->manualFiles ?? app(CurseForgeManualFiles::class))->verifiedSnapshot($server, $fileRepository, $manualFile);
                     try {

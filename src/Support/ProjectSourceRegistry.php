@@ -11,6 +11,7 @@ use Kazaminosuke\ModManager\Enums\ProjectType;
 use Kazaminosuke\ModManager\Jobs\BackgroundJob;
 use Kazaminosuke\ModManager\Jobs\WarmProjectMetadata;
 use Kazaminosuke\ModManager\Services\InstalledOperationManager;
+use Kazaminosuke\ModManager\Sources\CalciteSource;
 use Kazaminosuke\ModManager\Sources\CurseForgeSource;
 use Kazaminosuke\ModManager\Sources\GitHubReleasesSource;
 use Kazaminosuke\ModManager\Sources\HangarSource;
@@ -30,6 +31,7 @@ class ProjectSourceRegistry
         GitHubReleasesSource $githubReleases,
         protected readonly InstalledOperationManager $operations,
         protected readonly ServerModManagerSettings $settings,
+        ?CalciteSource $calcite = null,
     ) {
         // Preserve the established catalog/hash priority while keeping the
         // availability filter source-agnostic below. Spigot's hash lookup is
@@ -42,6 +44,9 @@ class ProjectSourceRegistry
             ProjectSourceKey::Spigot->value => $spigot,
             ProjectSourceKey::GitHubReleases->value => $githubReleases,
         ];
+        if ($calcite !== null) {
+            $this->sources[ProjectSourceKey::Calcite->value] = $calcite;
+        }
     }
 
     public function get(ProjectSourceKey $key): ?ProjectSourceInterface
@@ -71,11 +76,15 @@ class ProjectSourceRegistry
      */
     public function availableFor(Server $server, ProjectType $type): array
     {
+        $calcite = isset($this->sources[ProjectSourceKey::Calcite->value])
+            && $type === ProjectType::Plugin && $type->getFileExtension($server) === '.calcite';
+
         return array_values(array_filter(
             $this->sources,
             fn (ProjectSourceInterface $source, string $sourceKey): bool => $this->settings->isSourceEnabled($server, ProjectSourceKey::from($sourceKey))
                 && $source->isConfigured()
-                && $source->supportsProjectType($type),
+                && $source->supportsProjectType($type)
+                && ($sourceKey === ProjectSourceKey::Calcite->value) === $calcite,
             ARRAY_FILTER_USE_BOTH,
         ));
     }

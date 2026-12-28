@@ -34,6 +34,7 @@ use Kazaminosuke\ModManager\Services\ModpackProvisioning;
 use Kazaminosuke\ModManager\Services\ModpackProvisioningPlanner;
 use Kazaminosuke\ModManager\Services\VersionLookupCoordinator;
 use Kazaminosuke\ModManager\Sources\AtlauncherModpackSource;
+use Kazaminosuke\ModManager\Sources\CalciteSource;
 use Kazaminosuke\ModManager\Sources\CurseForgeSource;
 use Kazaminosuke\ModManager\Sources\FtbModpackSource;
 use Kazaminosuke\ModManager\Sources\GitHubReleasesSource;
@@ -96,6 +97,7 @@ class ModManagerServiceProvider extends ServiceProvider
             ModrinthSource::class,
             CurseForgeSource::class,
             HangarSource::class,
+            CalciteSource::class,
             SpigotSource::class,
             GitHubReleasesSource::class,
             ProjectSourceRegistry::class,

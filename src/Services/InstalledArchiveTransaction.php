@@ -11,11 +11,13 @@ use Illuminate\Http\Client\RequestException;
 use Kazaminosuke\ModManager\Enums\ProjectSourceKey;
 use Kazaminosuke\ModManager\Enums\ProjectType;
 use Kazaminosuke\ModManager\Exceptions\ProjectDownloadFailedException;
+use Kazaminosuke\ModManager\Sources\CalciteSource;
 use Kazaminosuke\ModManager\Support\ArchiveSignature;
 use Kazaminosuke\ModManager\Support\InstalledMetadataDocument;
 use Kazaminosuke\ModManager\Support\InstalledMetadataReadStatus;
 use Kazaminosuke\ModManager\Support\InstalledMetadataWriteSession;
 use Kazaminosuke\ModManager\Support\LoaderCompatibility;
+use Kazaminosuke\ModManager\Support\ProjectPrimaryFile;
 use Kazaminosuke\ModManager\Support\WingsRemoteFilesystem;
 use Psr\Http\Message\StreamInterface;
 use Throwable;
@@ -55,10 +57,37 @@ class InstalledArchiveTransaction
         ?InstalledMetadataWriteSession $metadataSession = null,
         ?StreamInterface $verifiedUpload = null,
         ?callable $assertOwnership = null,
+        bool $confirmTrustedNative = false,
     ): void {
         $startedAt = hrtime(true);
         if (!$type->usesArchiveMetadata()) {
             throw new Exception('Resource packs must use the dedicated direct URL and SHA-1 transaction.');
+        }
+
+        $source = ProjectSourceKey::tryFrom((string) ($record['source'] ?? ($installedMod['source'] ?? '')))
+            ?? ProjectSourceKey::Modrinth;
+        $projectId = $this->requiredString($record, 'project_id');
+        $calcite = $type === ProjectType::Plugin && $type->getFileExtension($server) === '.calcite';
+        if ($calcite || $source === ProjectSourceKey::Calcite) {
+            if (!$calcite || $source !== ProjectSourceKey::Calcite || $verifiedUpload !== null) {
+                throw new Exception('Calcite bundles require a Calcite server and the official Store.');
+            }
+
+            $verified = null;
+            foreach (app(CalciteSource::class)->getVersions($projectId, $server, $type) as $candidate) {
+                if ($candidate['id'] === ($versionData['id'] ?? null)) {
+                    $verified = $candidate;
+                    break;
+                }
+            }
+            if ($verified === null) {
+                throw new Exception('The selected Calcite bundle is no longer available for this build.');
+            }
+            if (($verified['calcite_variant'] ?? null) === CalciteSource::TRUSTED_NATIVE && !$confirmTrustedNative) {
+                throw new Exception(trans('pelican-mod-manager::strings.version.calcite_trusted_native'));
+            }
+            $versionData = $verified;
+            $primaryFile = ProjectPrimaryFile::requireFromFiles($versionData['files']);
         }
 
         $newFilename = $this->safeFilename($this->requiredString($primaryFile, 'filename'));
@@ -68,9 +97,6 @@ class InstalledArchiveTransaction
 
         $expectedSize = $this->optionalPositiveInt($primaryFile['size'] ?? $primaryFile['filesize'] ?? null);
         $folder = $this->projects->getProjectFolder($server, $fileRepository, $type);
-        $source = ProjectSourceKey::tryFrom((string) ($record['source'] ?? ($installedMod['source'] ?? '')))
-            ?? ProjectSourceKey::Modrinth;
-        $projectId = $this->requiredString($record, 'project_id');
         $projectSlug = $this->firstRequiredString($record, ['slug', 'project_slug']);
         $projectTitle = $this->firstRequiredString($record, ['title', 'project_title']);
         $versionId = $this->requiredString($versionData, 'id');
@@ -171,6 +197,11 @@ class InstalledArchiveTransaction
                         $fileRepository, $server, $folder, $tempFilename, $stat, $expectedSize,
                         $oldFilename, $recordedSignature, is_string($previous['name'] ?? null) ? $previous['name'] : null,
                     );
+                    if ($calcite && !$this->matchesDigest(
+                        $fileRepository, $server, $folder.'/'.$tempFilename, 'sha256', $versionData['id'], $primaryFile['size'],
+                    )) {
+                        throw new Exception('The downloaded Calcite bundle does not match the signed Store index.');
+                    }
                     break;
                 } catch (ConnectionException|RequestException $error) {
                     if ($url === null) {
@@ -383,6 +414,33 @@ class InstalledArchiveTransaction
         return $listed;
     }
 
+    private function matchesDigest(
+        DaemonFileRepository $files,
+        Server $server,
+        string $path,
+        string $algorithm,
+        string $expected,
+        int $expectedSize,
+    ): bool {
+        $stream = $this->wings->readStream($files, $server, $path);
+        try {
+            $digest = hash_init($algorithm);
+            $size = 0;
+            while (!$stream->eof()) {
+                $chunk = $stream->read(262144);
+                $size += strlen($chunk);
+                if (($chunk === '' && !$stream->eof()) || $size > $expectedSize) {
+                    return false;
+                }
+                hash_update($digest, $chunk);
+            }
+
+            return $size === $expectedSize && hash_equals(strtolower($expected), hash_final($digest));
+        } finally {
+            $stream->close();
+        }
+    }
+
     private function isListedExactly(
         DaemonFileRepository $fileRepository,
         Server $server,
@@ -435,23 +493,9 @@ class InstalledArchiveTransaction
                     continue;
                 }
 
-                $stream = $this->wings->readStream($fileRepository, $server, $folder.'/'.$newFilename);
-                try {
-                    $digest = hash_init($algorithm);
-                    $size = 0;
-                    while (!$stream->eof()) {
-                        $chunk = $stream->read(262144);
-                        $size += strlen($chunk);
-                        if (($chunk === '' && !$stream->eof()) || $size > $signature['size']) {
-                            return null;
-                        }
-                        hash_update($digest, $chunk);
-                    }
-
-                    return $size === $signature['size'] && hash_equals(strtolower($expected), hash_final($digest)) ? $destination : null;
-                } finally {
-                    $stream->close();
-                }
+                return $this->matchesDigest($fileRepository, $server, $folder.'/'.$newFilename, $algorithm, $expected, $signature['size'])
+                    ? $destination
+                    : null;
             }
         } catch (Throwable $verificationError) {
             if (function_exists('report') && app()->bound(ExceptionHandler::class)) {

@@ -85,6 +85,7 @@ use Kazaminosuke\ModManager\Services\ModpackUpdateWorkflow;
 use Kazaminosuke\ModManager\Services\ResourcePackService;
 use Kazaminosuke\ModManager\Services\ServerJarDetector;
 use Kazaminosuke\ModManager\Services\VersionLookupCoordinator;
+use Kazaminosuke\ModManager\Sources\CalciteSource;
 use Kazaminosuke\ModManager\Sources\CurseForgeSource;
 use Kazaminosuke\ModManager\Sources\HangarSource;
 use Kazaminosuke\ModManager\Sources\ModrinthSource;
@@ -1131,6 +1132,10 @@ class ModManagerPage extends Page implements HasTable
                 'updated' => trans('pelican-mod-manager::strings.table.sort.updated'),
                 'newest' => trans('pelican-mod-manager::strings.table.sort.newest'),
             ],
+            ProjectSourceKey::Calcite => [
+                'relevance' => trans('pelican-mod-manager::strings.table.sort.relevance'),
+                'updated' => trans('pelican-mod-manager::strings.table.sort.updated'),
+            ],
             ProjectSourceKey::Spigot => [
                 'downloads' => trans('pelican-mod-manager::strings.table.sort.downloads'),
                 'updated' => trans('pelican-mod-manager::strings.table.sort.updated'),
@@ -2079,7 +2084,7 @@ class ModManagerPage extends Page implements HasTable
             // The old and new labels are what the confirmation displays.
             // Providers can edit release metadata without changing the ID.
             $installed['version_id'] ?? null, $installed['version_number'] ?? null,
-            $latest['id'] ?? null, $latest['version_number'] ?? null,
+            $latest['id'] ?? null, $latest['version_number'] ?? null, $latest['calcite_variant'] ?? null,
         ], JSON_THROW_ON_ERROR));
     }
 
@@ -2241,6 +2246,33 @@ class ModManagerPage extends Page implements HasTable
     }
 
     /**
+     * The warning for a build whose distributor lists only a loader this
+     * server can also run (a Fabric build on Quilt, a Spigot plugin on
+     * Paper), or null when the build names the server's own loader.
+     *
+     * @param array<string, mixed> $versionData
+     */
+    protected function loaderConfirmationWarning(array $versionData, Server $server, ProjectType $type, ?string $key = null, array $replace = []): ?string
+    {
+        if (($versionData['calcite_variant'] ?? null) === CalciteSource::TRUSTED_NATIVE) {
+            return trans('pelican-mod-manager::strings.version.calcite_trusted_native');
+        }
+
+        $listed = LoaderCompatibility::buildLoaders($versionData);
+        $loader = $listed !== null ? $type->getLoaderSlug($server) : null;
+        if ($listed === null || LoaderCompatibility::confirmation($type, $loader, $listed) !== LoaderCompatibility::UNCONFIRMED) {
+            return null;
+        }
+
+        $label = static fn (string $value): string => MinecraftLoader::tryFrom($value)?->getLabel() ?? Str::headline($value);
+
+        return trans('pelican-mod-manager::strings.version.'.($key ?? 'loader_unconfirmed'), $replace + [
+            'loader' => $label((string) $loader),
+            'listed' => implode(', ', array_map($label, $listed)),
+        ]);
+    }
+
+    /**
      * The newest compatible version an install can actually download.
      *
      * The list is read for this action (fresh when possible, never an empty
@@ -2256,29 +2288,6 @@ class ModManagerPage extends Page implements HasTable
      *
      * @throws Exception
      */
-    /**
-     * The warning for a build whose distributor lists only a loader this
-     * server can also run (a Fabric build on Quilt, a Spigot plugin on
-     * Paper), or null when the build names the server's own loader.
-     *
-     * @param array<string, mixed> $versionData
-     */
-    protected function loaderConfirmationWarning(array $versionData, Server $server, ProjectType $type, ?string $key = null, array $replace = []): ?string
-    {
-        $listed = LoaderCompatibility::buildLoaders($versionData);
-        $loader = $listed !== null ? $type->getLoaderSlug($server) : null;
-        if ($listed === null || LoaderCompatibility::confirmation($type, $loader, $listed) !== LoaderCompatibility::UNCONFIRMED) {
-            return null;
-        }
-
-        $label = static fn (string $value): string => MinecraftLoader::tryFrom($value)?->getLabel() ?? Str::headline($value);
-
-        return trans('pelican-mod-manager::strings.version.'.($key ?? 'loader_unconfirmed'), $replace + [
-            'loader' => $label((string) $loader),
-            'listed' => implode(', ', array_map($label, $listed)),
-        ]);
-    }
-
     protected function latestInstallableVersion(
         ProjectSourceInterface $source,
         string $projectId,
@@ -2454,6 +2463,7 @@ class ModManagerPage extends Page implements HasTable
             ProjectSourceKey::Hangar->value => empty($record['author']) ? null : "https://hangar.papermc.io/{$record['author']}/{$slug}",
             ProjectSourceKey::Spigot->value => 'https://www.spigotmc.org/resources/'.($record['project_id'] ?? $slug).'/',
             ProjectSourceKey::GitHubReleases->value => "https://github.com/{$slug}",
+            ProjectSourceKey::Calcite->value => 'https://calcitemc.com/plugins/'.rawurlencode($slug),
             default => null,
         };
     }
@@ -2531,6 +2541,7 @@ class ModManagerPage extends Page implements HasTable
         array $primaryFile,
         ?array $installedMod,
         ?CurseForgeFile $manualFile = null,
+        bool $confirmTrustedNative = false,
     ): void {
         $type = static::detectProjectType($server);
         if (!$type) {
@@ -2580,6 +2591,7 @@ class ModManagerPage extends Page implements HasTable
             $installedMod,
             $primaryFile,
             $manualFile,
+            $confirmTrustedNative,
         );
 
         // The install transaction already applied this file to the cached
@@ -3748,6 +3760,12 @@ class ModManagerPage extends Page implements HasTable
                                     ->state($loaderWarning);
                             }
 
+                            if (isset($versionData['calcite_variant'])) {
+                                $sectionComponents[] = TextEntry::make('calcite_variant_' . $versionIndex)
+                                    ->hiddenLabel()
+                                    ->state($versionData['calcite_variant']);
+                            }
+
                             if (!empty($versionData['changelog'])) {
                                 $sectionComponents[] = TextEntry::make('changelog_' . $versionIndex)
                                     ->label(trans('pelican-mod-manager::strings.version.changelog'))
@@ -3784,6 +3802,8 @@ class ModManagerPage extends Page implements HasTable
                                         $this->manualVersionReview = $installedMod === null ? null : $this->updateReviewKey($installedMod, $versionData);
                                     })
                                     ->action(function (DaemonFileRepository $fileRepository) use ($record, $versionData, $sourceKey) {
+                                        $confirmTrustedNative = ($versionData['calcite_variant'] ?? null) === CalciteSource::TRUSTED_NATIVE;
+
                                         try {
                                             /** @var Server $server */
                                             $server = Filament::getTenant();
@@ -3853,7 +3873,7 @@ class ModManagerPage extends Page implements HasTable
                                             }
 
                                             $this->performInstallOrUpdate($server, $fileRepository, $record, $versionData, $primaryFile, $installedMod,
-                                                $dependency?->url === null ? $dependency : null);
+                                                $dependency?->url === null ? $dependency : null, $confirmTrustedNative);
 
                                             $this->forgetInstalledModsMetadata();
                                             $this->forgetVersionCaches();
@@ -3949,7 +3969,7 @@ class ModManagerPage extends Page implements HasTable
                     ->authorize(fn (): bool => $this->canManageCurrentInstallOrUpdate())
                     ->hidden(fn (array $record): bool => $record['untracked'] ?? false)
                     ->visible(function (array $record) {
-                        if (empty($record['project_id'])) {
+                        if (empty($record['project_id']) || ($record['calcite_variant'] ?? null) === CalciteSource::TRUSTED_NATIVE) {
                             return false;
                         }
 
@@ -4104,7 +4124,8 @@ class ModManagerPage extends Page implements HasTable
                             }
 
                             $this->performInstallOrUpdate($server, $fileRepository, $record, $latestVersion, $primaryFile, $installedMod,
-                                $dependency?->url === null ? $dependency : null);
+                                $dependency?->url === null ? $dependency : null,
+                                ($latestVersion['calcite_variant'] ?? null) === CalciteSource::TRUSTED_NATIVE);
 
                             $this->forgetInstalledModsMetadata();
                             $this->forgetVersionCache($cacheIndex);
@@ -4215,6 +4236,7 @@ class ModManagerPage extends Page implements HasTable
             ProjectSourceKey::CurseForge => $source instanceof CurseForgeSource
                 ? $source->catalogCategoryOptions($type)
                 : [],
+            ProjectSourceKey::Calcite => $source instanceof CalciteSource ? $source->catalogCategoryOptions() : [],
             default => [],
         };
     }
@@ -4650,8 +4672,11 @@ class ModManagerPage extends Page implements HasTable
 
     protected function canOverrideCatalogVersion(): bool
     {
+        $source = $this->getCurrentSource();
+
         return $this->activeTab !== 'installed'
-            && $this->getCurrentSource()?->supportsSearch() === true;
+            && $source?->supportsSearch() === true
+            && !$source instanceof CalciteSource;
     }
 
     protected function hasCatalogCompatibilityOverride(): bool

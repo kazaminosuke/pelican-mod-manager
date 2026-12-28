@@ -9,6 +9,7 @@ use Kazaminosuke\ModManager\Enums\InstalledUpdateStatus;
 use Kazaminosuke\ModManager\Enums\ProjectSourceKey;
 use Kazaminosuke\ModManager\Enums\ProjectType;
 use Kazaminosuke\ModManager\Exceptions\InstalledOperationOwnershipLostException;
+use Kazaminosuke\ModManager\Sources\CalciteSource;
 use Kazaminosuke\ModManager\Support\InstalledMetadataWriteSession;
 use Kazaminosuke\ModManager\Support\LatestVersionLookupResult;
 use Kazaminosuke\ModManager\Support\LoaderCompatibility;
@@ -81,6 +82,7 @@ final class InstalledProjectUpdateService
                 }
 
                 if ($latestVersion === null || $status !== InstalledUpdateStatus::Available
+                    || ($latestVersion['calcite_variant'] ?? null) === CalciteSource::TRUSTED_NATIVE
                     // Never trade a build that names this server's loader for
                     // one that only lists a compatible loader without review.
                     || LoaderCompatibility::lowersConfirmation($type, $loader, $installedMod, $latestVersion)) {
