@@ -39,11 +39,11 @@ Calcite の公式 Pelican Egg をインポートし、Wings でサーバーを
 バンドルは、配置前に署名済みの索引にある SHA-256 と照合します。
 [Calcite のホスティングガイド](https://calcitemc.com/docs/docker)
 
-WASM と Safe Native Calx は通常導入と一括更新に対応します。Trusted Native は
-バージョン一覧またはインストール済みプラグインの個別更新から、警告を確認して
-操作します。読み込み時には Calcite 本体の信頼・権限設定が適用されます。
-依存プラグインはストアの配布情報に従い個別に導入してください。
-Mod Manager はビルド済みの `.calcite` を扱います。
+WASM、Safe Native Calx、Trusted Native をカタログから導入・一括更新できます。
+Trusted Native または実行区分が変わる更新では、Filament の確認画面で対象の版と
+リスクを確認します。バックグラウンド処理は、確認済みのバンドルと実行区分が
+一致する更新だけを適用します。依存プラグインの導入と読み込み時の信頼・権限設定は
+Calcite 側で行います。Mod Manager はビルド済みの `.calcite` を扱います。
 
 ## 要件
 
@@ -60,6 +60,10 @@ Mod Manager はビルド済みの `.calcite` を扱います。
   pending work を保存できない環境では、ブラウザのリクエストをブロックする代わりに警告が表示されます。
 
 ## インストール
+
+`0.2.0-pre.4` はプレリリース用の版です。自動公開後、ZIP は
+[GitHub Releases](https://github.com/kazaminosuke/pelican-mod-manager/releases) から取得できます。
+以下の直接 URL と Panel の更新先は安定版です。検証範囲と制限は変更履歴に記載しています。
 
 **方法1: 直接URL** - Pelican Panelのプラグインインストーラーに以下を貼り付けてください。
 

@@ -50,3 +50,27 @@ GitHub API は作者を `dot`（プロフィール表示名 Shuhei KONDO）、�
 アカウント ID を含む `kazaminosuke` の noreply アドレスを使用した。既存コミットの
 履歴は保全した。 [7351f07](https://github.com/kazaminosuke/pelican-mod-manager/commit/7351f07)
 [884ad68](https://github.com/kazaminosuke/pelican-mod-manager/commit/884ad68)
+
+## 0.2.0-pre.4 の追加検証
+
+同じ CachyOS のローカル Panel、Wings、Docker で、公式ストアの2件を
+同じ一括更新の対象にした。
+
+| プラグイン | 確認画面の表示と更新結果 |
+| --- | --- |
+| Bedrock Identity | `0.2.0 → 0.3.1`。Trusted Native がサーバープロセスの権限でコードを実行する警告を表示。 |
+| Nowhere | `1.0.0 → 1.1.0`。WASM Sandboxed から Safe Native Calx への実行区分の変更を表示。 |
+
+確認なしでキューに入れたジョブは2件ともスキップした。Filament のモーダルを開くだけ、
+またはキャンセルした場合はジョブを発行しなかった。確認後は2件とも更新し、Wings 上の
+バンドルを SHA-256 で照合した。更新対象のハッシュが確認後に変わった場合は PHPUnit で
+スキップを確認した。ランタイム内ロードとプレイヤー接続の検証範囲は前節と同じ。
+
+作者欄を `Dot (AI) <dot@ai.invalid>` に修正した。対応する新しいコミットは
+`7351f07 → cc9e0fb`、`884ad68 → ce1d74b`。事前に Git bundle を作成し、履歴だけを
+書き換えた時点で、先端のツリーと各コミットのファイル内容が一致することを確認した。
+親が変わった既存署名付きコミット46件は、書き換え前の署名を元のコミットとともに
+bundle に保全した。
+
+`plugin.json` のバージョンは `0.2.0-pre.4`。公開は既存ワークフローの `main` 上の
+バージョン更新で実行される。Panel の安定版 `update.json` は従来どおり。

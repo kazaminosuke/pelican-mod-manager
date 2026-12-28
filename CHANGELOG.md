@@ -9,6 +9,38 @@ the complete matching version section and adds the comparison information to the
 
 ### English
 
+## [0.2.0-pre.4] - 2026-12-28
+
+### 日本語
+
+#### 変更
+
+- Calcite の公式 Pelican Egg とプラグインストアに対応。実際に導入されたビルドの互換性、ストアの署名、Wings が取得したバンドルの SHA-256 を確認する。
+- Trusted Native を一括更新に追加。Filament の確認画面で対象とリスクを表示し、実行区分が変わる更新も確認を求める。バックグラウンド処理は確認済みのバンドルと区分を再照合する。
+- Modpack 作成ウィザードの版選択と互換性確認、既存サーバー向けのプレビュー・バックアップ・更新手順を改善。更新時に不要になった管理ファイルを整理する。
+- カタログの検索・絞り込み、対応ローダーの判定、Spigot の旧版取得、インストール済みファイルの再照合を改善。Wings 上で対象フォルダーが削除された場合と PHP 8.5 のキャッシュキーに関する問題を修正。
+
+#### 既知の制限と検証範囲
+
+- Calcite は公式ストアのビルド済みバンドルに対応。依存プラグインの導入と Calcite 本体の信頼・権限設定はサーバー側で行う。
+- Modpack には単独アンインストールの画面がない。実機では更新による旧管理ファイルの削除まで確認した。Minecraft の起動確認は EULA チェックまで。Calcite プラグインのランタイム内ロードとプレイヤー接続は未検証。
+- この版は GitHub Releases の Prerelease として配布する。Panel の安定版更新先は従来どおり。
+
+### English
+
+#### Changed
+
+- Added the official Calcite Egg and plugin store. Mod Manager checks compatibility against the installed build, verifies the signed Store index, and checks the SHA-256 of the bundle downloaded by Wings.
+- Added Trusted Native to bulk updates. Filament lists the affected plugins and risks before confirmation, including execution class changes. The background job checks that each reviewed bundle and execution class still match.
+- Improved modpack release selection and compatibility checks in the server creation wizard. Existing-server updates use a preview and a backup, and remove obsolete pack-managed files.
+- Improved catalog search and filters, loader detection, older Spigot downloads, and installed-file reconciliation. Fixed handling for deleted project directories on Wings and null cache keys on PHP 8.5.
+
+#### Known limits and verification
+
+- Calcite support covers prebuilt official Store bundles. Install plugin dependencies and manage Calcite's trust and capability settings separately.
+- Modpacks have no standalone uninstall action. Local testing covered removal of obsolete files during a managed update. Server startup reached the Minecraft EULA check. Calcite plugin loading inside the running server and player connections remain unverified.
+- GitHub Releases distributes this build as a prerelease. The Panel continues to offer the stable update channel.
+
 ## [0.1.7] - 2026-11-27
 
 [Compare with the previous stable release / 前回の安定版との差分](https://github.com/kazaminosuke/pelican-mod-manager/compare/v0.1.6...v0.1.7)

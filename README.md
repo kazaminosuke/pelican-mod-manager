@@ -37,11 +37,12 @@ protocol, plugin API, and node platform. The Panel needs PHP's Sodium extension 
 signed Store catalog. Mod Manager checks the bundle downloaded by Wings against the
 catalog's SHA-256 before activation. [Calcite hosting guide](https://calcitemc.com/docs/docker)
 
-Install WASM and Safe Native Calx bundles from the catalog and include them in bulk updates.
-For Trusted Native, use the Versions dialog or the installed plugin's individual Update action
-and confirm the warning. Calcite's own trust and capability settings apply when the server
-loads the plugin. Install any Store-listed plugin dependencies separately. Mod Manager works
-with prebuilt `.calcite` bundles.
+The catalog and bulk updates support WASM, Safe Native Calx, and Trusted Native bundles.
+Review the affected releases in the Filament confirmation dialog for Trusted Native and
+execution class changes. The worker applies each reviewed update only if the exact bundle
+and execution class still match. Install Store-listed dependencies separately and configure
+Calcite's trust and capability settings for plugin loading. Mod Manager uses prebuilt
+`.calcite` bundles.
 
 ## Requirements
 
@@ -60,6 +61,11 @@ with prebuilt `.calcite` bundles.
   instead of blocking the browser request.
 
 ## Installation
+
+`0.2.0-pre.4` is prepared for the prerelease channel. After automatic publication, its ZIP
+is available from the [GitHub Releases page](https://github.com/kazaminosuke/pelican-mod-manager/releases).
+The direct URL below and Panel updates continue to use the stable channel. The changelog
+records the prerelease verification scope and known limits.
 
 **Option 1: Direct URL** - paste this into the Pelican Panel plugin installer:
 
