@@ -10,6 +10,7 @@ use GuzzleHttp\Promise\Utils as PromiseUtils;
 use GuzzleHttp\Utils as HttpUtils;
 use Illuminate\Contracts\Filesystem\FileNotFoundException;
 use Illuminate\Http\Client\Promises\LazyPromise;
+use Illuminate\Http\Client\RequestException;
 use Illuminate\Http\Client\Response as HttpClientResponse;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
@@ -34,6 +35,7 @@ use Kazaminosuke\ModManager\Support\LoaderCompatibility;
 use Kazaminosuke\ModManager\Support\MinecraftVersionResolver;
 use Kazaminosuke\ModManager\Support\ProjectSourceRegistry;
 use Kazaminosuke\ModManager\Support\ServerProperties;
+use Kazaminosuke\ModManager\Support\WingsRemoteFilesystem;
 use ReflectionMethod;
 use Throwable;
 
@@ -564,9 +566,17 @@ class InstalledProjectService
     /** @return list<mixed>|null */
     private function readInstalledDirectory(Server $server, DaemonFileRepository $files, string $folder): ?array
     {
-        $response = $files->setServer($server)->getHttpClient()
-            ->get("/api/servers/{$server->uuid}/files/list-directory", ['directory' => $folder]);
-        $response->throw();
+        try {
+            $response = $files->setServer($server)->getHttpClient()
+                ->get("/api/servers/{$server->uuid}/files/list-directory", ['directory' => $folder]);
+            $response->throw();
+        } catch (RequestException $error) {
+            if (WingsRemoteFilesystem::isMissingDirectory($folder, $error->response)) {
+                return [];
+            }
+
+            throw $error;
+        }
         if ($response->status() !== 200) {
             throw new Exception('Unable to read the installed directory.');
         }

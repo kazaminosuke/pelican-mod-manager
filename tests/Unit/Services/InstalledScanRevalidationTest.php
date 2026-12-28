@@ -94,6 +94,35 @@ final class InstalledScanRevalidationTest extends TestCase
         $http->assertSentCount(3);
     }
 
+    public function test_a_deleted_project_folder_reconciles_as_empty_but_a_missing_server_does_not(): void
+    {
+        $scan = $this->scanFixture(lookupCalls: 0);
+        $server = $scan['server'];
+        $server->uuid = 'server-test';
+        $server->setRelation('node', new Node());
+        $handler = Mockery::mock(ExceptionHandler::class);
+        $handler->shouldReceive('report')->once();
+        Container::getInstance()->instance(ExceptionHandler::class, $handler);
+        $http = new Factory();
+        $http->preventStrayRequests();
+        $missing = ['error' => 'The requested directory was not found on the server.'];
+        $http->fakeSequence('https://wings.invalid/api/servers/server-test/files/list-directory?directory=mods')
+            ->push('[]')->push($missing, 404)->push($missing, 404)
+            ->push(['error' => 'The requested server was not found.'], 404);
+        $repo = $this->getMockBuilder(DaemonFileRepository::class)->disableOriginalConstructor()
+            ->onlyMethods(['getHttpClient'])->getMock();
+        $repo->method('getHttpClient')->willReturn($http->baseUrl('https://wings.invalid'));
+
+        self::assertSame(
+            $scan['service']->probeDirectory($server, $repo, ProjectType::Mod),
+            $scan['service']->probeDirectory($server, $repo, ProjectType::Mod),
+        );
+        $result = $scan['service']->scanAndImportModsResult($server, $repo, ProjectType::Mod);
+        self::assertTrue($result->successful);
+        self::assertSame(0, $result->diskFileCount);
+        self::assertNull($scan['service']->probeDirectory($server, $repo, ProjectType::Mod));
+    }
+
     public function test_unchanged_folder_is_reconciled_without_hashing_lookups_or_a_write(): void
     {
         $scan = $this->scanFixture(lookupCalls: 0);

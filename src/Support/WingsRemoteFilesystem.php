@@ -7,6 +7,7 @@ use App\Repositories\Daemon\DaemonFileRepository;
 use Exception;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\RequestException;
+use Illuminate\Http\Client\Response;
 use Psr\Http\Message\StreamInterface;
 
 /**
@@ -179,8 +180,7 @@ class WingsRemoteFilesystem
                 ->getDirectory($directory === '' ? '/' : $directory);
         } catch (RequestException $exception) {
             // A foreground pull creates its parent directory on the first install.
-            if (trim($directory, '/') !== '' && $exception->response->status() === 404
-                && $exception->response->json('error') === 'The requested directory was not found on the server.') {
+            if (self::isMissingDirectory($directory, $exception->response)) {
                 return [];
             }
 
@@ -188,6 +188,13 @@ class WingsRemoteFilesystem
         }
 
         return array_values($listing);
+    }
+
+    public static function isMissingDirectory(string $directory, Response $response): bool
+    {
+        return trim($directory, '/') !== ''
+            && $response->status() === 404
+            && $response->json('error') === 'The requested directory was not found on the server.';
     }
 
     /**
