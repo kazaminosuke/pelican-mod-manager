@@ -114,6 +114,15 @@ class HybridEggProfileTest extends TestCase
         self::assertSame('paper', ProjectType::Plugin->getLoaderSlug($server));
     }
 
+    public function test_official_calcite_egg_uses_its_own_plugin_bundles(): void
+    {
+        $server = $this->server(6, 'e102ee2d-b587-461a-9ca0-735ac93b59c8', []);
+
+        self::assertSame(ProjectType::Plugin, ProjectType::fromServer($server));
+        self::assertSame(MinecraftLoader::Calcite, MinecraftLoader::fromServer($server));
+        self::assertSame('.calcite', ProjectType::Plugin->getFileExtension($server));
+    }
+
     /** @param array<string, array{string, string|null}> $variables name => [egg default, server value] */
     private function server(int $id, string $uuid, array $variables): Server
     {

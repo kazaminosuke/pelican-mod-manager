@@ -4,6 +4,7 @@ namespace Kazaminosuke\ModManager\Enums;
 
 use App\Models\Server;
 use Filament\Support\Contracts\HasLabel;
+use Kazaminosuke\ModManager\Support\CatalogCompatibilityOverride;
 use Kazaminosuke\ModManager\Support\EggProfileResolver;
 
 enum ProjectType: string implements HasLabel
@@ -37,7 +38,10 @@ enum ProjectType: string implements HasLabel
     {
         return match ($this) {
             self::Mod => '.jar',
-            self::Plugin => $server !== null && $this->getLoaderSlug($server) === MinecraftLoader::Calcite->value ? '.calcite' : '.jar',
+            self::Plugin => $server !== null && CatalogCompatibilityOverride::without(
+                $server,
+                fn (): bool => $this->getLoaderSlug($server) === MinecraftLoader::Calcite->value,
+            ) ? '.calcite' : '.jar',
             self::Datapack, self::ResourcePack => '.zip',
         };
     }

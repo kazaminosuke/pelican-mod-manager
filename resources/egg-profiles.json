@@ -170,8 +170,7 @@
             "is_proxy": false,
             "minecraft_version_variables": [
                 "MINECRAFT_VERSION"
-            ],
-            "supports_datapacks": false
+            ]
         },
         {
             "id": "canvasmc",
