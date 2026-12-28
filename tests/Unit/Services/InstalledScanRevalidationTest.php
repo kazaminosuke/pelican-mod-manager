@@ -111,7 +111,7 @@ final class InstalledScanRevalidationTest extends TestCase
             ->push(['error' => 'The requested server was not found.'], 404);
         $repo = $this->getMockBuilder(DaemonFileRepository::class)->disableOriginalConstructor()
             ->onlyMethods(['getHttpClient'])->getMock();
-        $repo->method('getHttpClient')->willReturn($http->baseUrl('https://wings.invalid'));
+        $repo->expects(self::exactly(4))->method('getHttpClient')->willReturn($http->baseUrl('https://wings.invalid'));
 
         self::assertSame(
             $scan['service']->probeDirectory($server, $repo, ProjectType::Mod),

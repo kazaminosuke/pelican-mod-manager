@@ -500,11 +500,12 @@ class InstalledProjectService
 
     protected function getServerPropertiesValue(Server $server, DaemonFileRepository $fileRepository, string $key): ?string
     {
-        if (!array_key_exists($server->id, $this->serverPropertiesCache)) {
-            $this->serverPropertiesCache[$server->id] = $this->getServerProperties($server, $fileRepository);
+        $cacheKey = $server->getKey() ?? 'server:'.spl_object_id($server);
+        if (!array_key_exists($cacheKey, $this->serverPropertiesCache)) {
+            $this->serverPropertiesCache[$cacheKey] = $this->getServerProperties($server, $fileRepository);
         }
 
-        $properties = $this->serverPropertiesCache[$server->id];
+        $properties = $this->serverPropertiesCache[$cacheKey];
 
         return $properties ? ($properties[$key] ?? null) : null;
     }
