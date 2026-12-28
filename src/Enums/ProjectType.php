@@ -33,10 +33,11 @@ enum ProjectType: string implements HasLabel
         };
     }
 
-    public function getFileExtension(): string
+    public function getFileExtension(?Server $server = null): string
     {
         return match ($this) {
-            self::Mod, self::Plugin => '.jar',
+            self::Mod => '.jar',
+            self::Plugin => $server !== null && $this->getLoaderSlug($server) === MinecraftLoader::Calcite->value ? '.calcite' : '.jar',
             self::Datapack, self::ResourcePack => '.zip',
         };
     }

@@ -144,6 +144,36 @@
             "minecraft_version_variables": []
         },
         {
+            "id": "calcite",
+            "source_name": "Calcite",
+            "match": {
+                "uuid": [
+                    "e102ee2d-b587-461a-9ca0-735ac93b59c8"
+                ],
+                "update_url_contains": [
+                    "ellipog/calcite/main/docker/eggs/pelican/egg-calcite.json"
+                ],
+                "name_aliases": [
+                    "calcite"
+                ],
+                "variable_signatures": [
+                    [
+                        "CALCITE_BUILD",
+                        "CALCITE_CPU",
+                        "MINECRAFT_VERSION"
+                    ]
+                ]
+            },
+            "status": "resolved",
+            "loader": "calcite",
+            "project_type": "plugin",
+            "is_proxy": false,
+            "minecraft_version_variables": [
+                "MINECRAFT_VERSION"
+            ],
+            "supports_datapacks": false
+        },
+        {
             "id": "canvasmc",
             "source_name": "CanvasMC (community)",
             "match": {

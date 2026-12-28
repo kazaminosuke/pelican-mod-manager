@@ -27,6 +27,7 @@ enum MinecraftLoader: string implements HasIcon, HasLabel
     case Folia = 'folia';
     case Purpur = 'purpur';
     case Paper = 'paper';
+    case Calcite = 'calcite';
     case Spigot = 'spigot';
     case Bukkit = 'bukkit';
     case Sponge = 'sponge';
@@ -144,6 +145,10 @@ enum MinecraftLoader: string implements HasIcon, HasLabel
     public static function fromTags(array $tags): ?MinecraftLoader
     {
         if (in_array('minecraft', $tags)) {
+            if (in_array('calcite', $tags, true)) {
+                return self::Calcite;
+            }
+
             if (in_array('neoforge', $tags) || in_array('neoforged', $tags)) {
                 return self::NeoForge;
             }

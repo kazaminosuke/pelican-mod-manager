@@ -254,7 +254,7 @@ class InstalledProjectService
                 return null;
             }
 
-            $before = $this->archiveListing($listingBefore ?? $files->setServer($server)->getDirectory($folder), $type);
+            $before = $this->archiveListing($listingBefore ?? $files->setServer($server)->getDirectory($folder), $type, $server);
             if ($before === null || count($before) !== $cached->diskFileCount
                 || $cached->directoryFingerprint !== $this->directoryFingerprint($folder, $before)) {
                 return null;
@@ -266,7 +266,7 @@ class InstalledProjectService
                     return null;
                 }
 
-                $after = $this->archiveListing($files->setServer($server)->getDirectory($folder), $type);
+                $after = $this->archiveListing($files->setServer($server)->getDirectory($folder), $type, $server);
                 $addedKey = $added === null ? null : strtolower($added);
                 $removedKey = $removed === null ? null : strtolower($removed);
                 if ($after === null || ($addedKey === null && $removedKey === null)
@@ -556,7 +556,7 @@ class InstalledProjectService
             return null;
         }
 
-        $files = $listing === null ? null : $this->archiveListing($listing, $type);
+        $files = $listing === null ? null : $this->archiveListing($listing, $type, $server);
 
         return $files === null ? null : $this->directoryFingerprint($folder, $files);
     }
@@ -587,13 +587,13 @@ class InstalledProjectService
      * @param  array<array-key, mixed>  $directoryContents
      * @return array<string, array{filename: string, file_signature: array{size: int, modified_at: string, changed_at?: string}|null, partial_observation?: array{size: int|null, modified_at: string|null, changed_at?: string}}>|null
      */
-    private function archiveListing(array $directoryContents, ProjectType $type): ?array
+    private function archiveListing(array $directoryContents, ProjectType $type, Server $server): ?array
     {
         if (!array_is_list($directoryContents)) {
             return null;
         }
 
-        $extension = $type->getFileExtension();
+        $extension = $type->getFileExtension($server);
         $diskFiles = [];
 
         foreach ($directoryContents as $item) {
@@ -704,7 +704,7 @@ class InstalledProjectService
             return InstalledScanResult::failed('wings_directory_unavailable');
         }
 
-        $diskFiles = $directoryContents === null ? null : $this->archiveListing($directoryContents, $type);
+        $diskFiles = $directoryContents === null ? null : $this->archiveListing($directoryContents, $type, $server);
         if ($diskFiles === null) {
             return InstalledScanResult::failed('wings_directory_invalid');
         }
