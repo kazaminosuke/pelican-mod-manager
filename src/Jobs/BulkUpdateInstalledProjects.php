@@ -28,6 +28,7 @@ final class BulkUpdateInstalledProjects
         public readonly string $leaseToken,
         public readonly ?int $claimEpoch = null,
         private readonly ?Closure $heartbeat = null,
+        private readonly array $calciteApprovals = [],
     ) {}
 
     public function uniqueId(): string
@@ -106,6 +107,7 @@ final class BulkUpdateInstalledProjects
                     );
                 },
                 assertOwnership: $assertOwnership,
+                calciteApprovals: $this->calciteApprovals,
             );
 
             $operations->complete(

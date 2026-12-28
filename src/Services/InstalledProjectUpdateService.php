@@ -9,7 +9,8 @@ use Kazaminosuke\ModManager\Enums\InstalledUpdateStatus;
 use Kazaminosuke\ModManager\Enums\ProjectSourceKey;
 use Kazaminosuke\ModManager\Enums\ProjectType;
 use Kazaminosuke\ModManager\Exceptions\InstalledOperationOwnershipLostException;
-use Kazaminosuke\ModManager\Sources\CalciteSource;
+use Kazaminosuke\ModManager\Support\CalciteUpdateReview;
+use Kazaminosuke\ModManager\Support\InstalledMetadataDocument;
 use Kazaminosuke\ModManager\Support\InstalledMetadataWriteSession;
 use Kazaminosuke\ModManager\Support\LatestVersionLookupResult;
 use Kazaminosuke\ModManager\Support\LoaderCompatibility;
@@ -24,7 +25,24 @@ final class InstalledProjectUpdateService
         private readonly VersionLookupCoordinator $versions,
     ) {}
 
+    public function reviewBulkUpdate(Server $server, DaemonFileRepository $files, ProjectType $type): array
+    {
+        $installed = $this->installedDocument($server, $files, $type)->installedMods();
+        $versions = $this->versions->lookupInstalled($installed, $server, $type);
+        $reviews = [];
+        foreach ($installed as $entry) {
+            $candidate = $this->latestVersionFor($entry, $versions);
+            if ($candidate !== null && InstalledUpdateStatus::compare($entry, $candidate) === InstalledUpdateStatus::Available
+                && ($review = CalciteUpdateReview::forVersion($entry, $candidate)) !== null) {
+                $reviews[] = $review;
+            }
+        }
+
+        return $reviews;
+    }
+
     /**
+     * @param array<string, string> $calciteApprovals
      * @param callable(int, int): void|null $progress
      * @param (callable(): void)|null $assertOwnership
      * @return array{total: int, updated: int, failed: int, skipped: int}
@@ -35,18 +53,14 @@ final class InstalledProjectUpdateService
         ProjectType $type,
         ?callable $progress = null,
         ?callable $assertOwnership = null,
+        array $calciteApprovals = [],
     ): array {
         if (!$type->usesArchiveMetadata()) {
             throw new Exception('Resource packs must use the dedicated direct URL and SHA-1 transaction.');
         }
 
-        $metadata = $this->minecraft->getInstalledMetadataReadResult($server, $fileRepository, $type);
-
-        if (!$metadata->isAuthoritative()) {
-            throw new Exception('Installed metadata is unavailable.');
-        }
-
-        $installedMods = $metadata->document->installedMods();
+        $document = $this->installedDocument($server, $fileRepository, $type);
+        $installedMods = $document->installedMods();
         $total = count($installedMods);
         // Resolved once, and only if a candidate lists its loaders.
         $resolvedLoader = [];
@@ -62,7 +76,7 @@ final class InstalledProjectUpdateService
         $failed = 0;
         $skipped = 0;
         $metadataSession = new InstalledMetadataWriteSession(
-            $metadata->document,
+            $document,
             fn ($document): bool => $this->minecraft->saveInstalledMetadataDocument(
                 $server,
                 $fileRepository,
@@ -81,14 +95,18 @@ final class InstalledProjectUpdateService
                     throw new Exception('Invalid latest version data.');
                 }
 
+                $review = $latestVersion === null ? null : CalciteUpdateReview::forVersion($installedMod, $latestVersion);
+                $approval = ($installedMod['source'] ?? null) === ProjectSourceKey::Calcite->value
+                    ? ($calciteApprovals[$installedMod['project_id']] ?? null)
+                    : null;
                 if ($latestVersion === null || $status !== InstalledUpdateStatus::Available
-                    || ($latestVersion['calcite_variant'] ?? null) === CalciteSource::TRUSTED_NATIVE
+                    || ($review['token'] ?? null) !== $approval
                     // Never trade a build that names this server's loader for
                     // one that only lists a compatible loader without review.
                     || LoaderCompatibility::lowersConfirmation($type, $loader, $installedMod, $latestVersion)) {
                     $skipped++;
                 } else {
-                    $this->installVersion($server, $fileRepository, $type, $installedMod, $latestVersion, $metadataSession, $assertOwnership);
+                    $this->installVersion($server, $fileRepository, $type, $installedMod, $latestVersion, $metadataSession, $assertOwnership, $approval);
                     $updated++;
                 }
             } catch (InstalledOperationOwnershipLostException $exception) {
@@ -112,6 +130,16 @@ final class InstalledProjectUpdateService
             'failed' => $failed,
             'skipped' => $skipped,
         ];
+    }
+
+    private function installedDocument(Server $server, DaemonFileRepository $files, ProjectType $type): InstalledMetadataDocument
+    {
+        $metadata = $this->minecraft->getInstalledMetadataReadResult($server, $files, $type);
+        if (!$metadata->isAuthoritative()) {
+            throw new Exception('Installed metadata is unavailable.');
+        }
+
+        return $metadata->document;
     }
 
     /**
@@ -149,6 +177,7 @@ final class InstalledProjectUpdateService
         array $version,
         InstalledMetadataWriteSession $metadataSession,
         ?callable $assertOwnership,
+        ?string $calciteApproval,
     ): void {
         $primaryFile = ProjectPrimaryFile::requireFromFiles($version['files'] ?? null);
 
@@ -162,6 +191,7 @@ final class InstalledProjectUpdateService
             $installedMod,
             $metadataSession,
             assertOwnership: $assertOwnership,
+            calciteApproval: $calciteApproval,
         );
     }
 }

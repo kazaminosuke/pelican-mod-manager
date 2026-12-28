@@ -76,6 +76,7 @@ use Kazaminosuke\ModManager\Services\CurseForgeManualFiles;
 use Kazaminosuke\ModManager\Services\InstalledOperationManager;
 use Kazaminosuke\ModManager\Services\InstalledProjectMutationService;
 use Kazaminosuke\ModManager\Services\InstalledProjectService;
+use Kazaminosuke\ModManager\Services\InstalledProjectUpdateService;
 use Kazaminosuke\ModManager\Services\ModpackCatalog;
 use Kazaminosuke\ModManager\Services\ModpackDeployment;
 use Kazaminosuke\ModManager\Services\ModpackInstallCoordinator;
@@ -92,6 +93,7 @@ use Kazaminosuke\ModManager\Sources\ModrinthSource;
 use Kazaminosuke\ModManager\Sources\SpigotSource;
 use Kazaminosuke\ModManager\Support\CacheProfile;
 use Kazaminosuke\ModManager\Support\CacheVersion;
+use Kazaminosuke\ModManager\Support\CalciteUpdateReview;
 use Kazaminosuke\ModManager\Support\CatalogCompatibilityOverride;
 use Kazaminosuke\ModManager\Support\CatalogFields;
 use Kazaminosuke\ModManager\Support\CatalogTileColumns;
@@ -319,6 +321,9 @@ class ModManagerPage extends Page implements HasTable
     /** The installed and selected releases that a Versions action reviews. */
     #[Locked]
     public ?string $manualVersionReview = null;
+
+    #[Locked]
+    public array $bulkCalciteReview = [];
 
     /**
      * Compact catalog-row identities used by pollEnrichment() to peek
@@ -2085,7 +2090,23 @@ class ModManagerPage extends Page implements HasTable
             // Providers can edit release metadata without changing the ID.
             $installed['version_id'] ?? null, $installed['version_number'] ?? null,
             $latest['id'] ?? null, $latest['version_number'] ?? null, $latest['calcite_variant'] ?? null,
+            $latest['calcite_previous_variant'] ?? null,
         ], JSON_THROW_ON_ERROR));
+    }
+
+    private function calciteReviewDescription(array $review): string
+    {
+        $transition = $review['current'] !== null && $review['from'] !== $review['to']
+            ? trans('pelican-mod-manager::strings.version.calcite_variant_changed', [
+                'from' => $review['from'] ?? trans('pelican-mod-manager::strings.page.unknown'),
+                'to' => $review['to'],
+            ])
+            : '';
+        $risk = $review['to'] === CalciteSource::TRUSTED_NATIVE
+            ? trans('pelican-mod-manager::strings.version.calcite_trusted_native')
+            : '';
+
+        return trim($transition.' '.$risk);
     }
 
     private function notifyManualVersionReviewChanged(): void
@@ -2541,7 +2562,7 @@ class ModManagerPage extends Page implements HasTable
         array $primaryFile,
         ?array $installedMod,
         ?CurseForgeFile $manualFile = null,
-        bool $confirmTrustedNative = false,
+        ?string $calciteApproval = null,
     ): void {
         $type = static::detectProjectType($server);
         if (!$type) {
@@ -2591,7 +2612,7 @@ class ModManagerPage extends Page implements HasTable
             $installedMod,
             $primaryFile,
             $manualFile,
-            $confirmTrustedNative,
+            $calciteApproval,
         );
 
         // The install transaction already applied this file to the cached
@@ -3721,7 +3742,14 @@ class ModManagerPage extends Page implements HasTable
                         /** @var Server $dialogServer */
                         $dialogServer = Filament::getTenant();
                         $dialogType = static::detectProjectType($dialogServer);
+                        $previousCalciteVariant = $sourceKey === ProjectSourceKey::Calcite->value && $installedMod !== null
+                            ? app(CalciteSource::class)->installedVariant($record['project_id'], $installedVersionId, $dialogServer)
+                            : null;
                         foreach ($selection->versions as $versionIndex => $versionData) {
+                            if ($sourceKey === ProjectSourceKey::Calcite->value) {
+                                $versionData['calcite_previous_variant'] = $previousCalciteVariant;
+                            }
+                            $calciteReview = CalciteUpdateReview::forVersion($installedMod, $versionData);
                             $sectionComponents = [
                                 TextEntry::make('type_' . $versionIndex)
                                     ->label(trans('pelican-mod-manager::strings.version.type'))
@@ -3753,6 +3781,9 @@ class ModManagerPage extends Page implements HasTable
                             $loaderWarning = $selection->unverified || $dialogType === null
                                 ? null
                                 : $this->loaderConfirmationWarning($versionData, $dialogServer, $dialogType);
+                            if ($calciteReview !== null) {
+                                $loaderWarning = $this->calciteReviewDescription($calciteReview);
+                            }
                             if ($loaderWarning !== null) {
                                 $sectionComponents[] = TextEntry::make('loader_unconfirmed_' . $versionIndex)
                                     ->hiddenLabel()
@@ -3790,7 +3821,7 @@ class ModManagerPage extends Page implements HasTable
                                 // A refresh can reorder the list between selection and
                                 // confirmation. Never install a different row by index.
                                 $actionKey = hash('sha256', implode(':', [
-                                    $sourceKey, $record['project_id'], $versionData['id'], (int) $selection->unverified,
+                                    $sourceKey, $record['project_id'], $versionData['id'], (int) $selection->unverified, $calciteReview['token'] ?? '',
                                 ]));
                                 $headerAction = Action::make('install_version_' . $actionKey)
                                     ->label(trans($installedMod !== null
@@ -3801,9 +3832,7 @@ class ModManagerPage extends Page implements HasTable
                                     ->mountUsing(function () use ($installedMod, $versionData): void {
                                         $this->manualVersionReview = $installedMod === null ? null : $this->updateReviewKey($installedMod, $versionData);
                                     })
-                                    ->action(function (DaemonFileRepository $fileRepository) use ($record, $versionData, $sourceKey) {
-                                        $confirmTrustedNative = ($versionData['calcite_variant'] ?? null) === CalciteSource::TRUSTED_NATIVE;
-
+                                    ->action(function (DaemonFileRepository $fileRepository) use ($record, $versionData, $sourceKey, $calciteReview) {
                                         try {
                                             /** @var Server $server */
                                             $server = Filament::getTenant();
@@ -3873,7 +3902,7 @@ class ModManagerPage extends Page implements HasTable
                                             }
 
                                             $this->performInstallOrUpdate($server, $fileRepository, $record, $versionData, $primaryFile, $installedMod,
-                                                $dependency?->url === null ? $dependency : null, $confirmTrustedNative);
+                                                $dependency?->url === null ? $dependency : null, $calciteReview['token'] ?? null);
 
                                             $this->forgetInstalledModsMetadata();
                                             $this->forgetVersionCaches();
@@ -4060,6 +4089,10 @@ class ModManagerPage extends Page implements HasTable
                             ? $this->loaderConfirmationWarning($latestVersion, $server, $type)
                             : null;
 
+                        if ($latestVersion !== null && ($review = CalciteUpdateReview::forVersion($installedMod, $latestVersion)) !== null) {
+                            $loaderWarning = $this->calciteReviewDescription($review);
+                        }
+
                         return trim(trans('pelican-mod-manager::strings.modals.update_description', [
                             'old_version' => $installedMod['version_number'] ?? 'unknown',
                             'new_version' => $latestVersion['version_number'] ?? 'unknown',
@@ -4125,7 +4158,7 @@ class ModManagerPage extends Page implements HasTable
 
                             $this->performInstallOrUpdate($server, $fileRepository, $record, $latestVersion, $primaryFile, $installedMod,
                                 $dependency?->url === null ? $dependency : null,
-                                ($latestVersion['calcite_variant'] ?? null) === CalciteSource::TRUSTED_NATIVE);
+                                CalciteUpdateReview::forVersion($installedMod, $latestVersion)['token'] ?? null);
 
                             $this->forgetInstalledModsMetadata();
                             $this->forgetVersionCache($cacheIndex);
@@ -4994,10 +5027,37 @@ class ModManagerPage extends Page implements HasTable
                 ->color('warning')
                 ->requiresConfirmation()
                 ->authorize(fn (): bool => $this->canManageProjectOperation($server, ProjectOperation::Update))
+                ->mountUsing(function (Action $action, DaemonFileRepository $files) use ($server, $type): void {
+                    $this->bulkCalciteReview = [];
+                    if ($type !== ProjectType::Plugin || $type->getFileExtension($server) !== '.calcite') {
+                        return;
+                    }
+
+                    try {
+                        $this->bulkCalciteReview = app(InstalledProjectUpdateService::class)->reviewBulkUpdate($server, $files, $type);
+                    } catch (Throwable $exception) {
+                        report($exception);
+                        Notification::make()->title(trans('pelican-mod-manager::strings.version.calcite_review_failed'))->danger()->send();
+                        $action->cancel();
+                    }
+                })
+                ->schema(fn (): array => $type !== ProjectType::Plugin || $type->getFileExtension($server) !== '.calcite' ? [] : [
+                    TextEntry::make('calcite_bulk_risks')
+                        ->visible(fn (): bool => $this->bulkCalciteReview !== [])
+                        ->label(trans('pelican-mod-manager::strings.version.calcite_bulk_risks'))
+                        ->listWithLineBreaks()
+                        ->bulleted()
+                        ->state(fn (): array => array_map(fn (array $review): string => trans(
+                            'pelican-mod-manager::strings.version.calcite_bulk_item',
+                            $review + ['risk' => $this->calciteReviewDescription($review)],
+                        ), $this->bulkCalciteReview)),
+                ])
                 ->action(function () use ($server, $type) {
                     $this->authorizeProjectOperation($server, ProjectOperation::Update);
 
-                    $dispatch = app(InstalledOperationManager::class)->dispatchBulkUpdate($server, $type);
+                    $approvals = array_column($this->bulkCalciteReview, 'token', 'project_id');
+                    $this->bulkCalciteReview = [];
+                    $dispatch = app(InstalledOperationManager::class)->dispatchBulkUpdate($server, $type, $approvals);
                     $this->notifyInstalledOperationDispatched($dispatch);
                 })
                 ->visible(fn () => static::detectProjectType($server) !== null

@@ -893,6 +893,7 @@ final class InstalledOperationManager
     public function dispatchBulkUpdate(
         Server|int $server,
         ProjectType $projectType,
+        array $calciteApprovals = [],
     ): array {
         $serverId = $this->serverId($server);
 
@@ -952,7 +953,7 @@ final class InstalledOperationManager
                     'server_id' => $serverId,
                     'project_type' => $projectType->value,
                     'lease_token' => $leaseToken,
-                ],
+                ] + ($calciteApprovals === [] ? [] : ['calcite_approvals' => $calciteApprovals]),
             )) {
                 throw new \RuntimeException('Unable to start the bulk-update process.');
             }

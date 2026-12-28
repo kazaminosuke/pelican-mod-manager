@@ -139,6 +139,7 @@ final class BackgroundJob
             leaseToken: self::string($payload, 'lease_token'),
             claimEpoch: $claimEpoch,
             heartbeat: $heartbeat,
+            calciteApprovals: (array) ($payload['calcite_approvals'] ?? []),
         );
     }
 

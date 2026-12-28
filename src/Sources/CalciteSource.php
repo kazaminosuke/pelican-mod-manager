@@ -198,9 +198,19 @@ final class CalciteSource implements BatchLatestVersionSourceInterface, ProjectM
         return $this->getProject($identifier);
     }
 
-    public function getVersions(string $projectId, Server $server, ProjectType $type): array
+    public function getVersions(string $projectId, Server $server, ProjectType $type, ?string $installedVersionId = null): array
     {
-        return $this->versions($this->entries()[$projectId] ?? [], $this->runtime($server));
+        $entries = $this->entries()[$projectId] ?? [];
+        $runtime = $this->runtime($server);
+
+        return $this->versions($entries, $runtime, $installedVersionId);
+    }
+
+    public function installedVariant(string $projectId, string $versionId, Server $server): ?string
+    {
+        $entry = $this->entries()[$projectId][$versionId] ?? null;
+
+        return $entry === null ? null : $this->runtime($server)->executionVariant($entry);
     }
 
     public function lookupLatestVersions(array $requests, Server $server, ProjectType $type): LatestVersionLookupResult
@@ -284,13 +294,15 @@ final class CalciteSource implements BatchLatestVersionSourceInterface, ProjectM
         ];
     }
 
-    private function versions(array $entries, CalciteRuntime $runtime): array
+    private function versions(array $entries, CalciteRuntime $runtime, ?string $installedVersionId = null): array
     {
+        $installed = $entries[$installedVersionId ?? ''] ?? null;
+        $previous = $installed === null ? null : $runtime->executionVariant($installed);
         $versions = [];
         foreach ($entries as $entry) {
             $variant = $runtime->variant($entry);
             if ($variant !== null) {
-                $versions[] = $this->version($entry) + ['calcite_variant' => $variant];
+                $versions[] = $this->version($entry) + ['calcite_variant' => $variant, 'calcite_previous_variant' => $previous];
             }
         }
 
@@ -302,7 +314,7 @@ final class CalciteSource implements BatchLatestVersionSourceInterface, ProjectM
         $versions = [];
         $unresolved = [];
         foreach ($requests as $request) {
-            $candidates = $this->versions($entries[$request->projectId] ?? [], $runtime);
+            $candidates = $this->versions($entries[$request->projectId] ?? [], $runtime, $request->installedVersionId);
             $installed = $entries[$request->projectId][$request->installedVersionId] ?? null;
             if ($installed !== null
                 && ($entries[$request->projectId][$candidates[0]['id'] ?? '']['order'] ?? 0) <= $installed['order']) {

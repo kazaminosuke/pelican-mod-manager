@@ -13,6 +13,7 @@ use Kazaminosuke\ModManager\Enums\ProjectType;
 use Kazaminosuke\ModManager\Exceptions\ProjectDownloadFailedException;
 use Kazaminosuke\ModManager\Sources\CalciteSource;
 use Kazaminosuke\ModManager\Support\ArchiveSignature;
+use Kazaminosuke\ModManager\Support\CalciteUpdateReview;
 use Kazaminosuke\ModManager\Support\InstalledMetadataDocument;
 use Kazaminosuke\ModManager\Support\InstalledMetadataReadStatus;
 use Kazaminosuke\ModManager\Support\InstalledMetadataWriteSession;
@@ -57,7 +58,7 @@ class InstalledArchiveTransaction
         ?InstalledMetadataWriteSession $metadataSession = null,
         ?StreamInterface $verifiedUpload = null,
         ?callable $assertOwnership = null,
-        bool $confirmTrustedNative = false,
+        ?string $calciteApproval = null,
     ): void {
         $startedAt = hrtime(true);
         if (!$type->usesArchiveMetadata()) {
@@ -74,7 +75,7 @@ class InstalledArchiveTransaction
             }
 
             $verified = null;
-            foreach (app(CalciteSource::class)->getVersions($projectId, $server, $type) as $candidate) {
+            foreach (app(CalciteSource::class)->getVersions($projectId, $server, $type, $installedMod['version_id'] ?? null) as $candidate) {
                 if ($candidate['id'] === ($versionData['id'] ?? null)) {
                     $verified = $candidate;
                     break;
@@ -83,8 +84,9 @@ class InstalledArchiveTransaction
             if ($verified === null) {
                 throw new Exception('The selected Calcite bundle is no longer available for this build.');
             }
-            if (($verified['calcite_variant'] ?? null) === CalciteSource::TRUSTED_NATIVE && !$confirmTrustedNative) {
-                throw new Exception(trans('pelican-mod-manager::strings.version.calcite_trusted_native'));
+            $review = CalciteUpdateReview::forVersion($installedMod, $verified);
+            if (($review !== null || $calciteApproval !== null) && ($review['token'] ?? null) !== $calciteApproval) {
+                throw new Exception(trans('pelican-mod-manager::strings.version.calcite_review_required'));
             }
             $versionData = $verified;
             $primaryFile = ProjectPrimaryFile::requireFromFiles($versionData['files']);

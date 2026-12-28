@@ -18,6 +18,7 @@ use Kazaminosuke\ModManager\Support\InstalledMetadataReadStatus;
 use Kazaminosuke\ModManager\Support\InstalledMetadataWriteSession;
 use Kazaminosuke\ModManager\Support\LatestVersionLookupResult;
 use Mockery;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 class InstalledProjectUpdateServiceTest extends TestCase
@@ -99,6 +100,49 @@ class InstalledProjectUpdateServiceTest extends TestCase
         }
 
         self::assertSame(['total' => 1, 'updated' => 0, 'failed' => 0, 'skipped' => 1], $result);
+    }
+
+    #[TestWith(['Trusted Native', 'Trusted Native'])]
+    #[TestWith(['WASM Sandboxed', 'Safe Native Calx'])]
+    #[TestWith(['Trusted Native', 'WASM Sandboxed'])]
+    #[TestWith([null, 'Safe Native Calx'])]
+    public function test_calcite_bulk_update_requires_approval_for_the_exact_release_and_execution_classes(?string $from, string $to): void
+    {
+        $installed = [
+            'source' => 'calcite', 'project_id' => 'alpha', 'project_slug' => 'alpha', 'project_title' => 'Alpha',
+            'version_id' => 'old-digest', 'version_number' => '1.0.0', 'filename' => 'alpha.calcite',
+            'installed_at' => '2026-12-01T00:00:00Z',
+        ];
+        $candidate = [
+            'id' => 'new-digest', 'project_id' => 'alpha', 'version_number' => '2.0.0',
+            'calcite_previous_variant' => $from, 'calcite_variant' => $to,
+            'files' => [['filename' => 'alpha.calcite', 'url' => 'https://example.test/alpha.calcite']],
+        ];
+        $latest = new LatestVersionLookupResult(['calcite:alpha' => $candidate]);
+        $replaced = new LatestVersionLookupResult(['calcite:alpha' => ['id' => 'different-digest'] + $candidate]);
+        $versions = Mockery::mock(VersionLookupCoordinator::class);
+        $versions->shouldReceive('lookupInstalled')->times(4)->andReturn($latest, $latest, $replaced, $latest);
+        $document = InstalledMetadataDocument::empty()->withInstalledMods([$installed]);
+        $projects = Mockery::mock(InstalledProjectService::class);
+        $projects->shouldReceive('getInstalledMetadataReadResult')->times(4)->andReturn(
+            new InstalledMetadataReadResult($document, InstalledMetadataReadStatus::Current),
+        );
+        $archives = Mockery::mock(InstalledArchiveTransaction::class);
+        $service = new InstalledProjectUpdateService($projects, $archives, $versions);
+        $server = new Server();
+        $files = Mockery::mock(DaemonFileRepository::class);
+
+        [$review] = $service->reviewBulkUpdate($server, $files, ProjectType::Plugin);
+        self::assertSame($from, $review['from']);
+        self::assertSame($to, $review['to']);
+        $approvals = [$review['project_id'] => $review['token']];
+
+        $archives->shouldReceive('installOrUpdate')->once()->withArgs(
+            static fn (...$args): bool => $args[4]['id'] === 'new-digest' && end($args) === $review['token'],
+        );
+        self::assertSame(1, $service->updateAll($server, $files, ProjectType::Plugin)['skipped']);
+        self::assertSame(1, $service->updateAll($server, $files, ProjectType::Plugin, calciteApprovals: $approvals)['skipped']);
+        self::assertSame(1, $service->updateAll($server, $files, ProjectType::Plugin, calciteApprovals: $approvals)['updated']);
     }
 
     public function test_bulk_update_aborts_instead_of_continuing_after_ownership_is_lost(): void

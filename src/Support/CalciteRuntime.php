@@ -103,6 +103,11 @@ final readonly class CalciteRuntime
             return null;
         }
 
+        return $this->executionVariant($entry);
+    }
+
+    public function executionVariant(array $entry): ?string
+    {
         $targets = (array) ($entry['targets'] ?? []);
         $native = $targets[$this->target] ?? null;
         if ($native === 'Trusted Native') {
