@@ -1,0 +1,52 @@
+# PR #2 CachyOS 実機検証（2026-12-28）
+
+[PR #2](https://github.com/kazaminosuke/pelican-mod-manager/pull/2) の開始時点は
+`da3d696`。その時点で `origin/main` の `966525b` を取り込んでいた。
+既存 PR のレビューではカタログの検索から版選択、個別操作と一括更新、実ファイルの
+再照合、Modpack のプレビュー・バックアップ・適用を追った。
+
+- **Installed スキャン。** ディレクトリ自体が消えると stock Wings が返す 404 を
+  障害扱いしていた。Wings が明示したディレクトリ不在は空一覧として照合する。
+  サーバー不在や異常な応答は取得失敗として扱う。
+- **PHP 8.5。** Datapack のワールド検出で保存前のモデル ID をキャッシュキーにすると
+  非推奨通知が出た。モデル ID が未確定の場合のキーを修正した。
+- **テスト環境。** 日本語のローカル Panel でも、英文を検査する PHPUnit は英語に固定した。
+
+## 実機で通過した操作
+
+CachyOS、PHP 8.5.14、Pelican Panel / Wings v1.0.0、SQLite、標準 Docker。
+Panel は `127.0.0.1:8000`、Wings は検証用設定で `127.0.0.2:8080`。
+公式 Egg から作成したサーバーは Calcite 1,536 MiB、Paper 1,536 MiB、Fabric 2,560 MiB。
+Panel に登録された検証サーバーの割当合計は 5,632 MiB。PHPUnit 1,288件、PHPStan、Pint が通過した。
+
+| 対象 | 確認した結果 |
+| --- | --- |
+| Fabric 1.21.1 / Modrinth | Fabric API `0.116.18+1.21.1 → 0.116.19+1.21.1` を導入・更新・削除。実ファイルを SHA-512 照合。 |
+| Paper 1.21.11 / Modrinth | ViaVersion `5.13.1 → 5.13.2` を導入・更新・削除。実ファイルを SHA-512 照合。 |
+| Paper 1.21.11 / Spigot | LPC の実 API 履歴 23 件を取得。3.7.2 を実配布経路から導入し、JAR の配置と削除を確認。 |
+| Calcite nightly-2026-12-28 / 公式ストア | ストアの鍵と索引の署名を検証。Safe Native の Calcentials `0.1.0 → 0.5.0` と WASM の Ridgeline `0.3.1 → 0.4.0` を導入し、同じ一括更新で両方を更新して削除。 |
+| Calcite / Trusted Native | Bedrock Identity `0.2.0 → 0.3.1`。Filament のバージョンダイアログで警告を表示。未確認の導入が拒否され、一括更新から除外された。明示確認付きの導入・個別更新と削除を確認。 |
+| Calcite / 外部ファイル操作 | Wings のファイル操作で `outside.calcite` を追加、同名で置換、削除。キャッシュの件数は `0 → 1 → 1 → 0`、識別結果は `Ridgeline 0.3.1 → 0.4.0 → なし`。各変更で再照合が1件だけ実行され、変更がない状態では再照合が発行されなかった。 |
+| Fabric / Modpack | Modrinth の [Server Optimization](https://modrinth.com/modpack/server-optimizationn) を `1.21.1-3.1 → 1.21.1-4.1`。各版でプレビュー、Pelican の完全バックアップ、キューによる適用を実行。更新後の管理対象17ファイルの SHA-256 と、旧 ModernFix JAR の削除を確認。 |
+
+Calcite のキーワード検索とカテゴリの組み合わせ、Modrinth の Minecraft バージョンと
+ローダーの組み合わせを確認した。Wings で空のプラグインフォルダーを一時退避し、
+フォルダーがないときにも空一覧の指紋を取得できることを確認した。
+
+Modpack の単独アンインストールは既存 UI にない。上の削除結果は更新差分に含まれる
+旧管理ファイルの削除。Minecraft の EULA 設定はそのままで、3 種類のサーバーは Docker
+コンテナで EULA チェックまで起動した。更新後の Fabric は 84 モジュールを認識した。
+Calcite プラグインのランタイム内ロードとプレイヤー接続は未検証。
+
+## GitHub の作者情報
+
+PR の既存381コミットを Git の作者・コミッター欄と GitHub API のアカウント照合結果で
+比較した。作者の割り当ては `kazaminosuke` 102件、`codex` 203件、`claude` 54件、
+`dot` 2件、GitHub 上で未割り当て20件だった。
+
+`7351f07` と `884ad68` には作者として `dot@users.noreply.github.com` が記録されており、
+GitHub API は作者を `dot`（プロフィール表示名 Shuhei KONDO）、コミッターを `codex`
+と返す。別アカウントへの帰属はこの2コミットで再現した。新規コミットには GitHub
+アカウント ID を含む `kazaminosuke` の noreply アドレスを使用した。既存コミットの
+履歴は保全した。 [7351f07](https://github.com/kazaminosuke/pelican-mod-manager/commit/7351f07)
+[884ad68](https://github.com/kazaminosuke/pelican-mod-manager/commit/884ad68)

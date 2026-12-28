@@ -19,6 +19,7 @@
 | [CurseForge](https://www.curseforge.com/minecraft) | **必須** | ✅ | ✅(`murmur2`) | Mod, Plugin, Datapack, Resource Pack |
 | [Hangar](https://hangar.papermc.io) | 不要 | ✅ | ✅(`sha256`) | Plugin |
 | [Spigot](https://www.spigotmc.org) | 不要 | ✅ | 高信頼で識別できたJARのローカルSHA-256索引(`plugin.yml` / `paper-plugin.yml`。Spigotには完全なハッシュ逆引きがない) | Plugin |
+| [Calcite Store](https://calcitemc.com/plugins) | 不要 | ✅ | ✅ (`sha256`) | Calcite の Plugin |
 | [GitHub Releases](https://github.com) | 任意(推奨) | ❌(`owner/repo`を1件ずつ追跡) | ❌ | Mod, Plugin |
 
 各サーバーの Admin → Server → Edit → Mod Manager に **Mod Managerの利用設定**があります。Modrinth・CurseForge・Hangar・Spigotは既定でON(CurseForgeはAPIキーも必要)、GitHub Releasesは既定でOFFで、ここでONにします。sourceの切り替えはeggとは独立しており、各providerが対応するプロジェクトtypeの範囲に対して適用されます。
@@ -28,6 +29,21 @@ Resource Packには専用ページがあり、同じサーバー単位の利用�
 CurseForgeに対応しています。インストール時にアーカイブをサーバーの`resourcepacks/`へ
 ダウンロードするのではなく、providerのdirect URLとSHA-1を`server.properties`の
 `resource-pack`と`resource-pack-sha1`へ設定します。
+
+### Calcite
+
+Calcite の公式 Pelican Egg をインポートし、Wings でサーバーを
+インストールします。Plugins ページは実際に導入されたビルドを読み、Minecraft の
+プロトコル、プラグイン API、ノードのアーキテクチャで公式ストアを絞り込みます。
+ストアの署名検証には Panel 側で PHP の Sodium 拡張が必要です。Wings が取得した
+バンドルは、配置前に署名済みの索引にある SHA-256 と照合します。
+[Calcite のホスティングガイド](https://calcitemc.com/docs/docker)
+
+WASM と Safe Native Calx は通常導入と一括更新に対応します。Trusted Native は
+バージョン一覧またはインストール済みプラグインの個別更新から、警告を確認して
+操作します。読み込み時には Calcite 本体の信頼・権限設定が適用されます。
+依存プラグインはストアの配布情報に従い個別に導入してください。
+Mod Manager はビルド済みの `.calcite` を扱います。
 
 ## 要件
 
@@ -164,6 +180,7 @@ datapack対応を手動設定する**Egg profiles**アクションもありま�
 
 - 現在のmaintainer: **kazaminosuke**
 - 元プロジェクト / contributors: **Boy132**、**H1ghSyst3m**、**Yonn**
+- Calcite の開発チーム。公式 Pelican Egg と署名付きプラグインディレクトリの仕様を参照。[Calcite upstream](https://github.com/ellipog/calcite)
 - UI実装の調査・参考:
   [JoanFo1456/resources](https://github.com/JoanFo1456/resources) (GPL-3.0)。Catalog UIと
   Filament構造の調査・参考に使用しましたが、このrepositoryからコードは流用していません。
