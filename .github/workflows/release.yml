@@ -6,32 +6,44 @@ on:
       - main
     paths:
       - plugin.json
+  pull_request:
+    types: [opened, reopened, synchronize]
 
-permissions:
-  contents: write
-
-# Serialize every release and its stable update.json commit.
-concurrency:
-  group: release-main
-  cancel-in-progress: false
+permissions: {}
 
 jobs:
   release:
-    if: github.actor != 'github-actions[bot]'
+    if: >-
+      github.actor != 'github-actions[bot]' &&
+      (github.event_name == 'push' ||
+        (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+    concurrency:
+      # PR and main runs share tags, releases and the stable metadata commit.
+      group: release-main
+      queue: max
+    env:
+      RELEASE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      PACKAGE_PATHS: plugin.json LICENSE config database lang resources src
 
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
         with:
+          ref: ${{ env.RELEASE_SHA }}
           fetch-depth: 0
-          persist-credentials: true
+          persist-credentials: ${{ github.event_name == 'push' }}
 
       - name: Read and validate version
         id: version
         shell: bash
         run: |
           set -euo pipefail
+          [[ "$RELEASE_SHA" == "$(git rev-parse HEAD)" ]] || { echo 'Release checkout commit mismatch.'; exit 1; }
           VERSION="$(jq -er '.version | select(type == "string" and length > 0)' plugin.json)"
           # Explicitly reject build metadata: different manifests must not
           # share a precedence-equivalent release or a metadata-only tag.
@@ -65,9 +77,17 @@ jobs:
         env:
           BEFORE_SHA: ${{ github.event.before }}
           CURRENT_VERSION: ${{ steps.version.outputs.version }}
+          PRERELEASE: ${{ steps.version.outputs.prerelease }}
         shell: bash
         run: |
           set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            if [[ "$PRERELEASE" != true ]]; then
+              echo 'Stable releases are published from main.'
+            fi
+            printf 'changed=%s\n' "$PRERELEASE" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [[ ! "$BEFORE_SHA" =~ ^[0-9a-fA-F]{40}$ ]] || [[ "$BEFORE_SHA" =~ ^0+$ ]]; then
             echo 'Cannot establish the prior main commit; refusing to infer a version bump.'
             exit 1
@@ -78,6 +98,10 @@ jobs:
           fi
           PREVIOUS_VERSION="$(git show "${BEFORE_SHA}:plugin.json" | jq -er '.version | select(type == "string" and length > 0)')"
           if [[ "v${PREVIOUS_VERSION#v}" == "v${CURRENT_VERSION#v}" ]]; then
+            if ! git diff --quiet "$BEFORE_SHA" "$RELEASE_SHA" -- plugin.json; then
+              echo 'plugin.json changed without a version bump. Choose a new version to publish.'
+              exit 1
+            fi
             printf 'changed=false\n' >> "$GITHUB_OUTPUT"
             echo 'plugin.json version is unchanged; no release required.'
           else
@@ -89,9 +113,20 @@ jobs:
         if: steps.version_change.outputs.changed == 'true'
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            CURRENT_HEAD="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/$PR_NUMBER" --jq 'select(.state == "open") | .head.sha')"
+            if [[ "$CURRENT_HEAD" != "$RELEASE_SHA" ]]; then
+              echo "Skipping superseded or closed PR #$PR_NUMBER."
+              printf 'eligible=false\n' >> "$GITHUB_OUTPUT"
+            else
+              printf 'eligible=true\n' >> "$GITHUB_OUTPUT"
+            fi
+            exit 0
+          fi
           git fetch --quiet origin main
           MAIN_VERSION="$(git show origin/main:plugin.json | jq -er '.version | select(type == "string" and length > 0)')"
           if [[ "v${MAIN_VERSION#v}" != "v${VERSION#v}" ]]; then
@@ -112,68 +147,85 @@ jobs:
         run: |
           set -euo pipefail
           git fetch --quiet --tags origin
+          TARGET="$RELEASE_SHA"
           if git show-ref --verify --quiet "refs/tags/$TAG"; then
             TARGET="$(git rev-parse "refs/tags/${TAG}^{commit}")"
-            if [[ "$TARGET" != "$GITHUB_SHA" ]]; then
-              echo "Tag $TAG already points to $TARGET, not the release commit $GITHUB_SHA."
-              exit 1
-            fi
-            printf 'tag_exists=true\n' >> "$GITHUB_OUTPUT"
-          else
-            printf 'tag_exists=false\n' >> "$GITHUB_OUTPUT"
           fi
 
-          # A tag from an interrupted run is allowed, but an unrelated release
-          # or an incompatible prerelease flag is not.
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isPrerelease >/dev/null 2>&1; then
+          RELEASE_EXISTS=false
+          if ACTUAL="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isPrerelease --jq .isPrerelease 2>release-view.err)"; then
             if ! git show-ref --verify --quiet "refs/tags/$TAG"; then
               echo "Release $TAG exists without a fetched tag."
               exit 1
             fi
-            ACTUAL="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isPrerelease --jq .isPrerelease)"
             if [[ "$ACTUAL" != "$PRERELEASE" ]]; then
               echo "Release $TAG has isPrerelease=$ACTUAL, expected $PRERELEASE."
               exit 1
             fi
-            printf 'release_exists=true\n' >> "$GITHUB_OUTPUT"
-          else
-            printf 'release_exists=false\n' >> "$GITHUB_OUTPUT"
+            RELEASE_EXISTS=true
+          elif ! grep -Fq -e 'release not found' -e 'HTTP 404' release-view.err; then
+            cat release-view.err >&2
+            exit 1
           fi
+
+          if [[ "$TARGET" != "$RELEASE_SHA" ]]; then
+            # A completed PR prerelease can be merged, rebased or squashed
+            # without publishing the same package twice.
+            read -r -a paths <<< "$PACKAGE_PATHS"
+            if [[ "$PRERELEASE" != true || "$RELEASE_EXISTS" != true ]] ||
+              ! git diff --quiet "$TARGET" "$RELEASE_SHA" -- "${paths[@]}" .gitattributes; then
+              echo "Tag $TAG already points to $TARGET. Choose a new version to publish $RELEASE_SHA."
+              exit 1
+            fi
+            echo "Reusing prerelease $TAG at $TARGET with identical package contents."
+          fi
+          printf 'release_exists=%s\ntarget=%s\n' "$RELEASE_EXISTS" "$TARGET" >> "$GITHUB_OUTPUT"
 
       - name: Extract release notes section from CHANGELOG.md
         if: steps.current.outputs.eligible == 'true'
         env:
           VERSION: ${{ steps.version.outputs.version }}
           TAG: ${{ steps.version.outputs.tag }}
+          TARGET: ${{ steps.existing.outputs.target }}
         shell: bash
         run: |
           set -euo pipefail
           test -f CHANGELOG.md || { echo 'CHANGELOG.md is required.'; exit 1; }
           CHANGELOG_VERSION="${VERSION#v}"
-          awk -v version="$CHANGELOG_VERSION" -v prefixed_version="$VERSION" '
-            function matches_heading(line, candidate, heading, suffix) {
-              heading = "## [" candidate "]"
-              if (index(line, heading) != 1) return 0
-              suffix = substr(line, length(heading) + 1)
-              return suffix ~ /^[[:space:]]/
-            }
-            {
-              if (!found && (matches_heading($0, version) ||
-                  (prefixed_version != version && matches_heading($0, prefixed_version)))) {
-                found = 1
-                lines[++count] = $0
-                next
+          extract_notes() {
+            awk -v version="$CHANGELOG_VERSION" -v prefixed_version="$VERSION" '
+              function matches_heading(line, candidate, heading, suffix) {
+                heading = "## [" candidate "]"
+                if (index(line, heading) != 1) return 0
+                suffix = substr(line, length(heading) + 1)
+                return suffix ~ /^[[:space:]]/
               }
-              if (found && $0 ~ /^## \[/) found = 0
-              if (found) lines[++count] = $0
-            }
-            END {
-              start = 1; end = count
-              while (start <= end && lines[start] ~ /^[[:space:]]*$/) start++
-              while (end >= start && lines[end] ~ /^[[:space:]]*$/) end--
-              for (i = start; i <= end; i++) print lines[i]
-            }
-          ' CHANGELOG.md > release_notes.md
+              {
+                if (!found && (matches_heading($0, version) ||
+                    (prefixed_version != version && matches_heading($0, prefixed_version)))) {
+                  found = 1
+                  lines[++count] = $0
+                  next
+                }
+                if (found && $0 ~ /^## \[/) found = 0
+                if (found) lines[++count] = $0
+              }
+              END {
+                start = 1; end = count
+                while (start <= end && lines[start] ~ /^[[:space:]]*$/) start++
+                while (end >= start && lines[end] ~ /^[[:space:]]*$/) end--
+                for (i = start; i <= end; i++) print lines[i]
+              }
+            '
+          }
+          extract_notes < CHANGELOG.md > release_notes.md
+          if [[ "$TARGET" != "$RELEASE_SHA" ]]; then
+            git show "$TARGET:CHANGELOG.md" | extract_notes > tagged-notes.md
+            if ! cmp -s tagged-notes.md release_notes.md; then
+              echo "Release notes for $TAG already exist with different contents. Choose a new version."
+              exit 1
+            fi
+          fi
 
           if [[ ! -s release_notes.md ]] || ! tail -n +2 release_notes.md | grep -q '[^[:space:]]'; then
             echo "No non-empty CHANGELOG section for $VERSION."
@@ -187,7 +239,7 @@ jobs:
           fi
 
           # Exclude tags already attached to this exact commit (e.g. a retry).
-          PREV_TAG="$(git describe --tags --abbrev=0 "${GITHUB_SHA}^" 2>/dev/null || true)"
+          PREV_TAG="$(git describe --tags --abbrev=0 "${TARGET}^" 2>/dev/null || true)"
           if [[ -n "$PREV_TAG" && "$PREV_TAG" != "$TAG" ]]; then
             FULL_CHANGELOG_URL="https://github.com/${GITHUB_REPOSITORY}/compare/${PREV_TAG}...${TAG}"
           else
@@ -199,11 +251,12 @@ jobs:
         if: steps.current.outputs.eligible == 'true'
         env:
           TAG: ${{ steps.version.outputs.tag }}
+          TARGET: ${{ steps.existing.outputs.target }}
         shell: bash
         run: |
           set -euo pipefail
-          git archive --format=zip --output=pelican-mod-manager.zip "$GITHUB_SHA" \
-            plugin.json LICENSE config database lang resources src
+          read -r -a paths <<< "$PACKAGE_PATHS"
+          git archive --format=zip --output=pelican-mod-manager.zip "$TARGET" "${paths[@]}"
           unzip -tq pelican-mod-manager.zip
           unzip -Z1 pelican-mod-manager.zip > archive-files.txt
           grep -Fxq 'plugin.json' archive-files.txt
@@ -238,21 +291,29 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Fail closed if main advanced to another version while packaging.
-          git fetch --quiet origin main
-          MAIN_VERSION="$(git show origin/main:plugin.json | jq -er '.version')"
-          if [[ "v${MAIN_VERSION#v}" != "$TAG" ]]; then
-            echo "main now has $MAIN_VERSION; refusing to publish superseded $TAG."
-            exit 1
+          # Recheck the source after packaging, immediately before publishing.
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            CURRENT_HEAD="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/$PR_NUMBER" --jq 'select(.state == "open") | .head.sha')"
+            if [[ "$CURRENT_HEAD" != "$RELEASE_SHA" ]]; then
+              echo "PR #$PR_NUMBER changed while packaging. Refusing to publish $TAG."
+              exit 1
+            fi
+          else
+            git fetch --quiet origin main
+            MAIN_VERSION="$(git show origin/main:plugin.json | jq -er '.version')"
+            if [[ "v${MAIN_VERSION#v}" != "$TAG" ]]; then
+              echo "main now has $MAIN_VERSION; refusing to publish superseded $TAG."
+              exit 1
+            fi
           fi
           git fetch --quiet --tags origin
           if ! git show-ref --verify --quiet "refs/tags/$TAG"; then
             gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \
-              -f "ref=refs/tags/$TAG" -f "sha=$GITHUB_SHA" >/dev/null
+              -f "ref=refs/tags/$TAG" -f "sha=$RELEASE_SHA" >/dev/null
           fi
           git fetch --quiet --tags origin
           TARGET="$(git rev-parse "refs/tags/${TAG}^{commit}")"
-          if [[ "$TARGET" != "$GITHUB_SHA" ]]; then
+          if [[ "$TARGET" != "$RELEASE_SHA" ]]; then
             echo "Refusing release: tag $TAG points to $TARGET."
             exit 1
           fi
@@ -266,7 +327,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          args=(--repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG"
+          args=(--repo "$GITHUB_REPOSITORY" --target "$RELEASE_SHA" --title "$TAG"
                 --notes-file release_notes.md --verify-tag)
           if [[ "$PRERELEASE" == true ]]; then
             args+=(--prerelease --latest=false)
@@ -281,12 +342,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
           PRERELEASE: ${{ steps.version.outputs.prerelease }}
+          EXPECTED_TARGET: ${{ steps.existing.outputs.target }}
         shell: bash
         run: |
           set -euo pipefail
           git fetch --quiet --tags origin
           TARGET="$(git rev-parse "refs/tags/${TAG}^{commit}")"
-          [[ "$TARGET" == "$GITHUB_SHA" ]] || { echo 'Release tag commit mismatch.'; exit 1; }
+          [[ "$TARGET" == "$EXPECTED_TARGET" ]] || { echo 'Release tag commit mismatch.'; exit 1; }
           ACTUAL="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isPrerelease --jq .isPrerelease)"
           [[ "$ACTUAL" == "$PRERELEASE" ]] || { echo 'Release channel mismatch.'; exit 1; }
 
@@ -303,7 +365,7 @@ jobs:
           fi
 
       - name: Update update.json for stable release
-        if: steps.current.outputs.eligible == 'true' && steps.version.outputs.prerelease == 'false'
+        if: github.event_name == 'push' && steps.current.outputs.eligible == 'true' && steps.version.outputs.prerelease == 'false'
         env:
           VERSION: ${{ steps.version.outputs.version }}
           TAG: ${{ steps.version.outputs.tag }}
@@ -317,7 +379,7 @@ jobs:
           mv update.json.tmp update.json
 
       - name: Commit updated stable release metadata
-        if: steps.current.outputs.eligible == 'true' && steps.version.outputs.prerelease == 'false'
+        if: github.event_name == 'push' && steps.current.outputs.eligible == 'true' && steps.version.outputs.prerelease == 'false'
         env:
           TAG: ${{ steps.version.outputs.tag }}
         shell: bash
