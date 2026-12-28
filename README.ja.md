@@ -39,11 +39,17 @@ Calcite の公式 Pelican Egg をインポートし、Wings でサーバーを
 バンドルは、配置前に署名済みの索引にある SHA-256 と照合します。
 [Calcite のホスティングガイド](https://calcitemc.com/docs/docker)
 
-WASM、Safe Native Calx、Trusted Native をカタログから導入・一括更新できます。
-Trusted Native または実行区分が変わる更新では、Filament の確認画面で対象の版と
-リスクを確認します。バックグラウンド処理は、確認済みのバンドルと実行区分が
-一致する更新だけを適用します。依存プラグインの導入と読み込み時の信頼・権限設定は
-Calcite 側で行います。Mod Manager はビルド済みの `.calcite` を扱います。
+WASM、Safe Native Calx、Trusted Native のビルド済み `.calcite` を導入・更新できます。
+署名済みストアの必須依存関係を解決し、互換バージョンを依存先から順に配置します。
+競合や循環がある場合は中止し、別のプラグインが必要とする依存先の削除を拒否します。
+手動導入済みのプラグインを署名付きストアと照合できない場合は、ファイル管理で確認してください。
+
+Filament の確認画面では、依存先の導入・更新、Trusted Native、実行区分の変更、新しく要求する
+権限を確認できます。インストール済みの **Calcite 権限** から要求権限と保存済み設定での有効権限を
+確認し、信頼、WASM 固定、明示的な許可と拒否を保存できます。フォーマットを安全に変更できない
+手動設定はファイル管理から編集してください。変更の反映にはサーバーを再起動します。
+[Calcite の依存関係と導入仕様](https://github.com/ellipog/calcite/blob/main/docs/guide/installing-plugins.md)
+[Calcite の権限仕様](https://github.com/ellipog/calcite/blob/main/docs/plugins/capabilities-and-budgets.md)
 
 ## 要件
 

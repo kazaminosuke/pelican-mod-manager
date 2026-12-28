@@ -37,12 +37,18 @@ protocol, plugin API, and node platform. The Panel needs PHP's Sodium extension 
 signed Store catalog. Mod Manager checks the bundle downloaded by Wings against the
 catalog's SHA-256 before activation. [Calcite hosting guide](https://calcitemc.com/docs/docker)
 
-The catalog and bulk updates support WASM, Safe Native Calx, and Trusted Native bundles.
-Review the affected releases in the Filament confirmation dialog for Trusted Native and
-execution class changes. The worker applies each reviewed update only if the exact bundle
-and execution class still match. Install Store-listed dependencies separately and configure
-Calcite's trust and capability settings for plugin loading. Mod Manager uses prebuilt
-`.calcite` bundles.
+The catalog supports prebuilt WASM, Safe Native Calx, and Trusted Native `.calcite` bundles.
+Mod Manager resolves hard dependencies from the signed Store and installs them before their
+dependents. It rejects conflicts, cycles, and removal of required plugins. Use the file manager
+to inspect manually installed plugins that cannot be matched to the signed Store.
+
+The Filament confirmation shows dependency changes, Trusted Native code, execution class changes,
+and newly requested capabilities. **Calcite permissions** on an installed plugin shows requested and
+effective capabilities from the saved configuration. Confirm there to change trust, force WASM, or
+explicitly grant or deny capabilities. Use the file manager for settings whose format cannot be
+edited safely by the form. Restart the server to apply changes.
+[Calcite plugin installation](https://github.com/ellipog/calcite/blob/main/docs/guide/installing-plugins.md)
+[Calcite capabilities](https://github.com/ellipog/calcite/blob/main/docs/plugins/capabilities-and-budgets.md)
 
 ## Requirements
 

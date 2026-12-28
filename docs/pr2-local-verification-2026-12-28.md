@@ -79,3 +79,22 @@ PR には公開権限を与えない。公開済みプレリリースと配布�
 変える場合はバージョン更新が必要。プレリリースは Panel の `update.json` と GitHub の
 Latest を変更しない。PR 公開とマージ後の再利用はローカルの隔離 Git/gh モックで検証し、
 この環境では実際の main merge は行っていない。
+
+## Calcite の依存関係と権限設定
+
+ローカルの Panel v1.0.0、Wings v1.0.0、公式 Calcite Egg
+（`nightly-2026-12-28`、Minecraft 26.4.1）で検証した。Calcite のメモリ割当は
+1,536 MiB、全サーバーの合計は 5,632 MiB。
+
+- Bedrock Identity 0.3.1 が入った状態で Bedrock Bridge 0.2.0 の版を選択した。
+  Filament の確認画面に Bedrock Identity 0.2.0 が表示された。確定後に Wings の
+  ファイルと管理メタデータへ両方の 0.2.0 が反映された。
+- Bridge が必要とする Identity の削除と、条件を外れる Identity 0.3.1 への更新を
+  拒否した。Bridge を削除した状態では Identity 0.3.1 に更新できた。
+- Filament で Identity の要求権限と設定上の有効権限を表示した。信頼設定と
+  `providers` の許可・拒否、FlightSpeed の WASM 固定の追加・解除を Wings で照合した。
+- Ridgeline 0.3.1 → 0.4.0 では、同じ WASM 実行区分でも追加の `persistence` を
+  確認画面に表示した。確定後に Wings のバンドルが 0.4.0 へ更新された。
+
+Calcite プロセスは起動したが、EULA が未承認と表示され、プラグインをロードする前に
+停止した。上記の確認範囲は Panel の操作と Wings の配布・設定ファイルまで。
