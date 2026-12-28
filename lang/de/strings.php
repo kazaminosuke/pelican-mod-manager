@@ -1,6 +1,25 @@
 <?php
 
 return [
+    'calcite' => [
+        'no_wasm_build' => 'Dieses Plugin enthält keinen WASM-Build.',
+        'settings' => 'Calcite-Berechtigungen',
+        'settings_for' => 'Calcite-Berechtigungen für :plugin',
+        'save_settings' => 'Bestätigen und speichern',
+        'settings_description' => 'Änderungen gelten nach einem Neustart. Vertrauen kann nativen Code mit den Rechten des Serverprozesses ausführen lassen. Im strikten Modus haben die meisten angeforderten Rechte vertrauenswürdiger Plugins Vorrang vor Verweigerungen.',
+        'requested_capabilities' => 'Angeforderte Rechte',
+        'effective_capabilities' => 'Wirksame Rechte laut gespeicherter Konfiguration',
+        'trust_native' => 'Dieser Plugin-ID vertrauen',
+        'force_wasm' => 'WASM für diese ID erzwingen',
+        'grant_capabilities' => 'Explizit gewährt',
+        'deny_capabilities' => 'Explizit verweigert',
+        'restart_required' => 'Starte den Server neu, um Calcite-Pluginänderungen anzuwenden.',
+        'settings_saved' => 'Calcite-Einstellungen gespeichert',
+        'settings_failed' => 'Die Calcite-Einstellungen konnten nicht geprüft werden.',
+        'none' => 'Keine',
+        'added_capabilities' => 'Neu angeforderte Rechte: :capabilities.',
+        'wasm_wildcard' => 'Der serverweite WASM-Platzhalter ist aktiv.',
+    ],
     'minecraft_mods' => 'Minecraft Mods',
     'minecraft_plugins' => 'Minecraft Plugins',
     'minecraft_datapacks' => 'Minecraft Datapacks',

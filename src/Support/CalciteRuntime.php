@@ -91,19 +91,40 @@ final readonly class CalciteRuntime
             return null;
         }
 
-        $compatible = false;
-        foreach ($entry['compatibility'] ?? [] as $row) {
-            if (($row->mc_version ?? null) === $this->minecraft && ($row->protocol ?? null) === $this->protocol
-                && ($this->release === null || version_compare($this->release, (string) ($row->server->calcite_version ?? ''), '>='))) {
-                $compatible = true;
-                break;
-            }
-        }
-        if (!$compatible) {
+        if ($this->compatibilityRow($entry) === null) {
             return null;
         }
 
         return $this->executionVariant($entry);
+    }
+
+    /** @return array<string, string> */
+    public function dependencies(array $entry): array
+    {
+        $dependencies = $this->compatibilityRow($entry)?->server->dependencies ?? null;
+        if ($dependencies === null) {
+            return [];
+        }
+        $dependencies = (array) $dependencies;
+        foreach ($dependencies as $id => $requirement) {
+            if (!is_string($id) || !is_string($requirement)) {
+                throw new RuntimeException('Invalid Calcite plugin dependency metadata.');
+            }
+        }
+
+        return $dependencies;
+    }
+
+    private function compatibilityRow(array $entry): ?object
+    {
+        foreach ($entry['compatibility'] ?? [] as $row) {
+            if (($row->mc_version ?? null) === $this->minecraft && ($row->protocol ?? null) === $this->protocol
+                && ($this->release === null || version_compare($this->release, (string) ($row->server->calcite_version ?? ''), '>='))) {
+                return $row;
+            }
+        }
+
+        return null;
     }
 
     public function executionVariant(array $entry): ?string

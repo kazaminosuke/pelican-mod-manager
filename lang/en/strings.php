@@ -1,6 +1,25 @@
 <?php
 
 return [
+    'calcite' => [
+        'no_wasm_build' => 'This plugin does not include a WASM build.',
+        'settings' => 'Calcite permissions',
+        'settings_for' => 'Calcite permissions for :plugin',
+        'save_settings' => 'Confirm and save',
+        'settings_description' => 'Changes apply after a server restart. Trust can allow native code to run with the server process’s permissions. In strict mode, most requested capabilities of trusted plugins override deny entries.',
+        'requested_capabilities' => 'Requested capabilities',
+        'effective_capabilities' => 'Effective capabilities from saved configuration',
+        'trust_native' => 'Trust this plugin ID',
+        'force_wasm' => 'Explicitly force WASM for this ID',
+        'grant_capabilities' => 'Explicit grants',
+        'deny_capabilities' => 'Explicit denials',
+        'restart_required' => 'Restart the server to apply Calcite plugin changes.',
+        'settings_saved' => 'Calcite settings saved',
+        'settings_failed' => 'Calcite settings could not be reviewed.',
+        'none' => 'None',
+        'added_capabilities' => 'New requested capabilities: :capabilities.',
+        'wasm_wildcard' => 'The server-wide WASM wildcard is active.',
+    ],
     'minecraft_mods' => 'Minecraft Mods',
     'minecraft_plugins' => 'Minecraft Plugins',
     'minecraft_datapacks' => 'Minecraft Datapacks',

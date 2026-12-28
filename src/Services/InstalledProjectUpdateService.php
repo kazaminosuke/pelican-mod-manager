@@ -9,12 +9,14 @@ use Kazaminosuke\ModManager\Enums\InstalledUpdateStatus;
 use Kazaminosuke\ModManager\Enums\ProjectSourceKey;
 use Kazaminosuke\ModManager\Enums\ProjectType;
 use Kazaminosuke\ModManager\Exceptions\InstalledOperationOwnershipLostException;
+use Kazaminosuke\ModManager\Sources\CalciteSource;
 use Kazaminosuke\ModManager\Support\CalciteUpdateReview;
 use Kazaminosuke\ModManager\Support\InstalledMetadataDocument;
 use Kazaminosuke\ModManager\Support\InstalledMetadataWriteSession;
 use Kazaminosuke\ModManager\Support\LatestVersionLookupResult;
 use Kazaminosuke\ModManager\Support\LoaderCompatibility;
 use Kazaminosuke\ModManager\Support\ProjectPrimaryFile;
+use RuntimeException;
 use Throwable;
 
 final class InstalledProjectUpdateService
@@ -27,14 +29,31 @@ final class InstalledProjectUpdateService
 
     public function reviewBulkUpdate(Server $server, DaemonFileRepository $files, ProjectType $type): array
     {
-        $installed = $this->installedDocument($server, $files, $type)->installedMods();
+        $document = $this->installedDocument($server, $files, $type);
+        $installed = $document->installedMods();
         $versions = $this->versions->lookupInstalled($installed, $server, $type);
         $reviews = [];
         foreach ($installed as $entry) {
             $candidate = $this->latestVersionFor($entry, $versions);
-            if ($candidate !== null && InstalledUpdateStatus::compare($entry, $candidate) === InstalledUpdateStatus::Available
-                && ($review = CalciteUpdateReview::forVersion($entry, $candidate)) !== null) {
-                $reviews[] = $review;
+            if ($candidate === null || InstalledUpdateStatus::compare($entry, $candidate) !== InstalledUpdateStatus::Available) {
+                continue;
+            }
+            try {
+                $review = self::calciteReview($server, $document, $entry, $candidate);
+                if ($review !== null) {
+                    $reviews[] = $review;
+                }
+            } catch (RuntimeException $error) {
+                if (($entry['source'] ?? null) !== ProjectSourceKey::Calcite->value) {
+                    throw $error;
+                }
+                $reviews[] = [
+                    'project_id' => $entry['project_id'],
+                    'title' => $entry['project_title'],
+                    'current' => $entry['version_number'],
+                    'target' => $candidate['version_number'],
+                    'error' => $error->getMessage(),
+                ];
             }
         }
 
@@ -95,7 +114,8 @@ final class InstalledProjectUpdateService
                     throw new Exception('Invalid latest version data.');
                 }
 
-                $review = $latestVersion === null ? null : CalciteUpdateReview::forVersion($installedMod, $latestVersion);
+                $review = $status !== InstalledUpdateStatus::Available || $latestVersion === null ? null
+                    : self::calciteReview($server, $metadataSession->document(), $installedMod, $latestVersion);
                 $approval = ($installedMod['source'] ?? null) === ProjectSourceKey::Calcite->value
                     ? ($calciteApprovals[$installedMod['project_id']] ?? null)
                     : null;
@@ -130,6 +150,16 @@ final class InstalledProjectUpdateService
             'failed' => $failed,
             'skipped' => $skipped,
         ];
+    }
+
+    public static function calciteReview(Server $server, InstalledMetadataDocument $document, ?array $installed, array $candidate): ?array
+    {
+        if (!array_key_exists('calcite_dependencies', $candidate)) {
+            return CalciteUpdateReview::forVersion($installed, $candidate);
+        }
+        $byId = CalciteSource::installedById($document);
+
+        return CalciteUpdateReview::forPlan(app(CalciteSource::class)->dependencyPlan($server, $byId, $candidate), $byId);
     }
 
     private function installedDocument(Server $server, DaemonFileRepository $files, ProjectType $type): InstalledMetadataDocument

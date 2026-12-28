@@ -60,6 +60,82 @@ class InstalledArchiveTransaction
         ?callable $assertOwnership = null,
         ?string $calciteApproval = null,
     ): void {
+        if ($type !== ProjectType::Plugin || $type->getFileExtension($server) !== '.calcite'
+            || ($record['source'] ?? $installedMod['source'] ?? null) !== ProjectSourceKey::Calcite->value || $verifiedUpload !== null) {
+            $this->installArchive($server, $fileRepository, $type, $record, $versionData, $primaryFile, $installedMod,
+                $metadataSession, $verifiedUpload, $assertOwnership);
+
+            return;
+        }
+
+        $document = $metadataSession?->document() ?? $this->authoritativeDocument($server, $fileRepository, $type);
+        $installed = CalciteSource::installedById($document);
+        $this->matchInstalledSelection($document, ProjectSourceKey::Calcite, $this->requiredString($record, 'project_id'), $installedMod);
+        $calcite = app(CalciteSource::class);
+        $calcite->assertKnownInventory($server, $fileRepository, $installed);
+        $plan = $calcite->dependencyPlan($server, $installed, [
+            'project_id' => $record['project_id'], 'id' => $versionData['id'],
+        ]);
+        $review = CalciteUpdateReview::forPlan($plan, $installed);
+        if (($review['token'] ?? null) !== $calciteApproval) {
+            throw new Exception(trans('pelican-mod-manager::strings.version.calcite_review_required'));
+        }
+
+        $staged = [];
+        $folder = $this->projects->getProjectFolder($server, $fileRepository, $type);
+        try {
+            if (count($plan) > 1) {
+                // A later download or checksum failure must not leave the
+                // installed server with only the earlier dependencies changed.
+                set_time_limit(WingsRemoteFilesystem::FOREGROUND_PULL_TIMEOUT_SECONDS);
+                foreach ($plan as $candidate) {
+                    if ($assertOwnership !== null) {
+                        $assertOwnership();
+                    }
+                    $file = ProjectPrimaryFile::requireFromFiles($candidate['files']);
+                    $filename = $this->uniqueHiddenName('pull');
+                    $staged[$candidate['project_id']] = $filename;
+                    $this->wings->pullForeground($fileRepository, $server, $file['url'], $folder, $filename);
+                    if (!$this->wings->matchesDigest($fileRepository, $server, $folder.'/'.$filename, 'sha256', $candidate['id'], $file['size'])) {
+                        throw new Exception('The downloaded Calcite bundle does not match the signed Store index.');
+                    }
+                }
+                $calcite->assertKnownInventory($server, $fileRepository, $installed);
+            }
+
+            foreach ($plan as $candidate) {
+                $id = $candidate['project_id'];
+                $current = $installed[$id] ?? null;
+                $candidateRecord = $id === $record['project_id'] ? $record : [
+                    'source' => ProjectSourceKey::Calcite->value, 'project_id' => $id,
+                    'title' => $candidate['name'], 'slug' => $id,
+                ];
+                $this->installArchive($server, $fileRepository, $type, $candidateRecord, $candidate,
+                    ProjectPrimaryFile::requireFromFiles($candidate['files']), $current, $metadataSession,
+                    assertOwnership: $assertOwnership, calciteVerified: true, stagedFilename: $staged[$id] ?? null);
+                unset($staged[$id]);
+            }
+        } finally {
+            if ($staged !== []) {
+                $this->wings->deleteManyQuietly($fileRepository, $server, $folder, array_values($staged));
+            }
+        }
+    }
+
+    private function installArchive(
+        Server $server,
+        DaemonFileRepository $fileRepository,
+        ProjectType $type,
+        array $record,
+        array $versionData,
+        array $primaryFile,
+        ?array $installedMod = null,
+        ?InstalledMetadataWriteSession $metadataSession = null,
+        ?StreamInterface $verifiedUpload = null,
+        ?callable $assertOwnership = null,
+        bool $calciteVerified = false,
+        ?string $stagedFilename = null,
+    ): void {
         $startedAt = hrtime(true);
         if (!$type->usesArchiveMetadata()) {
             throw new Exception('Resource packs must use the dedicated direct URL and SHA-1 transaction.');
@@ -69,27 +145,8 @@ class InstalledArchiveTransaction
             ?? ProjectSourceKey::Modrinth;
         $projectId = $this->requiredString($record, 'project_id');
         $calcite = $type === ProjectType::Plugin && $type->getFileExtension($server) === '.calcite';
-        if ($calcite || $source === ProjectSourceKey::Calcite) {
-            if (!$calcite || $source !== ProjectSourceKey::Calcite || $verifiedUpload !== null) {
-                throw new Exception('Calcite bundles require a Calcite server and the official Store.');
-            }
-
-            $verified = null;
-            foreach (app(CalciteSource::class)->getVersions($projectId, $server, $type, $installedMod['version_id'] ?? null) as $candidate) {
-                if ($candidate['id'] === ($versionData['id'] ?? null)) {
-                    $verified = $candidate;
-                    break;
-                }
-            }
-            if ($verified === null) {
-                throw new Exception('The selected Calcite bundle is no longer available for this build.');
-            }
-            $review = CalciteUpdateReview::forVersion($installedMod, $verified);
-            if (($review !== null || $calciteApproval !== null) && ($review['token'] ?? null) !== $calciteApproval) {
-                throw new Exception(trans('pelican-mod-manager::strings.version.calcite_review_required'));
-            }
-            $versionData = $verified;
-            $primaryFile = ProjectPrimaryFile::requireFromFiles($versionData['files']);
+        if (($calcite || $source === ProjectSourceKey::Calcite) && !$calciteVerified) {
+            throw new Exception('Calcite bundles require a Calcite server and the official Store.');
         }
 
         $newFilename = $this->safeFilename($this->requiredString($primaryFile, 'filename'));
@@ -157,7 +214,7 @@ class InstalledArchiveTransaction
         // listings for every project just to advance the watcher baseline.
         $verifyFingerprint = $oldFilename === null || $metadataSession !== null ? null
             : $this->projects->captureManagedArchiveChange($server, $fileRepository, $type, $folder, $listingBefore);
-        $tempFilename = $this->uniqueHiddenName('pull');
+        $tempFilename = $stagedFilename ?? $this->uniqueHiddenName('pull');
         $backupFilename = null;
         $activated = false;
         $activationUncertain = false;
@@ -167,7 +224,9 @@ class InstalledArchiveTransaction
                 $assertOwnership();
             }
             $url = null;
-            if ($verifiedUpload !== null) {
+            if ($stagedFilename !== null) {
+                $stat = [];
+            } elseif ($verifiedUpload !== null) {
                 $this->wings->putStream($fileRepository, $server, $folder.'/'.$tempFilename, $verifiedUpload);
                 $stat = [];
             } else {
@@ -199,7 +258,7 @@ class InstalledArchiveTransaction
                         $fileRepository, $server, $folder, $tempFilename, $stat, $expectedSize,
                         $oldFilename, $recordedSignature, is_string($previous['name'] ?? null) ? $previous['name'] : null,
                     );
-                    if ($calcite && !$this->matchesDigest(
+                    if ($calcite && !$this->wings->matchesDigest(
                         $fileRepository, $server, $folder.'/'.$tempFilename, 'sha256', $versionData['id'], $primaryFile['size'],
                     )) {
                         throw new Exception('The downloaded Calcite bundle does not match the signed Store index.');
@@ -416,33 +475,6 @@ class InstalledArchiveTransaction
         return $listed;
     }
 
-    private function matchesDigest(
-        DaemonFileRepository $files,
-        Server $server,
-        string $path,
-        string $algorithm,
-        string $expected,
-        int $expectedSize,
-    ): bool {
-        $stream = $this->wings->readStream($files, $server, $path);
-        try {
-            $digest = hash_init($algorithm);
-            $size = 0;
-            while (!$stream->eof()) {
-                $chunk = $stream->read(262144);
-                $size += strlen($chunk);
-                if (($chunk === '' && !$stream->eof()) || $size > $expectedSize) {
-                    return false;
-                }
-                hash_update($digest, $chunk);
-            }
-
-            return $size === $expectedSize && hash_equals(strtolower($expected), hash_final($digest));
-        } finally {
-            $stream->close();
-        }
-    }
-
     private function isListedExactly(
         DaemonFileRepository $fileRepository,
         Server $server,
@@ -495,7 +527,7 @@ class InstalledArchiveTransaction
                     continue;
                 }
 
-                return $this->matchesDigest($fileRepository, $server, $folder.'/'.$newFilename, $algorithm, $expected, $signature['size'])
+                return $this->wings->matchesDigest($fileRepository, $server, $folder.'/'.$newFilename, $algorithm, $expected, $signature['size'])
                     ? $destination
                     : null;
             }

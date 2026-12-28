@@ -1,6 +1,25 @@
 <?php
 
 return [
+    'calcite' => [
+        'no_wasm_build' => 'このプラグインには WASM ビルドが含まれていません。',
+        'settings' => 'Calcite 権限',
+        'settings_for' => ':plugin の Calcite 権限',
+        'save_settings' => '確認して保存',
+        'settings_description' => '変更は再起動後に反映されます。信頼するとサーバープロセスの権限でネイティブコードを実行できる場合があります。厳格モードでは、信頼済みプラグインの要求権限の大半は拒否設定に優先します。',
+        'requested_capabilities' => '要求権限',
+        'effective_capabilities' => '保存済み設定で有効な権限',
+        'trust_native' => 'このプラグイン ID を信頼',
+        'force_wasm' => 'この ID を明示的に WASM に固定',
+        'grant_capabilities' => '明示的な許可',
+        'deny_capabilities' => '明示的な拒否',
+        'restart_required' => 'Calcite プラグインの変更を反映するにはサーバーを再起動してください。',
+        'settings_saved' => 'Calcite 設定を保存しました',
+        'settings_failed' => 'Calcite の設定を確認できませんでした。',
+        'none' => 'なし',
+        'added_capabilities' => '新しく要求する権限は :capabilities です。',
+        'wasm_wildcard' => 'サーバー全体の WASM ワイルドカードが有効です。',
+    ],
     'minecraft_mods' => 'Minecraft Mod',
     'minecraft_plugins' => 'Minecraft Plugin',
     'minecraft_datapacks' => 'Minecraft Datapack',

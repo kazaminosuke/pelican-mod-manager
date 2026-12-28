@@ -78,6 +78,33 @@ class WingsRemoteFilesystem
             === 'An error was encountered while trying to download this file. Please try again later.';
     }
 
+    public function matchesDigest(
+        DaemonFileRepository $files,
+        Server $server,
+        string $path,
+        string $algorithm,
+        string $expected,
+        int $expectedSize,
+    ): bool {
+        $stream = $this->readStream($files, $server, $path);
+        try {
+            $digest = hash_init($algorithm);
+            $size = 0;
+            while (!$stream->eof()) {
+                $chunk = $stream->read(262144);
+                $size += strlen($chunk);
+                if (($chunk === '' && !$stream->eof()) || $size > $expectedSize) {
+                    return false;
+                }
+                hash_update($digest, $chunk);
+            }
+
+            return $size === $expectedSize && hash_equals(strtolower($expected), hash_final($digest));
+        } finally {
+            $stream->close();
+        }
+    }
+
     public function move(
         DaemonFileRepository $fileRepository,
         Server $server,

@@ -3,6 +3,7 @@
 namespace Kazaminosuke\ModManager\Sources;
 
 use App\Models\Server;
+use App\Repositories\Daemon\DaemonFileRepository;
 use Illuminate\Support\Str;
 use Kazaminosuke\ModManager\Contracts\BatchLatestVersionSourceInterface;
 use Kazaminosuke\ModManager\Contracts\ProjectMetadataPeekManyInterface;
@@ -10,12 +11,16 @@ use Kazaminosuke\ModManager\Contracts\ProjectSourceInterface;
 use Kazaminosuke\ModManager\Contracts\SourceFetchHandlerInterface;
 use Kazaminosuke\ModManager\Enums\ProjectSourceKey;
 use Kazaminosuke\ModManager\Enums\ProjectType;
+use Kazaminosuke\ModManager\Services\InstalledProjectService;
 use Kazaminosuke\ModManager\Support\CacheProfile;
+use Kazaminosuke\ModManager\Support\CalciteDependencyResolver;
 use Kazaminosuke\ModManager\Support\CalciteRuntime;
 use Kazaminosuke\ModManager\Support\CalciteStore;
+use Kazaminosuke\ModManager\Support\InstalledMetadataDocument;
 use Kazaminosuke\ModManager\Support\LatestVersionLookupResult;
 use Kazaminosuke\ModManager\Support\SourceCache;
 use Kazaminosuke\ModManager\Support\SourceFetchSpec;
+use Kazaminosuke\ModManager\Support\WingsRemoteFilesystem;
 use RuntimeException;
 use Throwable;
 use WeakMap;
@@ -213,6 +218,128 @@ final class CalciteSource implements BatchLatestVersionSourceInterface, ProjectM
         return $entry === null ? null : $this->runtime($server)->executionVariant($entry);
     }
 
+    public function hasWasmBuild(string $projectId, string $versionId): bool
+    {
+        $entry = $this->entries()[$projectId][$versionId] ?? null;
+
+        return ($entry['targets']->{'plugin.wasm'} ?? null) === 'WASM Sandboxed';
+    }
+
+    public function assertInstalledBundle(Server $server, DaemonFileRepository $files, array $installed): void
+    {
+        $id = $installed['project_id'];
+        $sha = $installed['version_id'];
+        $filename = $installed['filename'];
+        $entry = $this->entries()[$id][$sha] ?? null;
+        if ($entry === null || basename($filename) !== $filename
+            || !app(WingsRemoteFilesystem::class)->matchesDigest($files, $server, 'plugins/'.$filename, 'sha256', $sha, $entry['approval']->size)) {
+            throw new RuntimeException('The installed Calcite bundle does not match the signed Store index.');
+        }
+    }
+
+    /** @return list<string> */
+    public function installedCapabilities(string $projectId, string $versionId): array
+    {
+        $entry = $this->entries()[$projectId][$versionId] ?? null;
+
+        if ($entry === null) {
+            throw new RuntimeException('The installed Calcite bundle is absent from the signed Store index.');
+        }
+
+        return array_values(array_filter($entry['capabilities'] ?? [], 'is_string'));
+    }
+
+    /** @return array<string, array<string, mixed>> */
+    public static function installedById(InstalledMetadataDocument $document): array
+    {
+        return array_column(array_filter($document->installedMods(), static fn (array $entry): bool => $entry['source'] === ProjectSourceKey::Calcite->value), null, 'project_id');
+    }
+
+    /** @param array<string, array<string, mixed>> $installedById
+     * @param array<string, mixed> $root
+     * @return list<array<string, mixed>>
+     */
+    public function dependencyPlan(Server $server, array $installedById, array $root): array
+    {
+        $runtime = $this->runtime($server);
+        $entries = $this->entries();
+        $versionsById = [];
+        $current = [];
+        foreach ($installedById as $id => $installed) {
+            $entry = $entries[$id][$installed['version_id']] ?? null;
+            if ($entry === null && $id !== $root['project_id']) {
+                throw new RuntimeException("Cannot verify dependencies of installed Calcite plugin [$id].");
+            }
+            if ($entry !== null) {
+                $current[$id] = $this->version($entry) + ['calcite_dependencies' => $this->entryDependencies($entry)];
+            }
+        }
+        foreach ($entries as $id => $releases) {
+            $versionsById[$id] = $this->versions($releases, $runtime, $installedById[$id]['version_id'] ?? null);
+        }
+        foreach ($versionsById[$root['project_id']] ?? [] as $candidate) {
+            if ($candidate['id'] === $root['id']) {
+                return app(CalciteDependencyResolver::class)->plan($versionsById, $current, $candidate);
+            }
+        }
+
+        throw new RuntimeException('The selected Calcite bundle is no longer available for this build.');
+    }
+
+    /**
+     * Reject changes when an unverified archive or loose plugin could impose
+     * additional requirements. Scan signed bundles before managing them.
+     */
+    public function assertKnownInventory(Server $server, DaemonFileRepository $files, array $installed): void
+    {
+        $wings = app(WingsRemoteFilesystem::class);
+        $byFilename = array_column($installed, null, 'filename');
+        foreach ($wings->listDirectory($files, $server, 'plugins') as $item) {
+            $name = (string) ($item['name'] ?? '');
+            if (preg_match('/\.(?:calcite|wasm|so|dylib|dll)\z/i', $name)) {
+                $entry = $byFilename[$name] ?? null;
+                if ($entry === null || ($item['symlink'] ?? false) || ($item['file'] ?? false) !== true
+                    || InstalledProjectService::listingConflictsWithRecordedSignature(
+                        $item, $entry['file_signature'] ?? null,
+                    )) {
+                    throw new RuntimeException("Cannot verify Calcite plugin [$name]. Rescan installed bundles and check manual plugins.");
+                }
+                unset($byFilename[$name]);
+            } elseif (($item['directory'] ?? false) && $name !== '' && $name[0] !== '.'
+                && $wings->findListedFile($files, $server, 'plugins/'.$name, 'plugin.toml') !== null) {
+                throw new RuntimeException("Cannot verify dependencies for manual Calcite plugin [$name].");
+            }
+        }
+        if ($byFilename !== []) {
+            throw new RuntimeException('An indexed Calcite bundle is missing. Rescan installed files.');
+        }
+    }
+
+    /** @param array<string, array<string, mixed>> $installedById */
+    public function assertRemovalAllowed(array $installedById, string $projectId): void
+    {
+        $entries = $this->entries();
+        foreach ($installedById as $id => $installed) {
+            if ($id === $projectId) {
+                continue;
+            }
+            $entry = $entries[$id][$installed['version_id']] ?? null;
+            if ($entry === null) {
+                throw new RuntimeException("Cannot safely check dependencies of installed Calcite plugin [$id].");
+            }
+            if (array_key_exists($projectId, $this->entryDependencies($entry))) {
+                throw new RuntimeException("Calcite plugin [$id] requires [$projectId]; remove the dependent plugin first.");
+            }
+        }
+    }
+
+    /** @return array<string, string> */
+    private function entryDependencies(array $entry): array
+    {
+        // Official Store rows repeat the hard manifest dependencies.
+        return (array) ($entry['compatibility'][0]->server->dependencies ?? []);
+    }
+
     public function lookupLatestVersions(array $requests, Server $server, ProjectType $type): LatestVersionLookupResult
     {
         return $this->latest($requests, $this->entries(), $this->runtime($server));
@@ -298,11 +425,17 @@ final class CalciteSource implements BatchLatestVersionSourceInterface, ProjectM
     {
         $installed = $entries[$installedVersionId ?? ''] ?? null;
         $previous = $installed === null ? null : $runtime->executionVariant($installed);
+        $previousCapabilities = $installed === null ? null : array_values(array_filter($installed['capabilities'] ?? [], 'is_string'));
         $versions = [];
         foreach ($entries as $entry) {
             $variant = $runtime->variant($entry);
             if ($variant !== null) {
-                $versions[] = $this->version($entry) + ['calcite_variant' => $variant, 'calcite_previous_variant' => $previous];
+                $versions[] = $this->version($entry) + [
+                    'calcite_variant' => $variant,
+                    'calcite_previous_variant' => $previous,
+                    'calcite_previous_capabilities' => $previousCapabilities,
+                    'calcite_dependencies' => $runtime->dependencies($entry),
+                ];
             }
         }
 
@@ -340,6 +473,7 @@ final class CalciteSource implements BatchLatestVersionSourceInterface, ProjectM
             'version_number' => $approval->version,
             'version_type' => str_contains($approval->version, '-') ? 'beta' : 'release',
             'changelog' => $entry['notes'] ?? null,
+            'calcite_capabilities' => array_values(array_filter($entry['capabilities'] ?? [], 'is_string')),
             'game_versions' => array_values(array_unique(array_column($entry['compatibility'], 'mc_version'))),
             'loaders' => ['calcite'],
             'files' => [[
