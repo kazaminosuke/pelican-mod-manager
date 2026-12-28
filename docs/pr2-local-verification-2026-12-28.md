@@ -96,5 +96,15 @@ Latest を変更しない。PR 公開とマージ後の再利用はローカル�
 - Ridgeline 0.3.1 → 0.4.0 では、同じ WASM 実行区分でも追加の `persistence` を
   確認画面に表示した。確定後に Wings のバンドルが 0.4.0 へ更新された。
 
-Calcite プロセスは起動したが、EULA が未承認と表示され、プラグインをロードする前に
-停止した。上記の確認範囲は Panel の操作と Wings の配布・設定ファイルまで。
+EULA の承認後、Wings から Calcite を起動してロードを確認した。Identity の
+`providers` を拒否した起動では、Identity が `missing_capability` で止まり、
+Bridge も依存先がロードされていないため拒否された。Filament で `providers` を許可し、
+[Bedrock 用の公式設定](https://calcitemc.com/plugins/bedrock)に合わせて検証サーバーに
+Java 21 とローカル認証プロバイダーを設定して再起動した。
+
+起動ログのロード順は Bedrock Identity 0.2.0（Native）、Bedrock Bridge 0.2.0（Native）、
+FlightSpeed 1.0.0（WASM）、Nowhere 1.1.0（Native）、Ridgeline 0.4.0（WASM）だった。
+Calcite は5件のロード成功とサーバー起動完了を記録した。Bridge は Geyser Preview
+398 の取得後に `Bridge startup completed` を記録した。プレイヤー接続は未検証。
+検証後はサーバーを停止し、変更前の起動コマンドと設定ファイルを復元した。
+検証サーバーの EULA 承認は保持した。
