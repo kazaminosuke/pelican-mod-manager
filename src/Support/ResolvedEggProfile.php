@@ -65,6 +65,9 @@ final class ResolvedEggProfile
             minecraftVersionOverride: $manual->minecraft_version,
             status: 'resolved',
             source: 'manual',
+            pluginLoader: $manual->project_type === 'mod' && is_string($manual->plugin_loader) && $manual->plugin_loader !== ''
+                ? $manual->plugin_loader
+                : null,
         );
     }
 

@@ -10,6 +10,7 @@ use Illuminate\Database\Capsule\Manager as Capsule;
 use Illuminate\Database\Schema\Blueprint;
 use Kazaminosuke\ModManager\Enums\MinecraftLoader;
 use Kazaminosuke\ModManager\Enums\ProjectType;
+use Kazaminosuke\ModManager\Models\ModManagerEggProfile;
 use Kazaminosuke\ModManager\Support\EggProfileRegistry;
 use Kazaminosuke\ModManager\Support\EggProfileResolver;
 use Kazaminosuke\ModManager\Tests\Support\ManualEggProfiles;
@@ -121,6 +122,49 @@ class HybridEggProfileTest extends TestCase
         self::assertSame(ProjectType::Plugin, ProjectType::fromServer($server));
         self::assertSame(MinecraftLoader::Calcite, MinecraftLoader::fromServer($server));
         self::assertSame('.calcite', ProjectType::Plugin->getFileExtension($server));
+    }
+
+    public function test_a_manual_hybrid_profile_adds_the_plugins_page(): void
+    {
+        $server = $this->server(7, 'homebrew-hybrid-uuid', []);
+        ModManagerEggProfile::query()->create([
+            'egg_id' => 7,
+            'project_type' => 'mod',
+            'loader' => 'neoforge',
+            'plugin_loader' => 'paper',
+            'supports_datapacks' => false,
+        ]);
+
+        self::assertSame(ProjectType::Mod, ProjectType::fromServer($server));
+        self::assertSame('neoforge', ProjectType::Mod->getLoaderSlug($server));
+        self::assertSame('paper', ProjectType::Plugin->getLoaderSlug($server));
+        self::assertTrue(ProjectType::supportsHybridPlugins($server));
+    }
+
+    public function test_a_manual_mod_profile_without_a_plugin_loader_stays_mods_only(): void
+    {
+        $server = $this->server(8, 'homebrew-forge-uuid', []);
+        ModManagerEggProfile::query()->create([
+            'egg_id' => 8,
+            'project_type' => 'mod',
+            'loader' => 'forge',
+            'supports_datapacks' => false,
+        ]);
+
+        self::assertFalse(ProjectType::supportsHybridPlugins($server));
+    }
+
+    public function test_a_manual_profile_lets_a_shipped_hybrid_become_mods_only(): void
+    {
+        $server = $this->server(9, self::MOHIST, ['PROJECT' => ['mohist', null]]);
+        ModManagerEggProfile::query()->create([
+            'egg_id' => 9,
+            'project_type' => 'mod',
+            'loader' => 'forge',
+            'supports_datapacks' => false,
+        ]);
+
+        self::assertFalse(ProjectType::supportsHybridPlugins($server));
     }
 
     /** @param array<string, array{string, string|null}> $variables name => [egg default, server value] */

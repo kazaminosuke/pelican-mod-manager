@@ -92,7 +92,7 @@ final class PluginIdentityTest extends TestCase
         $migrations = glob($this->path('database/migrations/*.php'));
 
         self::assertIsArray($migrations);
-        self::assertCount(7, $migrations);
+        self::assertCount(8, $migrations);
         $inventory = $this->contents('database/migrations/2026_11_19_000006_create_mod_manager_modpacks_table.php');
         self::assertStringContainsString("'mod_manager_modpacks'", $inventory);
         self::assertStringContainsString("unsignedInteger('server_id')", $inventory);
@@ -133,6 +133,12 @@ final class PluginIdentityTest extends TestCase
         );
         self::assertStringContainsString('spigot_enabled', $spigotSource);
         self::assertStringContainsString('mod_manager_spigot_file_index', $spigotSource);
+
+        $hybridPlugins = $this->contents(
+            'database/migrations/2026_12_30_000008_add_plugin_loader_to_mod_manager_egg_profiles.php',
+        );
+        self::assertStringContainsString("'mod_manager_egg_profiles'", $hybridPlugins);
+        self::assertStringContainsString("string('plugin_loader', 32)->nullable()", $hybridPlugins);
     }
 
     public function test_runtime_php_does_not_spawn_processes(): void
