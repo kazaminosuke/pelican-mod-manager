@@ -9,6 +9,36 @@ the complete matching version section and adds the comparison information to the
 
 ### English
 
+## [0.2.0-pre.5] - 2026-12-29
+
+### 日本語
+
+#### 変更
+
+- Calcite プラグインの必須依存関係を署名済みストアから解決し、互換バージョンを依存先から順に導入・更新する。競合や循環がある場合は中止し、別のプラグインが必要とする依存先の削除と、条件を外れる更新を拒否する。
+- Filament の確認画面に、依存先の導入・更新と、新しく要求される権限を追加。実行区分が同じ更新でも、要求権限が増える場合は確認を求める。
+- インストール済みの Calcite プラグインに **Calcite 権限** を追加。要求権限と保存済み設定での有効権限を表示し、信頼、WASM 固定、権限の許可と拒否を保存できる。変更の反映にはサーバーの再起動が必要。
+
+#### 既知の制限と検証範囲
+
+- 署名済みストアと照合できない手動導入のプラグインと、フォーマットを安全に変更できない手動設定は、ファイル管理で確認・編集する。
+- ローカルの Panel と Wings で Calcite を起動し、依存関係を含むプラグイン5件のロードとサーバーの起動完了を確認した。プレイヤー接続は未検証。
+- この版は GitHub Releases の Prerelease として配布する。Panel の安定版更新先は従来どおり。
+
+### English
+
+#### Changed
+
+- Added dependency resolution for Calcite plugins. Mod Manager finds compatible versions of hard dependencies in the signed Store and installs or updates them before their dependents. It stops on conflicts and cycles, and rejects removals or updates that would break another installed plugin.
+- Added dependency changes and newly requested capabilities to the Filament confirmation. An update that requests more capabilities now needs confirmation even when its execution class stays the same.
+- Added **Calcite permissions** to installed Calcite plugins. It shows requested capabilities and those effective under the saved configuration, and can change trust, force WASM, or grant and deny capabilities. Restart the server to apply changes.
+
+#### Known limits and verification
+
+- Use the file manager for manually installed plugins that cannot be matched to the signed Store, and for settings whose format the form cannot edit safely.
+- Calcite was started on a local Panel and Wings setup. Five plugins, including a dependency pair, loaded and the server finished starting. Player connections remain unverified.
+- GitHub Releases distributes this build as a prerelease. The Panel continues to offer the stable update channel.
+
 ## [0.2.0-pre.4] - 2026-12-28
 
 ### 日本語

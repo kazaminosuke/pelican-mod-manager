@@ -67,7 +67,7 @@ Filament の確認画面では、依存先の導入・更新、Trusted Native、
 
 ## インストール
 
-`0.2.0-pre.4` はプレリリース用の版です。自動公開後、ZIP は
+`0.2.0-pre.5` はプレリリース用の版です。自動公開後、ZIP は
 [GitHub Releases](https://github.com/kazaminosuke/pelican-mod-manager/releases) から取得できます。
 以下の直接 URL と Panel の更新先は安定版です。検証範囲と制限は変更履歴に記載しています。
 

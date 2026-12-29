@@ -68,7 +68,7 @@ edited safely by the form. Restart the server to apply changes.
 
 ## Installation
 
-`0.2.0-pre.4` is prepared for the prerelease channel. After automatic publication, its ZIP
+`0.2.0-pre.5` is prepared for the prerelease channel. After automatic publication, its ZIP
 is available from the [GitHub Releases page](https://github.com/kazaminosuke/pelican-mod-manager/releases).
 The direct URL below and Panel updates continue to use the stable channel. The changelog
 records the prerelease verification scope and known limits.
