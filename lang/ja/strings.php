@@ -152,6 +152,8 @@ return [
         'egg_profiles_project_type_auto' => '自動検出(手動プロファイルを削除)',
         'egg_profiles_loader_label' => 'ローダー',
         'egg_profiles_loader_none' => 'なし / 該当なし',
+        'egg_profiles_plugin_loader_label' => 'プラグイン用ローダー（ハイブリッドサーバー）',
+        'egg_profiles_plugin_loader_helper' => 'MohistやArclightのように、Modと並べてプラグインを動かすEggで選びます。選ぶとPluginページが別に表示されます。',
         'egg_profiles_minecraft_version_label' => 'Minecraftバージョンの上書き',
         'egg_profiles_minecraft_version_helper' => '空欄のままにすると、サーバー自身のMINECRAFT_VERSION/MC_VERSION変数からの解決を継続します。',
         'egg_profiles_supports_datapacks_label' => 'Datapackに対応',

@@ -22,6 +22,7 @@ use Filament\Forms\Components\Toggle;
 use Filament\Notifications\Notification;
 use Filament\Panel;
 use Filament\Schemas\Components\Actions;
+use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Components\Utilities\Set;
 use Filament\Tables\View\TablesRenderHook;
 use Filament\View\PanelsRenderHook;
@@ -48,6 +49,19 @@ use Kazaminosuke\ModManager\Support\ProjectIconUrl;
 class ModManagerPlugin implements HasPluginSettings, Plugin
 {
     use EnvironmentWriterTrait;
+
+    /**
+     * Plugin APIs a manually configured hybrid egg can run beside its mods
+     * (Mohist, Arclight and the like). SpongeForge is not one: its plugins
+     * share mods/ with the mods.
+     *
+     * @var list<MinecraftLoader>
+     */
+    public const HYBRID_PLUGIN_LOADERS = [
+        MinecraftLoader::Spigot,
+        MinecraftLoader::Paper,
+        MinecraftLoader::Bukkit,
+    ];
 
     public function getId(): string
     {
@@ -434,12 +448,21 @@ class ModManagerPlugin implements HasPluginSettings, Plugin
                 ProjectType::Plugin->value => ProjectType::Plugin->getLabel(),
                 ProjectType::Datapack->value => ProjectType::Datapack->getLabel(),
             ])
+            ->live()
             ->default('auto');
         $fields[] = Select::make('loader')
             ->label(fn (): string => trans('pelican-mod-manager::strings.settings.egg_profiles_loader_label'))
             ->native(false)
             ->options(fn (): array => ['' => trans('pelican-mod-manager::strings.settings.egg_profiles_loader_none')]
                 + collect(MinecraftLoader::cases())->mapWithKeys(fn (MinecraftLoader $loader) => [$loader->value => $loader->getLabel()])->all())
+            ->default('');
+        $fields[] = Select::make('plugin_loader')
+            ->label(fn (): string => trans('pelican-mod-manager::strings.settings.egg_profiles_plugin_loader_label'))
+            ->helperText(fn (): string => trans('pelican-mod-manager::strings.settings.egg_profiles_plugin_loader_helper'))
+            ->native(false)
+            ->options(fn (): array => ['' => trans('pelican-mod-manager::strings.settings.egg_profiles_loader_none')]
+                + collect(self::HYBRID_PLUGIN_LOADERS)->mapWithKeys(fn (MinecraftLoader $loader) => [$loader->value => $loader->getLabel()])->all())
+            ->visible(fn (Get $get): bool => $get('project_type') === ProjectType::Mod->value)
             ->default('');
         $fields[] = TextInput::make('minecraft_version')
             ->label(fn (): string => trans('pelican-mod-manager::strings.settings.egg_profiles_minecraft_version_label'))
@@ -467,12 +490,12 @@ class ModManagerPlugin implements HasPluginSettings, Plugin
      * never needs the reactive egg_id-changed case fillEggProfileDefaults()
      * exists for) uses instead.
      *
-     * @return array{project_type: string, loader: string, minecraft_version: ?string, supports_datapacks: bool}
+     * @return array{project_type: string, loader: string, plugin_loader: string, minecraft_version: ?string, supports_datapacks: bool}
      */
     public static function eggProfileDefaults(?Egg $egg): array
     {
         if (!$egg) {
-            return ['project_type' => 'auto', 'loader' => '', 'minecraft_version' => null, 'supports_datapacks' => false];
+            return ['project_type' => 'auto', 'loader' => '', 'plugin_loader' => '', 'minecraft_version' => null, 'supports_datapacks' => false];
         }
 
         $manual = ModManagerEggProfile::query()->where('egg_id', $egg->getKey())->first();
@@ -481,6 +504,7 @@ class ModManagerPlugin implements HasPluginSettings, Plugin
             return [
                 'project_type' => $manual->project_type ?? 'auto',
                 'loader' => $manual->loader ?? '',
+                'plugin_loader' => $manual->plugin_loader ?? '',
                 'minecraft_version' => $manual->minecraft_version,
                 'supports_datapacks' => (bool) $manual->supports_datapacks,
             ];
@@ -491,6 +515,7 @@ class ModManagerPlugin implements HasPluginSettings, Plugin
         return [
             'project_type' => $resolved->status === 'resolved' && $resolved->projectType !== null ? $resolved->projectType : 'auto',
             'loader' => $resolved->loader ?? '',
+            'plugin_loader' => $resolved->pluginLoader ?? '',
             'minecraft_version' => null,
             'supports_datapacks' => $resolved->supportsDatapacks,
         ];
@@ -526,6 +551,10 @@ class ModManagerPlugin implements HasPluginSettings, Plugin
                 'egg_uuid' => $egg->uuid,
                 'project_type' => $data['project_type'],
                 'loader' => ($data['loader'] ?? '') !== '' ? $data['loader'] : null,
+                'plugin_loader' => $data['project_type'] === ProjectType::Mod->value
+                    && in_array($data['plugin_loader'] ?? null, array_map(fn (MinecraftLoader $loader): string => $loader->value, self::HYBRID_PLUGIN_LOADERS), true)
+                    ? $data['plugin_loader']
+                    : null,
                 'minecraft_version' => ($data['minecraft_version'] ?? '') !== '' ? $data['minecraft_version'] : null,
                 'supports_datapacks' => (bool) ($data['supports_datapacks'] ?? false),
             ],

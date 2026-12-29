@@ -152,6 +152,8 @@ return [
         'egg_profiles_project_type_auto' => 'Automatische Erkennung (manuelles Profil entfernen)',
         'egg_profiles_loader_label' => 'Loader',
         'egg_profiles_loader_none' => 'Keiner / nicht zutreffend',
+        'egg_profiles_plugin_loader_label' => 'Plugin-Loader (Hybridserver)',
+        'egg_profiles_plugin_loader_helper' => 'Für ein Egg, das Plugins neben seinen Mods ausführt, etwa Mohist oder Arclight. Bei Auswahl erscheint eine eigene Plugin-Seite.',
         'egg_profiles_minecraft_version_label' => 'Minecraft-Version überschreiben',
         'egg_profiles_minecraft_version_helper' => 'Leer lassen, um die Version weiterhin aus der eigenen MINECRAFT_VERSION-/MC_VERSION-Variable des Servers zu ermitteln.',
         'egg_profiles_supports_datapacks_label' => 'Datapacks unterstützt',
