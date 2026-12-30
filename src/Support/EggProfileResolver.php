@@ -4,6 +4,7 @@ namespace Kazaminosuke\ModManager\Support;
 
 use App\Models\Egg;
 use App\Models\Server;
+use Kazaminosuke\ModManager\Enums\MinecraftLoader;
 use Kazaminosuke\ModManager\Models\ModManagerEggProfile;
 use Kazaminosuke\ModManager\Services\ServerJarDetector;
 
@@ -226,7 +227,7 @@ final class EggProfileResolver
 
     private static function hasMinecraftTag(Egg $egg): bool
     {
-        return in_array('minecraft', $egg->tags ?? [], true);
+        return in_array('minecraft', MinecraftLoader::normalizeTags($egg->tags ?? []), true);
     }
 
     /**

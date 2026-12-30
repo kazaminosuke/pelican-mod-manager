@@ -23,4 +23,11 @@ class MinecraftLoaderTagsTest extends TestCase
         // Modrinth's "canvas" is a shader loader, not CanvasMC.
         self::assertNull(MinecraftLoader::fromTags(['minecraft', 'canvas']));
     }
+
+    public function test_tags_typed_with_capitals_or_spaces_still_match(): void
+    {
+        self::assertSame(MinecraftLoader::Paper, MinecraftLoader::fromTags(['Minecraft', ' Paper ']));
+        self::assertSame(MinecraftLoader::NeoForge, MinecraftLoader::fromTags(['MINECRAFT', 'NeoForge', 'java']));
+        self::assertNull(MinecraftLoader::fromTags(['Paper']));
+    }
 }

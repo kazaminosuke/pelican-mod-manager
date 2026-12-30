@@ -141,10 +141,31 @@ enum MinecraftLoader: string implements HasIcon, HasLabel
         return $resolved->projectType === 'mod' ? $resolved->pluginLoader : null;
     }
 
-    /** @param string[] $tags */
+    /**
+     * Egg tags as the plugin compares them. Admins type tags freely, so
+     * "Minecraft" or " Paper " mean the same as the lowercase tag.
+     *
+     * @param array<mixed> $tags
+     * @return list<string>
+     */
+    public static function normalizeTags(array $tags): array
+    {
+        $normalized = [];
+        foreach ($tags as $tag) {
+            if (is_string($tag) && ($tag = strtolower(trim($tag))) !== '') {
+                $normalized[] = $tag;
+            }
+        }
+
+        return $normalized;
+    }
+
+    /** @param array<mixed> $tags */
     public static function fromTags(array $tags): ?MinecraftLoader
     {
-        if (in_array('minecraft', $tags)) {
+        $tags = self::normalizeTags($tags);
+
+        if (in_array('minecraft', $tags, true)) {
             if (in_array('calcite', $tags, true)) {
                 return self::Calcite;
             }

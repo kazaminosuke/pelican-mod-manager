@@ -91,7 +91,7 @@ enum ProjectType: string implements HasLabel
         $server->loadMissing('egg');
 
         $features = $server->egg->inherit_features ?? [];
-        $tags = $server->egg->tags ?? [];
+        $tags = MinecraftLoader::normalizeTags($server->egg->tags ?? []);
 
         if (in_array('plugin_manager', $features) || (in_array('minecraft', $tags) && in_array('plugins', $features))) {
             return self::Plugin;
