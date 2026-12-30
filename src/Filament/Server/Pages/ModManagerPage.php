@@ -4340,8 +4340,8 @@ class ModManagerPage extends Page implements HasTable
                         }
 
                         return trim(trans('pelican-mod-manager::strings.modals.update_description', [
-                            'old_version' => $installedMod['version_number'] ?? 'unknown',
-                            'new_version' => $latestVersion['version_number'] ?? 'unknown',
+                            'old_version' => $installedMod['version_number'] ?? trans('pelican-mod-manager::strings.page.unknown'),
+                            'new_version' => $latestVersion['version_number'] ?? trans('pelican-mod-manager::strings.page.unknown'),
                         ]).' '.($loaderWarning ?? ''));
                     })
                     ->action(function (array $record, DaemonFileRepository $fileRepository) {
