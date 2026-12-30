@@ -46,4 +46,11 @@ final class ServerModManagerTabTest extends TestCase
 
         self::assertTrue(true);
     }
+
+    public function test_diagnostics_notification_takes_the_worst_check_status(): void
+    {
+        self::assertSame('success', ServerModManagerTab::diagnosticsStatus(['pass', 'pass']));
+        self::assertSame('warning', ServerModManagerTab::diagnosticsStatus(['pass', 'warning']));
+        self::assertSame('danger', ServerModManagerTab::diagnosticsStatus(['warning', 'fail', 'pass']));
+    }
 }
