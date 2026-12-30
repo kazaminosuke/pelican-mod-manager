@@ -96,6 +96,27 @@ class GitHubReleasesVersionSelectionTest extends TestCase
         Http::assertSent(fn ($request): bool => !$request->hasHeader('Authorization'));
     }
 
+    public function test_source_and_development_jars_never_become_the_primary_file(): void
+    {
+        Http::fake([
+            'https://api.github.com/repos/example/project/releases?per_page=30' => Http::response([
+                ['tag_name' => 'v2', 'assets' => [
+                    $this->asset('project-2.0-sources.jar'),
+                    $this->asset('project-2.0-dev.jar'),
+                    $this->asset('project-2.0-javadoc.jar'),
+                    $this->asset('project-2.0.jar'),
+                ]],
+                ['tag_name' => 'v1', 'assets' => [$this->asset('project-1.0-sources.jar')]],
+            ]),
+        ]);
+
+        $versions = $this->source->getVersionsAuthoritatively('example/project', new Server(), ProjectType::Plugin);
+
+        self::assertSame(['v2'], array_column($versions, 'id'));
+        self::assertSame(['project-2.0.jar', 'project-2.0-dev.jar'], array_column($versions[0]['files'], 'filename'));
+        self::assertSame([true, false], array_column($versions[0]['files'], 'primary'));
+    }
+
     public function test_project_metadata_pool_fetches_each_repository_once_and_preserves_requested_keys(): void
     {
         Http::fake([

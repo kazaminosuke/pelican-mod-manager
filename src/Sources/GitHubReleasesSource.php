@@ -785,7 +785,16 @@ class GitHubReleasesSource implements BatchLatestVersionSourceInterface, Project
                 && $asset['browser_download_url'] !== ''
                 // GitHub can leave a zero-byte "starter" asset after a failed upload.
                 && ($asset['state'] ?? 'uploaded') === 'uploaded'
-                && (!is_int($asset['size'] ?? null) || $asset['size'] > 0))
+                && (!is_int($asset['size'] ?? null) || $asset['size'] > 0)
+                // Build tools attach source and Javadoc archives as .jar too;
+                // neither runs on a server.
+                && preg_match('/[-_.](?:sources|javadoc)\.jar\z/i', $asset['name']) !== 1)
+            // Prefer the runnable JAR as primary: development and API JARs
+            // are listed after it, keeping the release's order otherwise.
+            ->sortBy(fn (array $asset, int $index): array => [
+                preg_match('/[-_.](?:dev|api|deobf|slim)\.jar\z/i', $asset['name']) === 1 ? 1 : 0,
+                $index,
+            ])
             ->values();
 
         if ($assets->isEmpty()) {
