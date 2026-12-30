@@ -59,6 +59,18 @@ class ProjectPrimaryFileTest extends TestCase
         self::assertSame('a.jar', $fallback['filename'] ?? null);
     }
 
+    public function test_unavailable_primary_does_not_fall_back_to_a_source_jar(): void
+    {
+        $files = [
+            ['filename' => 'example-sources.jar', 'url' => 'https://example.test/example-sources.jar'],
+            ['primary' => true, 'filename' => 'example.jar', 'url' => null],
+        ];
+
+        self::assertNull(ProjectPrimaryFile::fromFiles($files));
+        $files[] = ['primary' => true, 'filename' => 'example-mirror.jar', 'url' => 'https://example.test/example-mirror.jar'];
+        self::assertSame('example-mirror.jar', ProjectPrimaryFile::fromFiles($files)['filename'] ?? null);
+    }
+
     public function test_require_from_files_throws_for_malformed_payloads(): void
     {
         $this->expectException(Exception::class);

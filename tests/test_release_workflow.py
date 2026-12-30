@@ -47,6 +47,8 @@ if args[:2] == ['release','create']:
     if tag in state['releases']: gh_error('Duplicate release')
     if '--verify-tag' not in args: gh_error('Unsafe implicit tag')
     if subprocess.run(['git','--git-dir',remote,'rev-parse','refs/tags/'+tag], capture_output=True).returncode: gh_error('Missing tag')
+    if subprocess.check_output(['git','--git-dir',remote,'rev-parse','refs/tags/'+tag], text=True).strip() != get_flag('--target'):
+        gh_error('Release target differs from tag')
     pre='--prerelease' in args
     if pre and '--latest=false' not in args: gh_error('Prerelease may become Latest')
     if not pre and '--latest=true' not in args: gh_error('Stable release must become Latest')
@@ -78,6 +80,11 @@ if args[0]=='api' and '-X' in args and get_flag('-X') == 'POST':
 if args[0]=='api' and args[1].endswith('/releases/latest'):
     print(state['latest']);sys.exit(0)
 
+if args[0]=='api' and args[1].endswith('/pulls/2'):
+    if state['pull']['state']=='open':
+        print(state['pull']['head'])
+    sys.exit(0)
+
 gh_error('Unmocked gh: '+' '.join(args))
 '''
 
@@ -86,7 +93,7 @@ def cmd(*args, cwd, env=None, check=True):
 
 
 class Sandbox:
-    def __init__(self, version):
+    def __init__(self, version, pull_request=False):
         self.tmp=tempfile.TemporaryDirectory(prefix='release-test-')
         self.root=Path(self.tmp.name)
         self.repo=self.root/'repo'; self.remote=self.root/'origin.git'; self.bin=self.root/'bin'
@@ -161,6 +168,8 @@ class Sandbox:
         cmd('git','commit','-m','previous stable',cwd=self.repo)
         self.before=cmd('git','rev-parse','HEAD',cwd=self.repo).stdout.strip()
         cmd('git','tag','v0.1.6',cwd=self.repo)
+        if pull_request:
+            cmd('git','switch','-c','development',cwd=self.repo)
         manifest={'version':version}
         if version == '0.1.6': manifest['description']='changed without a version bump'
         (self.repo/'plugin.json').write_text(json.dumps(manifest))
@@ -168,14 +177,20 @@ class Sandbox:
         cmd('git','commit','-m','bump version',cwd=self.repo)
         self.sha=cmd('git','rev-parse','HEAD',cwd=self.repo).stdout.strip()
         cmd('git','push','-u','origin','main','--tags',cwd=self.repo)
+        if pull_request:
+            cmd('git','push','-u','origin','development',cwd=self.repo)
         self.state=self.root/'gh-state.json'
-        self.state.write_text(json.dumps({'releases':{'v0.1.6':{'pre':False,'assets':['pelican-mod-manager.zip']}},'latest':'v0.1.6','creates':0,'tags':0,'uploads':0}))
+        self.state.write_text(json.dumps({'releases':{'v0.1.6':{'pre':False,'assets':['pelican-mod-manager.zip']}},'latest':'v0.1.6','creates':0,'tags':0,'uploads':0,
+                                         'pull':{'state':'open','head':self.sha}}))
         fake=self.bin/'gh';fake.write_text(MOCK_GH);fake.chmod(0o755)
         self.env=os.environ.copy()
         self.env.update({'PATH':str(self.bin)+os.pathsep+os.environ['PATH'],
                          'FAKE_STATE':str(self.state),'FAKE_REMOTE':str(self.remote),
                          'GITHUB_REPOSITORY':'kazaminosuke/pelican-mod-manager',
-                         'GITHUB_SHA':self.sha,'GH_TOKEN':'mock',
+                         'GITHUB_EVENT_NAME':'pull_request' if pull_request else 'push',
+                         'GITHUB_SHA':self.before if pull_request else self.sha,'GH_TOKEN':'mock',
+                         'RELEASE_SHA':self.sha,'PR_NUMBER':'2',
+                         'PACKAGE_PATHS':DATA['jobs']['release']['env']['PACKAGE_PATHS'],
                          'GITHUB_REF':'refs/heads/main'})
         self.outputs={};self.version=version
 
@@ -224,6 +239,77 @@ class Sandbox:
     def cleanup(self):self.tmp.cleanup()
 
 
+def test_pull_request_releases():
+    # The job gate excludes fork PRs before a write token is used.
+    events=DATA[True]  # PyYAML reads the workflow's YAML 1.1 "on" key as true.
+    assert 'pull_request' in events and 'pull_request_target' not in events
+    assert 'github.event.pull_request.head.repo.full_name == github.repository' in DATA['jobs']['release']['if']
+
+    sb=Sandbox('0.2.0-pre.3', pull_request=True)
+    try:
+        tag='v0.2.0-pre.3'
+        pr_head=sb.sha
+        sb.execute()
+        state=sb.state_json()
+        assert state['creates']==1 and state['tags']==1 and state['latest']=='v0.1.6'
+        assert cmd('git','rev-parse',tag,cwd=sb.repo).stdout.strip()==pr_head
+        assert cmd('git','rev-parse','origin/main',cwd=sb.repo).stdout.strip()==sb.before
+        assert json.loads((sb.repo/'update.json').read_text())['*']['version']=='0.1.6'
+
+        cmd('git','switch','main',cwd=sb.repo)
+        cmd('git','merge','--squash','development',cwd=sb.repo)
+        cmd('git','commit','-m','merge published prerelease',cwd=sb.repo)
+        cmd('git','push','origin','main',cwd=sb.repo)
+        sb.env['RELEASE_SHA']=cmd('git','rev-parse','HEAD',cwd=sb.repo).stdout.strip()
+        sb.env['GITHUB_EVENT_NAME']='push'
+        assert sb.env['RELEASE_SHA']!=pr_head
+        sb.execute()
+        assert sb.state_json()==state
+        assert cmd('git','rev-parse',tag,cwd=sb.repo).stdout.strip()==pr_head
+    finally:sb.cleanup()
+
+    for path, content in [('src/example.txt', 'changed package\n'),
+                          ('CHANGELOG.md', None)]:
+        sb=Sandbox('0.2.0-pre.3', pull_request=True)
+        try:
+            sb.execute()
+            original=(sb.repo/path).read_text()
+            (sb.repo/path).write_text(content if content is not None else original.replace('Test prerelease', 'Changed release notes'))
+            cmd('git','add',path,cwd=sb.repo)
+            cmd('git','commit','-m','change published contents',cwd=sb.repo)
+            sb.env['RELEASE_SHA']=cmd('git','rev-parse','HEAD',cwd=sb.repo).stdout.strip()
+            state=sb.state_json()
+            state['pull']['head']=sb.env['RELEASE_SHA']
+            sb.state.write_text(json.dumps(state))
+            try:sb.execute()
+            except RuntimeError as error:assert 'Choose a new version' in str(error)
+            else:raise AssertionError('Published contents changed without a version bump')
+            assert sb.state_json()==state
+        finally:sb.cleanup()
+
+    sb=Sandbox('0.2.0', pull_request=True)
+    try:
+        sb.execute()
+        assert sb.state_json()['creates']==0 and sb.state_json()['tags']==0
+    finally:sb.cleanup()
+
+    sb=Sandbox('0.2.0-pre.3', pull_request=True)
+    try:
+        sb.run('Read and validate version');sb.run('Confirm that the version changed');sb.run('Refuse superseded version bumps')
+        state=sb.state_json()
+        state['pull']['head']=sb.before
+        sb.state.write_text(json.dumps(state))
+        try:sb.run('Create or verify release tag')
+        except RuntimeError as error:assert 'changed while packaging' in str(error)
+        else:raise AssertionError('A stale PR head was published')
+        assert sb.state_json()['tags']==0
+        sb.execute()
+        assert sb.outputs['current']['eligible']=='false'
+    finally:sb.cleanup()
+
+    return 6
+
+
 def main():
     tests=0
     for version,expected in [('0.2.0-pre.3','true'),('0.2.0-beta.1','true'),('0.2.0-rc.1','true'),
@@ -257,6 +343,8 @@ def main():
         finally:sb.cleanup()
 
     if not os.environ.get("RELEASE_TEST_CASE"):
+        tests+=test_pull_request_releases()
+
         # A missing asset after interrupted publication can be repaired.
         sb=Sandbox('0.2.0-pre.3')
         try:
@@ -300,12 +388,14 @@ def main():
                 else:raise AssertionError('Invalid version accepted: '+invalid)
             finally:sb.cleanup()
 
-        # A plugin.json edit without version bump must not release.
+        # A plugin.json edit without a version bump must request a new version.
         for unchanged in ['0.1.6', 'v0.1.6']:
             sb=Sandbox(unchanged)
             try:
-                sb.run('Read and validate version');sb.run('Confirm that the version changed')
-                assert sb.outputs['version_change']['changed']=='false'
+                sb.run('Read and validate version')
+                try:sb.run('Confirm that the version changed')
+                except RuntimeError as error:assert 'Choose a new version' in str(error)
+                else:raise AssertionError('plugin.json edits reused an existing version')
                 tests+=1
             finally:sb.cleanup()
 
@@ -326,7 +416,7 @@ def main():
         sb=Sandbox('0.2.0-pre.3')
         try:
             (sb.repo/'CHANGELOG.md').write_text('## [0.2.0-pre.3] - date\n\n### 日本語\n\n- Only Japanese\n')
-            sb.run('Read and validate version')
+            sb.run('Read and validate version');sb.run('Check existing tag and release')
             try:sb.run('Extract release notes section from CHANGELOG.md')
             except RuntimeError:tests+=1
             else:raise AssertionError('Incomplete bilingual notes accepted')
@@ -339,8 +429,8 @@ def main():
             cmd('git','add','config/.env',cwd=sb.repo)
             cmd('git','commit','-m','fixture secret',cwd=sb.repo)
             sb.sha=cmd('git','rev-parse','HEAD',cwd=sb.repo).stdout.strip()
-            sb.env['GITHUB_SHA']=sb.sha
-            sb.run('Read and validate version')
+            sb.env['RELEASE_SHA']=sb.sha
+            sb.run('Read and validate version');sb.run('Check existing tag and release')
             try:sb.run('Build and verify plugin artifact')
             except RuntimeError:tests+=1
             else:raise AssertionError('Tracked config/.env was packaged')

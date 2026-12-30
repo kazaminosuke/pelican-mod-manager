@@ -66,6 +66,7 @@ class ModManagerPluginEggProfileTest extends TestCase
             $table->string('egg_uuid')->nullable();
             $table->string('project_type')->nullable();
             $table->string('loader')->nullable();
+            $table->string('plugin_loader')->nullable();
             $table->string('minecraft_version')->nullable();
             $table->boolean('supports_datapacks')->default(false);
             $table->timestamps();
@@ -187,6 +188,27 @@ class ModManagerPluginEggProfileTest extends TestCase
         self::assertSame('forge', $saved->loader);
         self::assertSame('1.12.2', $saved->minecraft_version);
         self::assertTrue($saved->supports_datapacks);
+    }
+
+    public function test_a_mod_profile_keeps_a_known_plugin_loader_for_hybrid_servers(): void
+    {
+        $egg = $this->egg(6, null, 'Homebrew Hybrid');
+
+        ModManagerPlugin::saveEggProfile(['egg_id' => 6, 'project_type' => 'mod', 'loader' => 'forge', 'plugin_loader' => 'spigot']);
+
+        self::assertSame('spigot', ModManagerEggProfile::query()->where('egg_id', 6)->value('plugin_loader'));
+        self::assertSame('spigot', ModManagerPlugin::eggProfileDefaults($egg)['plugin_loader']);
+    }
+
+    public function test_the_plugin_loader_is_dropped_when_it_does_not_apply(): void
+    {
+        $this->egg(7, null, 'Homebrew Egg');
+
+        ModManagerPlugin::saveEggProfile(['egg_id' => 7, 'project_type' => 'plugin', 'loader' => 'paper', 'plugin_loader' => 'spigot']);
+        self::assertNull(ModManagerEggProfile::query()->where('egg_id', 7)->value('plugin_loader'));
+
+        ModManagerPlugin::saveEggProfile(['egg_id' => 7, 'project_type' => 'mod', 'loader' => 'forge', 'plugin_loader' => 'velocity']);
+        self::assertNull(ModManagerEggProfile::query()->where('egg_id', 7)->value('plugin_loader'));
     }
 
     public function test_saving_again_updates_the_same_row_instead_of_creating_a_second_one(): void

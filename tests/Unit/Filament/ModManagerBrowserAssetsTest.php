@@ -80,6 +80,17 @@ final class ModManagerBrowserAssetsTest extends TestCase
         );
     }
 
+    public function test_table_does_not_force_a_second_scrollbar_on_narrow_or_short_viewports(): void
+    {
+        $css = $this->asset('mod-manager.css');
+
+        self::assertStringNotContainsString('min-height:36rem', $css);
+        self::assertStringNotContainsString('min-height:15rem', $css);
+        self::assertStringContainsString('min-height:0;overflow:auto;container:mmr-table/size;', $css);
+        self::assertStringContainsString('@container mmr-table (height < 12rem)', $css);
+        self::assertStringContainsString('.fi-ta-content-ctn{flex:1 0 auto;overflow:visible;}', $css);
+    }
+
     public function test_row_action_mask_matches_old_zip_xl_icon_size(): void
     {
         $css = $this->asset('mod-manager.css');
@@ -96,6 +107,27 @@ final class ModManagerBrowserAssetsTest extends TestCase
         foreach (['versions', 'install_latest', 'update', 'installed', 'uninstall'] as $action) {
             self::assertStringContainsString('data-mmr-swr-row-action="'.$action.'"', $css);
         }
+    }
+
+    public function test_only_interactive_row_actions_show_loading_on_the_clicked_button(): void
+    {
+        $css = $this->asset('mod-manager.css');
+        $selector = '.mmr-table-scroll-ctn .mmr-row-action[data-loading]:not(:disabled)';
+        self::assertStringContainsString($selector.' .mmr-row-action-icon::before', $css);
+        self::assertStringContainsString('animation:mmr-version-loading', $css);
+        self::assertStringContainsString('@media (prefers-reduced-motion:reduce){'.$selector, $css);
+        // The sticky header is opaque in dark mode, where Filament's tint is translucent.
+        self::assertStringContainsString('.dark .mmr-table-scroll-ctn .fi-ta-table>thead{background:var(--gray-900);}', $css);
+    }
+
+    public function test_row_action_duplicate_guard_uses_livewire_pending_state_only(): void
+    {
+        $runtime = $this->asset('mod-manager-runtime.js');
+        self::assertStringContainsString("event.target.closest('.mmr-table-scroll-ctn button.mmr-row-action[data-loading]')", $runtime);
+        // Versions too: a second click would otherwise stack a second modal.
+        self::assertStringContainsString("['versions', 'install_latest', 'update', 'uninstall'].includes(button?.dataset.mmrSwrRowAction)", $runtime);
+        self::assertStringContainsString('event.preventDefault()', $runtime);
+        self::assertStringContainsString('event.stopImmediatePropagation()', $runtime);
     }
 
     public function test_catalog_toolbar_uses_column_manager_and_single_view_toggle(): void
@@ -130,12 +162,10 @@ final class ModManagerBrowserAssetsTest extends TestCase
         self::assertStringNotContainsString('[data-mmr-view-toggle]{order:', $css);
         self::assertStringContainsString('data-mmr-active-filters', $page);
         self::assertStringContainsString('[data-mmr-active-filters="0"] .fi-icon-btn-badge-ctn{display:none;}', $css);
-        self::assertStringContainsString("CatalogSelectFilter::make('catalog_version')", $page);
-        self::assertStringContainsString("CatalogSelectFilter::make('catalog_loader')", $page);
+        self::assertStringContainsString("SelectFilter::make('catalog_version')", $page);
+        self::assertStringContainsString("SelectFilter::make('catalog_loader')", $page);
         self::assertStringContainsString('->options(fn () => $this->getCatalogVersionFilterOptions())', $page);
         self::assertStringContainsString('CatalogFields::VERSION_ALL', $page);
-        self::assertStringContainsString('->activeCountExcludedValues(fn (): array => $this->catalogDefaultVersionValues())', $page);
-        self::assertStringContainsString('->activeCountExcludedValues(fn (): array => $this->catalogDefaultLoaderValues())', $page);
     }
 
     public function test_catalog_filters_are_compact_and_reuse_compatibility_as_placeholders(): void
@@ -147,8 +177,6 @@ final class ModManagerBrowserAssetsTest extends TestCase
         self::assertStringContainsString("->extraAttributes(['class' => 'fi-fixed-positioning-context'])", $page);
         self::assertStringContainsString('->placeholder(fn (): string => $this->catalogVersionFilterPlaceholder())', $page);
         self::assertStringContainsString("SelectFilter::make('catalog_version')", $page);
-        self::assertStringContainsString('->default(fn (): array => $this->catalogDefaultVersionValues())', $page);
-        self::assertStringContainsString('->default(fn (): array => $this->catalogDefaultLoaderValues())', $page);
         self::assertStringContainsString('->displayFormat(fn (): ?string => $this->catalogDateDisplayFormat())', $page);
         self::assertStringContainsString("return app()->getLocale() === 'ja' ? 'Y年n月j日以降' : null;", $page);
         self::assertStringContainsString("return \$date->format('Y年n月j日').'以降';", $page);
@@ -159,7 +187,7 @@ final class ModManagerBrowserAssetsTest extends TestCase
         self::assertStringContainsString("->placeholder(trans('pelican-mod-manager::strings.table.filters.none'))", $page);
         self::assertStringContainsString('->placeholder(fn (): string => $this->catalogLoaderFilterPlaceholder())', $page);
         self::assertStringContainsString('return MinecraftVersionResolver::resolve($server) ?? $this->catalogAllFilterPlaceholder();', $page);
-        self::assertStringContainsString('$loader = MinecraftLoader::fromServer($server);', $page);
+        self::assertStringContainsString('$loader = static::pageLoader($server);', $page);
         self::assertStringContainsString("Filter::make('catalog_advanced')", $page);
         self::assertStringContainsString("->columns(['default' => 1, 'md' => 2])", $page);
         self::assertStringContainsString('->columnSpanFull()', $page);
@@ -171,6 +199,7 @@ final class ModManagerBrowserAssetsTest extends TestCase
     {
         $root = dirname(__DIR__, 3);
         $page = (string) file_get_contents($root.'/src/Filament/Server/Pages/ModManagerPage.php');
+        $tableClass = (string) file_get_contents($root.'/src/Filament/Components/ModpackCatalogTable.php');
         $tileBuilder = (string) file_get_contents($root.'/src/Support/CatalogTileColumns.php');
         $css = $this->asset('mod-manager.css');
 
@@ -207,10 +236,13 @@ final class ModManagerBrowserAssetsTest extends TestCase
         self::assertStringContainsString('.fi-ta-split.mmr-tile-stat-values{gap:.75rem;white-space:nowrap;', $css);
         self::assertSame(3, substr_count($tileBuilder, '->toggleable()'));
 
-        // The page delegates view persistence to CatalogTileColumns and builds its grid lazily.
+        // Both catalogs centralize view persistence in CatalogTileColumns and use closure contentGrid().
         self::assertStringContainsString('CatalogTileColumns::storeView(', $page);
+        self::assertStringContainsString('CatalogTileColumns::storeView(', $tableClass);
         self::assertStringContainsString('->contentGrid(fn (): ?array =>', $page);
+        self::assertStringContainsString('->contentGrid(fn (): ?array =>', $tableClass);
         self::assertStringNotContainsString('Cookie::queue(CatalogTileColumns::COOKIE_KEY', $page);
+        self::assertStringNotContainsString('Cookie::queue(CatalogTileColumns::COOKIE_KEY', $tableClass);
 
         // Tile layout deliberately omits Minecraft version and loader badges.
         self::assertStringNotContainsString('minecraft_versions', $tileBuilder);
@@ -255,6 +287,33 @@ final class ModManagerBrowserAssetsTest extends TestCase
         // bounded while allowing comments that document the fragile DOM work.
         self::assertLessThan(100_000, $raw);
         self::assertLessThan(25_000, $gzip);
+    }
+
+    public function test_installed_list_scroll_is_local_to_the_same_rendered_view(): void
+    {
+        $layout = $this->asset('table-layout.js');
+        $swr = $this->asset('table-swr-cache.js');
+
+        self::assertStringContainsString("target.querySelector(':scope > .fi-ta-content-ctn')", $layout);
+        // A modal's own scroll and opening transition do not change the table height.
+        self::assertStringContainsString("if (el.classList.contains('fi-modal-window-ctn')) break;", $layout);
+        self::assertStringContainsString('top = Math.max(Math.round(rect.top + scrolled), 0);', $layout);
+        self::assertStringContainsString("addEventListener('transitionend', () => measure(wrapper, 'modal-open'), { once: true });", $layout);
+        self::assertStringContainsString("element.scrollTo({ top, left, behavior: 'instant' })", $layout);
+        // A held cached preview shows that work started, and a failed load
+        // releases it instead of leaving the table inert.
+        self::assertStringContainsString("register('commit', ({ component, fail }) => fail(() => {", $swr);
+        self::assertStringContainsString('stopHolding(controller);', $swr);
+        self::assertStringContainsString('.fi-ta-content-ctn[data-mmr-swr-stale]{opacity:.7;cursor:progress;', $this->asset('mod-manager.css'));
+        // Every tab: a warm catalog page also renders in place.
+        self::assertStringNotContainsString("getWireValue(wire, 'activeTab') !== 'installed'", $swr);
+        self::assertStringContainsString("const SCROLLABLE_RECORD_SELECTOR = 'tbody > tr.fi-ta-row, .fi-ta-record';", $swr);
+        self::assertStringContainsString('const sameView = key === controller.lastRenderedKey;', $swr);
+        self::assertStringContainsString("table: scrollOffset(wrapper.querySelector('.fi-ta-main'), sameView),", $swr);
+        self::assertStringContainsString('content: scrollOffset(content, sameView),', $swr);
+        self::assertStringContainsString("restoreScrollOffset(wrapper.querySelector('.fi-ta-main'), offset.table)", $swr);
+        self::assertStringContainsString('context.installedScrollPositions = null;', $swr);
+        self::assertStringNotContainsString('window.scrollTo(', $swr.$layout);
     }
 
     public function test_header_scroll_payload_and_resource_pack_header_are_minimal(): void
@@ -302,6 +361,59 @@ final class ModManagerBrowserAssetsTest extends TestCase
 
         self::assertIsString($registrationPrefix);
         self::assertStringNotContainsString('ModManagerAssets::url(', $registrationPrefix);
+    }
+
+    public function test_modpack_catalog_ui_is_unified_across_create_and_server_screens_without_source_column(): void
+    {
+        $root = dirname(__DIR__, 3);
+        $tableClass = (string) file_get_contents($root.'/src/Filament/Components/ModpackCatalogTable.php');
+        $fieldBlade = (string) file_get_contents($root.'/resources/views/components/modpack-catalog-field.blade.php');
+        $tableBlade = (string) file_get_contents($root.'/resources/views/components/modpack-catalog-table.blade.php');
+        $providerSelectBlade = (string) file_get_contents($root.'/resources/views/components/modpack-provider-select.blade.php');
+        $plugin = (string) file_get_contents($root.'/src/ModManagerPlugin.php');
+        $assets = (string) file_get_contents($root.'/src/Support/ModManagerAssets.php');
+        $createStep = (string) file_get_contents($root.'/src/Filament/Admin/ModpackCreationStep.php');
+        $serverPage = (string) file_get_contents($root.'/src/Filament/Server/Pages/ModManagerPage.php');
+
+        // Discarded custom Modpack HTML/CSS UI must stay removed.
+        self::assertFileDoesNotExist($root.'/resources/assets/modpack-catalog.css');
+        self::assertFileDoesNotExist($root.'/resources/views/components/modpack-catalog.blade.php');
+        self::assertStringNotContainsString('modpack-catalog.css', $plugin);
+        self::assertStringNotContainsString('modpack-catalog.css', $assets);
+
+        // Modpack catalog reuses the exact same scroll container, tile layout, right-aligned actions, and row actions as ModManagerPage.
+        self::assertStringContainsString('implements HasActions, HasSchemas, HasTable', $tableClass);
+        self::assertStringContainsString('use InteractsWithTable', $tableClass);
+        self::assertStringContainsString('CatalogTileColumns::columns(', $tableClass);
+        self::assertStringContainsString('CatalogTileColumns::contentGrid()', $tableClass);
+        self::assertStringContainsString('->recordActionsAlignment(Alignment::End->value)', $tableClass);
+        self::assertStringContainsString("CatalogRowAction::compact('versions', 'info')", $tableClass);
+        self::assertStringContainsString("CatalogRowAction::compact('install_latest', 'success')", $tableClass);
+        self::assertStringContainsString('function reviewModpackPlanAction(): Action', $tableClass);
+        self::assertStringContainsString('->recordUrl(', $tableClass);
+        self::assertStringContainsString('mmr-table-scroll-ctn', $tableBlade);
+        self::assertStringNotContainsString('x-filament::tabs', $tableBlade);
+        self::assertStringContainsString('{{ $this->table }}', $tableBlade);
+        self::assertStringContainsString('pelican-mod-manager.modpack-catalog-table', $fieldBlade);
+
+        // Provider selector is a Filament-native toolbar dropdown next to search, not tabs above the table.
+        self::assertStringContainsString('<x-filament::input.wrapper>', $providerSelectBlade);
+        self::assertStringContainsString('<x-filament::input.select', $providerSelectBlade);
+        self::assertStringContainsString('wire:model.live="provider"', $providerSelectBlade);
+        self::assertStringContainsString('modpack-provider-select', $plugin);
+
+        // Source column, external version selects, and below-catalog plan blocks are removed.
+        self::assertStringNotContainsString("TextColumn::make('source')", $tableClass);
+        self::assertStringNotContainsString("Select::make('mm_version')", $createStep);
+        self::assertStringNotContainsString("TextEntry::make('mm_summary')", $createStep);
+        self::assertStringNotContainsString("Checkbox::make('mm_confirm_compatibility')", $createStep);
+        self::assertStringNotContainsString("Select::make('version')", $serverPage);
+        self::assertStringNotContainsString("TextEntry::make('modpack_plan')", $serverPage);
+        self::assertStringNotContainsString("Checkbox::make('confirm_server_compatibility')", $serverPage);
+
+        // Both new-server creation and existing-server modpack modal share the same Filament field + table component.
+        self::assertStringContainsString("->view('pelican-mod-manager::components.modpack-catalog-field')", $createStep);
+        self::assertStringContainsString("->view('pelican-mod-manager::components.modpack-catalog-field')", $serverPage);
     }
 
     private function asset(string $name): string

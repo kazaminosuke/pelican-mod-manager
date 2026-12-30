@@ -38,6 +38,7 @@ use Kazaminosuke\ModManager\Support\ProjectSourceRegistry;
 use Kazaminosuke\ModManager\Support\ServerModManagerSettings;
 use Kazaminosuke\ModManager\Support\SourceCache;
 use Kazaminosuke\ModManager\Support\SourceFetchExecutor;
+use Kazaminosuke\ModManager\Tests\Support\InstalledDirectoryTransport;
 use Mockery;
 use PHPUnit\Framework\TestCase;
 use Throwable;
@@ -177,6 +178,7 @@ class InstalledMetadataPrimingAndRetryTest extends TestCase
         $server = $this->makePluginServer();
         $fileRepository = Mockery::mock(DaemonFileRepository::class);
         $fileRepository->shouldReceive('setServer')->with($server)->andReturnSelf();
+        $fileRepository->shouldReceive('getHttpClient')->andReturn(InstalledDirectoryTransport::fromListings($fileRepository));
         $fileRepository->shouldReceive('getDirectory')->with('plugins')->andReturn([
             ['name' => 'ViaVersion.jar', 'size' => strlen($viaBytes), 'modified' => '2026-11-20T00:00:00Z', 'file' => true, 'directory' => false],
             ['name' => 'ViaBackwards.jar', 'size' => strlen($viaBackwardsBytes), 'modified' => '2026-11-20T00:00:00Z', 'file' => true, 'directory' => false],
@@ -543,7 +545,7 @@ class InstalledMetadataPrimingAndRetryTest extends TestCase
         $server = new Server();
         $server->forceFill(['id' => 77, 'uuid' => 'srv-77']);
         $egg = new Egg();
-        $egg->forceFill(['tags' => ['minecraft'], 'features' => ['plugin_manager'], 'name' => 'Paper']);
+        $egg->forceFill(['tags' => ['minecraft', 'paper'], 'features' => ['plugin_manager'], 'name' => 'Paper']);
         $server->setRelation('egg', $egg);
 
         return $server;

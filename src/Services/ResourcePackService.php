@@ -7,6 +7,7 @@ use App\Repositories\Daemon\DaemonFileRepository;
 use Exception;
 use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Filesystem\FileNotFoundException;
+use Illuminate\Http\Client\ConnectionException;
 use JsonException;
 use Kazaminosuke\ModManager\Enums\ProjectSourceKey;
 use Kazaminosuke\ModManager\Support\CacheVersion;
@@ -60,9 +61,52 @@ final class ResourcePackService
     }
 
     /**
+     * Only report a managed pack as active while the actual Minecraft
+     * settings agree with its provenance. A manually changed URL must never
+     * inherit the old project's actions, nor should we fetch arbitrary URLs.
+     *
+     * @return array<string, mixed>|null
+     */
+    public function getActive(Server $server, DaemonFileRepository $fileRepository): ?array
+    {
+        $installed = $this->getInstalled($server, $fileRepository);
+
+        if ($installed === null) {
+            return null;
+        }
+
+        try {
+            return $this->matchesActiveSettings($server, $fileRepository, $installed) ? $installed : null;
+        } catch (FileNotFoundException) {
+            // A retained metadata document is not active if there is no
+            // server.properties. Transport failures must still surface.
+            return null;
+        }
+    }
+
+    /** @param  array<string, mixed>  $installed  Previously read, validated metadata. */
+    public function matchesActiveSettings(Server $server, DaemonFileRepository $fileRepository, array $installed): bool
+    {
+        return $this->propertiesMatch(
+            $fileRepository->setServer($server)->getContent('server.properties'),
+            $installed,
+        );
+    }
+
+    /** @param  array<string, mixed>  $installed */
+    private function propertiesMatch(string $properties, array $installed): bool
+    {
+        $settings = ServerProperties::resourcePackValues($properties);
+
+        return ($settings['resource-pack'] ?? '') === $installed['url']
+            && strtolower($settings['resource-pack-sha1'] ?? '') === $installed['sha1'];
+    }
+
+    /**
      * @param array<string, mixed> $record
      * @param array<string, mixed> $versionData
      * @param array<string, mixed> $primaryFile
+     * @param array<string, mixed>|null $expectedInstalled
      * @return array<string, mixed>
      *
      * @throws Exception
@@ -73,8 +117,15 @@ final class ResourcePackService
         array $record,
         array $versionData,
         array $primaryFile,
+        ?array $expectedInstalled,
     ): array {
         $metadata = $this->metadataFromVersion($record, $versionData, $primaryFile);
+        // The caller authorized install or update against this snapshot. Recheck
+        // it under the resource-pack lease before altering either Wings file.
+        if ($this->getInstalled($server, $fileRepository) !== $expectedInstalled) {
+            throw new Exception('The installed resource pack has changed. Refresh the page and try again.');
+        }
+
         $repository = $fileRepository->setServer($server);
         $oldProperties = $repository->getContent('server.properties');
         $newProperties = ServerProperties::withResourcePack(
@@ -83,23 +134,16 @@ final class ResourcePackService
             $metadata['sha1'],
         );
 
-        $this->assertSuccessful($repository->putContent('server.properties', $newProperties), 'server.properties');
+        $this->writeContents($repository, 'server.properties', $newProperties);
 
         try {
             $content = json_encode(
                 $metadata,
                 JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR,
             );
-            $this->assertSuccessful(
-                $repository->putContent(self::METADATA_FILENAME, $content),
-                self::METADATA_FILENAME,
-            );
+            $this->writeContents($repository, self::METADATA_FILENAME, $content);
         } catch (Throwable $exception) {
-            try {
-                $this->assertSuccessful($repository->putContent('server.properties', $oldProperties), 'server.properties rollback');
-            } catch (Throwable $rollbackException) {
-                report($rollbackException);
-            }
+            $this->restorePropertiesIfUnchanged($repository, $oldProperties, $newProperties);
 
             throw $exception;
         }
@@ -112,25 +156,27 @@ final class ResourcePackService
     /**
      * @throws Exception
      */
-    public function uninstall(Server $server, DaemonFileRepository $fileRepository): void
+    public function uninstall(Server $server, DaemonFileRepository $fileRepository, string $source, string $projectId): void
     {
+        $installed = $this->getInstalled($server, $fileRepository);
+        if ($installed === null || $installed['source'] !== $source || $installed['project_id'] !== $projectId) {
+            throw new Exception('The active resource pack has changed.');
+        }
+
         $repository = $fileRepository->setServer($server);
         $oldProperties = $repository->getContent('server.properties');
+        // Validate the same properties snapshot that is edited and rolled back.
+        if (!$this->propertiesMatch($oldProperties, $installed)) {
+            throw new Exception('The active resource pack has changed.');
+        }
         $newProperties = ServerProperties::withResourcePack($oldProperties, null, null);
 
-        $this->assertSuccessful($repository->putContent('server.properties', $newProperties), 'server.properties');
+        $this->writeContents($repository, 'server.properties', $newProperties);
 
         try {
-            $this->assertSuccessful(
-                $repository->deleteFiles('/', [self::METADATA_FILENAME]),
-                self::METADATA_FILENAME,
-            );
+            $this->deleteMetadata($repository);
         } catch (Throwable $exception) {
-            try {
-                $this->assertSuccessful($repository->putContent('server.properties', $oldProperties), 'server.properties rollback');
-            } catch (Throwable $rollbackException) {
-                report($rollbackException);
-            }
+            $this->restorePropertiesIfUnchanged($repository, $oldProperties, $newProperties);
 
             throw $exception;
         }
@@ -219,6 +265,9 @@ final class ResourcePackService
             'installed_at' => now()->toIso8601String(),
         ];
 
+        if (is_string($versionData['date_published'] ?? null)) {
+            $metadata['date_published'] = $versionData['date_published'];
+        }
         if (is_string($record['author'] ?? null) && $record['author'] !== '') {
             $metadata['author'] = $record['author'];
         }
@@ -292,6 +341,57 @@ final class ResourcePackService
         $metadata['sha1'] = strtolower($metadata['sha1']);
 
         return $metadata;
+    }
+
+    private function restorePropertiesIfUnchanged(DaemonFileRepository $repository, string $original, string $written): void
+    {
+        try {
+            // Do not overwrite an edit made after this operation wrote the file.
+            if ($repository->getContent('server.properties') === $written) {
+                $this->writeContents($repository, 'server.properties', $original);
+            }
+        } catch (Throwable $rollbackException) {
+            report($rollbackException);
+        }
+    }
+
+    private function writeContents(DaemonFileRepository $repository, string $path, string $contents): void
+    {
+        try {
+            $this->assertSuccessful($repository->putContent($path, $contents), $path);
+        } catch (ConnectionException $error) {
+            // A lost response does not say whether Wings applied the write.
+            // Read back the exact bytes once, never repeat the PUT blindly.
+            try {
+                $saved = $repository->getContent($path);
+            } catch (Exception) {
+                throw $error;
+            }
+            if ($saved !== $contents) {
+                throw $error;
+            }
+        }
+    }
+
+    private function deleteMetadata(DaemonFileRepository $repository): void
+    {
+        try {
+            $this->assertSuccessful(
+                $repository->deleteFiles('/', [self::METADATA_FILENAME]),
+                self::METADATA_FILENAME,
+            );
+        } catch (ConnectionException $error) {
+            try {
+                $repository->getContent(self::METADATA_FILENAME);
+            } catch (FileNotFoundException) {
+                // Deletion completed; do not restore an active pack without
+                // its metadata just because the acknowledgement was lost.
+                return;
+            } catch (Exception) {
+                throw $error;
+            }
+            throw $error;
+        }
     }
 
     private function assertSuccessful(mixed $response, string $path): void

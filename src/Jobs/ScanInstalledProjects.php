@@ -11,6 +11,7 @@ use Kazaminosuke\ModManager\Enums\ProjectOperation;
 use Kazaminosuke\ModManager\Enums\ProjectType;
 use Kazaminosuke\ModManager\Services\InstalledOperationManager;
 use Kazaminosuke\ModManager\Services\InstalledProjectService;
+use Kazaminosuke\ModManager\Services\ServerJarDetector;
 use Kazaminosuke\ModManager\Support\InstalledOperationLease;
 use Kazaminosuke\ModManager\Support\ProjectOperationAuthorizer;
 use Throwable;
@@ -191,11 +192,14 @@ final class ScanInstalledProjects
                 $force,
                 $onProgress,
                 $heartbeat,
+                revalidate: true,
             );
 
             if (!$result->successful && $result->failure === 'scan_ownership_lost') {
                 // Another worker or operation replaced this claim; stop without
-                // touching shared operation state.
+                // touching its shared operation state.
+                $this->releaseUnreplacedLease($operations, $leases, $type);
+
                 return;
             }
 
@@ -237,6 +241,8 @@ final class ScanInstalledProjects
             }
 
             if (!$heartbeat()) {
+                $this->releaseUnreplacedLease($operations, $leases, $type);
+
                 return;
             }
 
@@ -255,6 +261,14 @@ final class ScanInstalledProjects
                 $this->leaseToken,
                 $this->claimEpoch,
             );
+
+            // Advisory and throttled: re-checks the server JAR only after
+            // it changed, and never fails the scan that already finished.
+            try {
+                app(ServerJarDetector::class)->refresh($server, $fileRepository);
+            } catch (Throwable $exception) {
+                report($exception);
+            }
         } catch (Throwable $exception) {
             report($exception);
 
@@ -293,6 +307,36 @@ final class ScanInstalledProjects
             ['reason' => 'operation_busy'],
         );
         $this->releaseAfterSeconds = self::BUSY_RETRY_SECONDS;
+    }
+
+    /**
+     * The reservation heartbeat can fail without another worker taking over,
+     * for example on a short database error. The lease was created for this
+     * claim, so when no newer claim fenced it, nobody else can ever finish
+     * the scan: record the failure and free the server instead of leaving it
+     * busy until the lease expires. A newer owner is left untouched.
+     */
+    private function releaseUnreplacedLease(
+        InstalledOperationManager $operations,
+        InstalledOperationLease $leases,
+        ProjectType $type,
+    ): void {
+        // Only a dispatch claim's token is private to this claim. A legacy
+        // payload shares its token with a replacement claim that may not have
+        // renewed the lease yet.
+        if ($this->dispatchToken === null || $this->leaseToken === null
+            || !$leases->owns($this->serverId, $type, $this->leaseToken, $this->claimEpoch)) {
+            return;
+        }
+
+        $operations->fail(
+            $this->serverId,
+            $type,
+            InstalledOperationManager::OPERATION_SCAN,
+            'scan_ownership_lost',
+            leaseToken: $this->leaseToken,
+            leaseEpoch: $this->claimEpoch,
+        );
     }
 
     public function failed(?Throwable $exception): void

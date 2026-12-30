@@ -5,6 +5,7 @@ namespace Kazaminosuke\ModManager\Services;
 use App\Models\Server;
 use App\Models\User;
 use App\Repositories\Daemon\DaemonFileRepository;
+use Closure;
 use InvalidArgumentException;
 use Kazaminosuke\ModManager\Enums\ProjectOperation;
 use Kazaminosuke\ModManager\Enums\ProjectType;
@@ -116,12 +117,14 @@ final class InstalledMetadataResetService
         array $leaseTokens,
         ?User $actor,
         InstalledOperationManager $operations,
+        ?int $claimEpoch = null,
+        ?Closure $heartbeat = null,
     ): void {
         $types = $this->normalizeArchiveTypes($projectTypes);
         $serverId = (int) $server->getKey();
 
         if (!$this->canManagePlugin($actor)) {
-            $this->failOwnedTypes($serverId, $types, $leaseTokens, $operations, 'scan_unauthorized');
+            $this->failOwnedTypes($serverId, $types, $leaseTokens, $operations, 'scan_unauthorized', $claimEpoch);
 
             return;
         }
@@ -129,8 +132,8 @@ final class InstalledMetadataResetService
         foreach ($types as $typeValue => $type) {
             $token = $leaseTokens[$typeValue] ?? null;
 
-            if (!is_string($token) || !$this->leases->refresh($serverId, $type, $token)) {
-                $this->failOwnedTypes($serverId, $types, $leaseTokens, $operations, 'operation_lease_lost');
+            if (!is_string($token) || !$this->leases->refresh($serverId, $type, $token, epoch: $claimEpoch)) {
+                $this->failOwnedTypes($serverId, $types, $leaseTokens, $operations, 'operation_lease_lost', $claimEpoch);
 
                 return;
             }
@@ -143,9 +146,24 @@ final class InstalledMetadataResetService
         foreach ($types as $typeValue => $type) {
             $token = $leaseTokens[$typeValue];
 
-            if (!$this->leases->owns($serverId, $type, $token)) {
+            // A full reset can outlast one lease window, so renew each type's
+            // lease when its turn comes. A newer claim of this job fences it.
+            if (($heartbeat !== null && !$heartbeat())
+                || !$this->leases->refresh($serverId, $type, $token, epoch: $claimEpoch)) {
+                $operations->fail(
+                    $server,
+                    $type,
+                    InstalledOperationManager::OPERATION_SCAN,
+                    'operation_lease_lost',
+                    ['metadata_reset' => true],
+                    $token,
+                    $claimEpoch,
+                );
+
                 continue;
             }
+            $scanHeartbeat = fn (): bool => ($heartbeat === null || $heartbeat())
+                && $this->leases->refresh($serverId, $type, $token, epoch: $claimEpoch);
 
             try {
                 $this->projects->clearInstalledModsMetadata($server, $fileRepository, $type);
@@ -162,12 +180,13 @@ final class InstalledMetadataResetService
                         'scan_unauthorized',
                         ['metadata_reset' => true],
                         $token,
+                        $claimEpoch,
                     );
 
                     continue;
                 }
 
-                $result = $this->projects->scanAndImportModsResult($server, $fileRepository, $type);
+                $result = $this->projects->scanAndImportModsResult($server, $fileRepository, $type, heartbeat: $scanHeartbeat);
                 $summary = [
                     'metadata_reset' => true,
                     'disk_file_count' => $result->diskFileCount,
@@ -183,6 +202,7 @@ final class InstalledMetadataResetService
                         $result->failure ?? 'scan_failed',
                         $summary,
                         $token,
+                        $claimEpoch,
                     );
 
                     continue;
@@ -201,6 +221,7 @@ final class InstalledMetadataResetService
                     InstalledOperationManager::OPERATION_SCAN,
                     $summary,
                     $token,
+                    $claimEpoch,
                 );
             } catch (Throwable $exception) {
                 report($exception);
@@ -210,6 +231,7 @@ final class InstalledMetadataResetService
                     InstalledOperationManager::OPERATION_SCAN,
                     'metadata_reset_exception',
                     leaseToken: $token,
+                    leaseEpoch: $claimEpoch,
                 );
             }
         }
@@ -246,11 +268,12 @@ final class InstalledMetadataResetService
         array $leaseTokens,
         InstalledOperationManager $operations,
         string $error,
+        ?int $claimEpoch = null,
     ): void {
         foreach ($types as $typeValue => $type) {
             $token = $leaseTokens[$typeValue] ?? null;
 
-            if (!is_string($token) || !$this->leases->owns($serverId, $type, $token)) {
+            if (!is_string($token) || !$this->leases->owns($serverId, $type, $token, $claimEpoch)) {
                 continue;
             }
 
@@ -260,6 +283,7 @@ final class InstalledMetadataResetService
                 InstalledOperationManager::OPERATION_SCAN,
                 $error,
                 leaseToken: $token,
+                leaseEpoch: $claimEpoch,
             );
         }
     }

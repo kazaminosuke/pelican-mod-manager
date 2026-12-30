@@ -38,6 +38,7 @@ class EggProfileResolverTest extends TestCase
             $table->string('egg_uuid')->nullable();
             $table->string('project_type')->nullable();
             $table->string('loader')->nullable();
+            $table->string('plugin_loader')->nullable();
             $table->string('minecraft_version')->nullable();
             $table->boolean('supports_datapacks')->default(false);
             $table->timestamps();
@@ -279,6 +280,25 @@ class EggProfileResolverTest extends TestCase
         self::assertSame('forge', $resolved->loader);
         self::assertSame('1.12.2', $resolved->minecraftVersionOverride);
         self::assertTrue($resolved->supportsDatapacks);
+    }
+
+    public function test_a_saved_manual_profile_also_overrides_an_egg_the_database_resolves(): void
+    {
+        $egg = $this->egg(12, uuid: 'paper-uuid', name: 'Paper', variables: ['BUILD_NUMBER', 'DL_PATH', 'MINECRAFT_VERSION', 'SERVER_JARFILE']);
+        ModManagerEggProfile::query()->create([
+            'egg_id' => 12,
+            'egg_uuid' => 'paper-uuid',
+            'project_type' => 'plugin',
+            'loader' => 'purpur',
+            'minecraft_version' => null,
+            'supports_datapacks' => false,
+        ]);
+
+        $resolved = EggProfileResolver::resolve($this->server($egg));
+
+        self::assertSame('manual', $resolved->source);
+        self::assertSame('purpur', $resolved->loader);
+        self::assertFalse($resolved->supportsDatapacks);
     }
 
     public function test_resolution_is_memoized_per_server_for_the_life_of_the_request(): void

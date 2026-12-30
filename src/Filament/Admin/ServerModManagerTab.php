@@ -63,6 +63,21 @@ final class ServerModManagerTab
         'allow_user_project_delete' => 'mod_manager_allow_user_project_delete',
     ];
 
+    /**
+     * The notification colour for a diagnostics run: its worst check, so a
+     * failed source is not reported in green.
+     *
+     * @param list<mixed> $statuses
+     */
+    public static function diagnosticsStatus(array $statuses): string
+    {
+        return match (true) {
+            in_array('fail', $statuses, true) => 'danger',
+            in_array('warning', $statuses, true) => 'warning',
+            default => 'success',
+        };
+    }
+
     public static function make(): Tab
     {
         return Tab::make('mod_manager')
@@ -93,7 +108,7 @@ final class ServerModManagerTab
                                     Notification::make()
                                         ->title(trans('pelican-mod-manager::strings.diagnostics.heading'))
                                         ->body(implode("\n", $lines))
-                                        ->success()
+                                        ->status(self::diagnosticsStatus(array_column($checks, 'status')))
                                         ->send();
                                 }),
                         ]),
@@ -325,7 +340,8 @@ final class ServerModManagerTab
 
         $detected = ProjectType::fromServer($server);
 
-        return $detected === null || $detected === $type;
+        return $detected === null || $detected === $type
+            || ($type === ProjectType::Plugin && ProjectType::supportsHybridPlugins($server));
     }
 
     private static function overrideState(Server $server, string $globalKey): string

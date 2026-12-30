@@ -41,6 +41,7 @@ class MinecraftLoaderTest extends TestCase
             $table->string('egg_uuid')->nullable();
             $table->string('project_type')->nullable();
             $table->string('loader')->nullable();
+            $table->string('plugin_loader')->nullable();
             $table->string('minecraft_version')->nullable();
             $table->boolean('supports_datapacks')->default(false);
             $table->timestamps();

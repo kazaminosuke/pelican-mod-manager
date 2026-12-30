@@ -136,6 +136,50 @@ class CurseForgeSourceSearchCacheTest extends TestCase
             ]);
     }
 
+    public function test_single_selected_version_and_default_version_share_a_loader_filtered_cache_entry(): void
+    {
+        $this->bindApiKey('test-key');
+        $server = $this->server();
+        CatalogCompatibilityOverride::set($server, '1.21.4', 'fabric');
+        $executor = Mockery::mock(SourceFetchExecutorInterface::class);
+        $expected = ['hits' => [['project_id' => '123']], 'total_hits' => 1];
+        $executor->shouldReceive('fetch')->once()->withArgs(function (SourceFetchSpec $spec): bool {
+            $params = $spec->arguments['params'];
+            self::assertSame('1.21.4', $params['gameVersion']);
+            self::assertSame(4, $params['modLoaderType']);
+            self::assertArrayNotHasKey('gameVersions', $params);
+            self::assertArrayNotHasKey('modLoaderTypes', $params);
+
+            return true;
+        })->andReturn($expected);
+        $source = new CurseForgeSource($this->sourceCache($this->cache(), $executor));
+
+        self::assertSame($expected, $source->search($server, ProjectType::Mod, filters: ['versions' => ['1.21.4']]));
+        self::assertTrue($source->hasFreshCachedSearch($server, ProjectType::Mod, 1));
+        self::assertSame($expected, $source->search($server, ProjectType::Mod));
+    }
+
+    public function test_multiple_versions_use_list_loader_parameter_and_cache_by_selected_set(): void
+    {
+        $this->bindApiKey('test-key');
+        $server = $this->server();
+        CatalogCompatibilityOverride::set($server, '26.3', 'fabric');
+        $executor = Mockery::mock(SourceFetchExecutorInterface::class);
+        $executor->shouldReceive('fetch')->once()->withArgs(function (SourceFetchSpec $spec): bool {
+            $params = $spec->arguments['params'];
+            self::assertSame('["26.2","26.4"]', $params['gameVersions']);
+            self::assertSame('[4]', $params['modLoaderTypes']);
+            self::assertArrayNotHasKey('gameVersion', $params);
+            self::assertArrayNotHasKey('modLoaderType', $params);
+
+            return true;
+        })->andReturn(['hits' => [], 'total_hits' => 0]);
+        $source = new CurseForgeSource($this->sourceCache($this->cache(), $executor));
+
+        $source->search($server, ProjectType::Mod, filters: ['versions' => ['26.4', '26.2']]);
+        self::assertTrue($source->hasFreshCachedSearch($server, ProjectType::Mod, 1, filters: ['versions' => ['26.2', '26.4']]));
+    }
+
     public function test_search_maps_multiple_game_versions_to_the_official_or_parameter(): void
     {
         $this->bindApiKey('test-key');
@@ -262,7 +306,9 @@ class CurseForgeSourceSearchCacheTest extends TestCase
     {
         $variables = Mockery::mock(HasMany::class);
         $variables->shouldReceive('whereIn')->with('env_variable', ['MINECRAFT_VERSION', 'MC_VERSION'])->andReturnSelf();
-        $variables->shouldReceive('pluck')->with('server_value', 'env_variable')->andReturn(collect(['MINECRAFT_VERSION' => '1.21.1']));
+        $variables->shouldReceive('select')->with('egg_variables.env_variable')->andReturnSelf();
+        $variables->shouldReceive('selectRaw')->with('COALESCE(server_variables.variable_value, egg_variables.default_value) AS effective_version')->andReturnSelf();
+        $variables->shouldReceive('pluck')->with('effective_version', 'env_variable')->andReturn(collect(['MINECRAFT_VERSION' => '1.21.1']));
 
         $server = Mockery::mock(Server::class);
         $server->shouldReceive('getKey')->andReturn(1);

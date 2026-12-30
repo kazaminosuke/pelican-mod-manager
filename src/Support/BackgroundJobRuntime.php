@@ -3,7 +3,9 @@
 namespace Kazaminosuke\ModManager\Support;
 
 use Illuminate\Container\Container;
+use Kazaminosuke\ModManager\Services\InstalledOperationManager;
 use Kazaminosuke\ModManager\Services\InstalledProjectService;
+use Kazaminosuke\ModManager\Services\ServerJarDetector;
 use Throwable;
 
 /**
@@ -15,6 +17,7 @@ final class BackgroundJobRuntime
     public static function forgetRequestState(): void
     {
         EggProfileResolver::clear();
+        ServerJarDetector::clearRequestState();
         MinecraftVersionResolver::clear();
         CatalogCompatibilityOverride::clear();
 
@@ -24,7 +27,7 @@ final class BackgroundJobRuntime
             return;
         }
 
-        foreach ([SourceCache::class, InstalledProjectService::class, ServerModManagerSettings::class] as $service) {
+        foreach ([SourceCache::class, InstalledProjectService::class, ServerModManagerSettings::class, InstalledOperationManager::class] as $service) {
             if (!$app->bound($service)) {
                 continue;
             }
@@ -41,6 +44,10 @@ final class BackgroundJobRuntime
 
             if ($resolved instanceof ServerModManagerSettings) {
                 $resolved->clearRuntimeCache();
+            }
+
+            if ($resolved instanceof InstalledOperationManager) {
+                $resolved->clearRuntimeState();
             }
         }
     }

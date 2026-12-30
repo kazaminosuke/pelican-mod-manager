@@ -28,8 +28,8 @@ interface BatchLatestVersionSourceInterface
     ): LatestVersionLookupResult;
 
     /**
-     * Non-blocking counterpart to lookupLatestVersions(): a fresh or stale
-     * cache hit is returned normally, but a cache miss is never fetched
+     * Non-blocking counterpart to lookupLatestVersions(): a fresh cache
+     * hit is returned normally, but a stale or missing batch is never fetched
      * inline - it queues a background refresh and the corresponding
      * request keys come back in the result's pendingKeys() instead of
      * unresolvedKeys(), so a render path can tell "still checking" apart

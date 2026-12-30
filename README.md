@@ -19,6 +19,7 @@ A [Pelican Panel](https://pelican.dev) plugin that lets you search, install, upd
 | [CurseForge](https://www.curseforge.com/minecraft) | **Required** | ✅ | ✅ (`murmur2`) | Mod, Plugin, Datapack, Resource Pack |
 | [Hangar](https://hangar.papermc.io) | Not required | ✅ | ✅ (`sha256`) | Plugin |
 | [Spigot](https://www.spigotmc.org) | Not required | ✅ | Local SHA-256 index after a high-confidence identify (`plugin.yml` / `paper-plugin.yml`; Spigot has no complete hash reverse lookup) | Plugin |
+| [Calcite Store](https://calcitemc.com/plugins) | Not required | ✅ | ✅ (`sha256`) | Plugin on Calcite |
 | [GitHub Releases](https://github.com) | Optional, recommended | ❌ (tracks one `owner/repo` at a time) | ❌ | Mod, Plugin |
 
 Each server has its own **Mod Manager usage settings** under Admin → Server → Edit → Mod Manager. Modrinth, CurseForge, Hangar, and Spigot are enabled by default (CurseForge still requires its API key); GitHub Releases is disabled by default and must be enabled there. The source switches are independent of the egg and apply on top of each provider's supported project types.
@@ -28,6 +29,26 @@ Resource Packs have their own page and are enabled per server in the same usage 
 available from Modrinth and CurseForge. Installing one does not download an archive into the
 server's `resourcepacks/` directory: the provider's direct URL and SHA-1 are written to
 `server.properties` as `resource-pack` and `resource-pack-sha1`.
+
+### Calcite
+
+Import the official Calcite Egg for Pelican and let Wings install the server. The Plugins page reads the installed build and filters the official Store by Minecraft
+protocol, plugin API, and node platform. The Panel needs PHP's Sodium extension to verify the
+signed Store catalog. Mod Manager checks the bundle downloaded by Wings against the
+catalog's SHA-256 before activation. [Calcite hosting guide](https://calcitemc.com/docs/docker)
+
+The catalog supports prebuilt WASM, Safe Native Calx, and Trusted Native `.calcite` bundles.
+Mod Manager resolves hard dependencies from the signed Store and installs them before their
+dependents. It rejects conflicts, cycles, and removal of required plugins. Use the file manager
+to inspect manually installed plugins that cannot be matched to the signed Store.
+
+The Filament confirmation shows dependency changes, Trusted Native code, execution class changes,
+and newly requested capabilities. **Calcite permissions** on an installed plugin shows requested and
+effective capabilities from the saved configuration. Confirm there to change trust, force WASM, or
+explicitly grant or deny capabilities. Use the file manager for settings whose format cannot be
+edited safely by the form. Restart the server to apply changes.
+[Calcite plugin installation](https://github.com/ellipog/calcite/blob/main/docs/guide/installing-plugins.md)
+[Calcite capabilities](https://github.com/ellipog/calcite/blob/main/docs/plugins/capabilities-and-budgets.md)
 
 ## Requirements
 
@@ -46,6 +67,11 @@ server's `resourcepacks/` directory: the provider's direct URL and SHA-1 are wri
   instead of blocking the browser request.
 
 ## Installation
+
+`0.2.0-pre.5` is prepared for the prerelease channel. After automatic publication, its ZIP
+is available from the [GitHub Releases page](https://github.com/kazaminosuke/pelican-mod-manager/releases).
+The direct URL below and Panel updates continue to use the stable channel. The changelog
+records the prerelease verification scope and known limits.
 
 **Option 1: Direct URL** - paste this into the Pelican Panel plugin installer:
 
@@ -173,6 +199,7 @@ including the detection order and how to configure an egg manually.
 
 - Current maintainer: **kazaminosuke**
 - Original project / contributors: **Boy132**, **H1ghSyst3m**, and **Yonn**
+- Calcite team for the official Pelican Egg and the signed plugin directory format. [Calcite upstream](https://github.com/ellipog/calcite)
 - UI implementation research/reference:
   [JoanFo1456/resources](https://github.com/JoanFo1456/resources) (GPL-3.0). Its Catalog UI and
   Filament structure were reviewed as a reference; no code was copied from that repository.

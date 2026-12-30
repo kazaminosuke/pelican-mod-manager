@@ -7,11 +7,13 @@ use App\Repositories\Daemon\DaemonFileRepository;
 use Closure;
 use Exception;
 use Illuminate\Contracts\Filesystem\FileNotFoundException;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Cache;
 use Kazaminosuke\ModManager\Support\CacheVersion;
 use Kazaminosuke\ModManager\Support\InstalledMetadataDocument;
 use Kazaminosuke\ModManager\Support\InstalledMetadataReadResult;
 use Kazaminosuke\ModManager\Support\InstalledMetadataReadStatus;
+use Throwable;
 
 class InstalledMetadataRepository
 {
@@ -52,15 +54,7 @@ class InstalledMetadataRepository
         string $folder,
         InstalledMetadataDocument $document,
     ): bool {
-        try {
-            return $this->withinLock($server, $folder, function () use ($server, $fileRepository, $folder, $document): bool {
-                return $this->write($server, $fileRepository, $folder, $document);
-            }) === true;
-        } catch (Exception $exception) {
-            report($exception);
-
-            return false;
-        }
+        return $this->mutateUnderLock($server, $folder, fn (): bool => $this->write($server, $fileRepository, $folder, $document));
     }
 
     /**
@@ -74,25 +68,29 @@ class InstalledMetadataRepository
         DaemonFileRepository $fileRepository,
         string $folder,
     ): bool {
-        try {
-            return $this->withinLock($server, $folder, function () use ($server, $fileRepository, $folder): bool {
-                $response = $fileRepository->setServer($server)->deleteFiles($folder, [
-                    self::CURRENT_FILENAME,
-                ]);
-
-                if ($response->failed()) {
+        return $this->mutateUnderLock($server, $folder, function () use ($server, $fileRepository, $folder): bool {
+            $files = $fileRepository->setServer($server);
+            try {
+                if ($files->deleteFiles($folder, [self::CURRENT_FILENAME])->failed()) {
                     return false;
                 }
+            } catch (ConnectionException $error) {
+                // The reset may already have deleted the document. Never
+                // repeat DELETE; only a confirmed absence can recover it.
+                try {
+                    $files->getContent($this->metadataPath($folder, self::CURRENT_FILENAME));
+                    throw $error;
+                } catch (FileNotFoundException) {
+                    // Continue to invalidate caches like an acknowledged reset.
+                } catch (Exception) {
+                    throw $error;
+                }
+            }
 
-                $this->bumpHydration($server);
+            $this->invalidateCommittedHydration($server);
 
-                return true;
-            }) === true;
-        } catch (Exception $exception) {
-            report($exception);
-
-            return false;
-        }
+            return true;
+        });
     }
 
     /**
@@ -108,31 +106,45 @@ class InstalledMetadataRepository
         string $folder,
         Closure $callback,
     ): bool {
+        return $this->mutateUnderLock($server, $folder, function () use ($server, $fileRepository, $folder, $callback): bool {
+            $result = $this->read($server, $fileRepository, $folder);
+
+            if (!$result->isAuthoritative() && $result->status !== InstalledMetadataReadStatus::Missing) {
+                return false;
+            }
+
+            $document = $callback($result->document);
+
+            // A cache-miss scan often rebases to the exact current
+            // document. Avoid a no-op Wings PUT and its hydration cache
+            // invalidation.
+            if ($result->status === InstalledMetadataReadStatus::Current
+                && $document->toArray() === $result->document->toArray()) {
+                return true;
+            }
+
+            return $this->write($server, $fileRepository, $folder, $document);
+        });
+    }
+
+    /** @param Closure(): bool $callback */
+    private function mutateUnderLock(Server $server, string $folder, Closure $callback): bool
+    {
+        $succeeded = false;
+
         try {
-            return $this->withinLock($server, $folder, function () use ($server, $fileRepository, $folder, $callback): bool {
-                $result = $this->read($server, $fileRepository, $folder);
-
-                if (!$result->isAuthoritative() && $result->status !== InstalledMetadataReadStatus::Missing) {
-                    return false;
-                }
-
-                $document = $callback($result->document);
-
-                // A cache-miss scan often rebases to the exact current
-                // document. Avoid a no-op Wings PUT and its hydration cache
-                // invalidation.
-                if ($result->status === InstalledMetadataReadStatus::Current
-                    && $document->toArray() === $result->document->toArray()) {
-                    return true;
-                }
-
-                return $this->write($server, $fileRepository, $folder, $document);
+            return $this->withinLock($server, $folder, static function () use ($callback, &$succeeded): bool {
+                return $succeeded = $callback();
             }) === true;
         } catch (Exception $exception) {
             report($exception);
 
-            return false;
+            // Lock cleanup executes after the callback. A cache fault here
+            // cannot undo a confirmed Wings result, so do not tell the
+            // archive transaction to roll back a committed file.
+            return $succeeded;
         }
+
     }
 
     protected function readPath(
@@ -180,18 +192,37 @@ class InstalledMetadataRepository
             JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR,
         );
 
-        $response = $fileRepository->setServer($server)->putContent(
-            $this->metadataPath($folder, self::CURRENT_FILENAME),
-            $content,
-        );
-
-        if ($response->failed()) {
-            return false;
+        $path = $this->metadataPath($folder, self::CURRENT_FILENAME);
+        $files = $fileRepository->setServer($server);
+        try {
+            if ($files->putContent($path, $content)->failed()) {
+                return false;
+            }
+        } catch (ConnectionException $error) {
+            // Confirm the exact serialized bytes under the same lock;
+            // the original write may have completed, so never replay it.
+            try {
+                $saved = $files->getContent($path);
+            } catch (Exception) {
+                throw $error;
+            }
+            if ($saved !== $content) {
+                throw $error;
+            }
         }
 
-        $this->bumpHydration($server);
+        $this->invalidateCommittedHydration($server);
 
         return true;
+    }
+
+    private function invalidateCommittedHydration(Server $server): void
+    {
+        try {
+            $this->bumpHydration($server);
+        } catch (Throwable $exception) {
+            report($exception);
+        }
     }
 
     public static function lockKey(int $serverId, string $folder): string

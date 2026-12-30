@@ -10,6 +10,17 @@
     const projectIconPlaceholder = document.currentScript?.dataset.mmrProjectIconPlaceholder ?? '';
     let headerScrollFrame = null;
 
+    // Mouse and keyboard both dispatch click. Leave focus and idle controls alone.
+    document.addEventListener('click', (event) => {
+        const button = event.target instanceof Element
+            ? event.target.closest('.mmr-table-scroll-ctn button.mmr-row-action[data-loading]')
+            : null;
+        if (['versions', 'install_latest', 'update', 'uninstall'].includes(button?.dataset.mmrSwrRowAction)) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+        }
+    }, true);
+
     // Image errors do not bubble, so one capture-phase listener replaces a
     // large inline onerror attribute on every catalog row/tile and survives morphs.
     document.addEventListener('error', (event) => {

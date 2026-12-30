@@ -58,6 +58,17 @@ final class ProcessBackgroundJobsCommand extends Command
             $heartbeat = static fn (): bool => $queue->heartbeat($job['id'], $attempts);
 
             try {
+                if ($attempts > self::MAX_ATTEMPTS) {
+                    // Only a stale reservation is claimed past the limit: the
+                    // earlier attempts died without reaching the catch below.
+                    // Running it again could die the same way forever while
+                    // its lease keeps the server busy.
+                    BackgroundJob::abandon($job['type'], $payload, $attempts);
+                    $finished = $queue->ack($job['id'], $attempts);
+
+                    continue;
+                }
+
                 $releaseAfter = BackgroundJob::execute($job['type'], $payload, $attempts, $heartbeat);
 
                 if ($releaseAfter !== null) {

@@ -2,17 +2,22 @@
 
 namespace Kazaminosuke\ModManager\Sources;
 
+use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\Pool;
+use Illuminate\Http\Client\RequestException;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Kazaminosuke\ModManager\Enums\ModpackProvider;
+use Kazaminosuke\ModManager\Exceptions\ModpackException;
+use Kazaminosuke\ModManager\Support\Modpacks\FtbReleaseManifest;
 use Kazaminosuke\ModManager\Support\Modpacks\ModpackDescriptor;
 use Kazaminosuke\ModManager\Support\Modpacks\ModpackLoader;
 use Kazaminosuke\ModManager\Support\UpstreamHttp;
+use Throwable;
 
 /**
- * Public FTB catalog for packs installed by the existing FTB Server Egg.
+ * Public FTB catalog and fixed-release manifests used by the managed installer.
  */
 final class FtbModpackSource
 {
@@ -38,12 +43,28 @@ final class FtbModpackSource
         $response = UpstreamHttp::json()
             ->timeout(8)
             ->connectTimeout(3)
+            ->retry(2, 100, static function (Throwable $exception, PendingRequest $request): bool {
+                if (!$exception instanceof RequestException
+                    || !in_array($exception->response->status(), [502, 503, 504], true)
+                    || $exception->response->header('Retry-After') !== '') {
+                    return false;
+                }
+
+                // Keep a single retry short on this interactive GET.
+                $request->timeout(2)->connectTimeout(2);
+
+                return true;
+            })
             ->get(self::SEARCH, ['term' => $query])
-            ->throw()
-            ->json();
+            ->throw();
+        $payload = json_decode($response->body());
+
+        if (!is_array($payload->packs ?? null)) {
+            throw new ModpackException('FTB returned an invalid catalog response.');
+        }
 
         $ids = [];
-        foreach (array_slice(is_array($response['packs'] ?? null) ? $response['packs'] : [], 0, 6) as $id) {
+        foreach (array_slice($payload->packs, 0, 6) as $id) {
             if (self::isId($id)) {
                 $ids[(string) $id] = (string) $id;
             }
@@ -53,8 +74,15 @@ final class FtbModpackSource
         }
 
         $packs = $pending = [];
+        $unavailable = false;
+        try {
+            $summaries = Cache::many(array_map(self::summaryKey(...), array_values($ids)));
+        } catch (Throwable $exception) {
+            report($exception);
+            $summaries = [];
+        }
         foreach ($ids as $id) {
-            $pack = Cache::get(self::summaryKey($id));
+            $pack = $summaries[self::summaryKey($id)] ?? null;
             if (is_array($pack)) {
                 $packs[$id] = $pack;
             } else {
@@ -68,11 +96,28 @@ final class FtbModpackSource
             ));
             foreach ($pending as $id) {
                 $response = $responses[$id] ?? null;
-                if ($response instanceof Response && $response->successful()) {
-                    $pack = $this->publicPack($response->json(), $id);
-                    if ($pack !== []) {
-                        $packs[$id] = $pack;
+                if (!$response instanceof Response || (!$response->successful() && !$response->notFound())) {
+                    $unavailable = true;
+
+                    continue;
+                }
+                if ($response->notFound()) {
+                    continue;
+                }
+
+                try {
+                    $pack = $this->publicPack($response, $id);
+                } catch (ModpackException) {
+                    $unavailable = true;
+
+                    continue;
+                }
+                if ($pack !== []) {
+                    $packs[$id] = $pack;
+                    try {
                         Cache::put(self::summaryKey($id), $pack, 60);
+                    } catch (Throwable $exception) {
+                        report($exception);
                     }
                 }
             }
@@ -87,15 +132,19 @@ final class FtbModpackSource
             }
         }
 
+        if ($descriptors === [] && $unavailable) {
+            throw new ModpackException('FTB pack details are temporarily unavailable.');
+        }
+
         return $descriptors;
     }
 
     /**
      * @return list<array{id: string, label: string, version_number: string, version_type: ?string, date_published: ?string, minecraft: ?string, loader: ?string}>
      */
-    public function versions(string $packId): array
+    public function versions(string $packId, bool $refresh = false): array
     {
-        $pack = $this->fetchPack($packId);
+        $pack = $this->fetchPack($packId, $refresh);
         $versions = [];
         foreach ($this->publicVersions($pack) as $version) {
             [$loader, , $minecraft] = $this->targets($version);
@@ -144,7 +193,12 @@ final class FtbModpackSource
             return null;
         }
 
-        return $this->descriptor($pack, $selected);
+        return $this->descriptor($pack, $selected, $versionId !== null && $versionId !== '');
+    }
+
+    public static function releaseUrl(string $packId, string $versionId): ?string
+    {
+        return self::isId($packId) && self::isId($versionId) ? self::PACK.$packId.'/'.$versionId : null;
     }
 
     private static function isId(mixed $value): bool
@@ -154,35 +208,58 @@ final class FtbModpackSource
 
     private static function summaryKey(string $id): string
     {
-        return 'mod-manager:ftb-summary:'.$id;
+        return 'mod-manager:ftb-summary:v2:'.$id;
     }
 
     /** @return array<string, mixed> */
-    private function fetchPack(string $packId): array
+    private function fetchPack(string $packId, bool $refresh = false): array
     {
         if (!self::isId($packId)) {
             return [];
         }
 
-        $cached = Cache::get(self::summaryKey($packId));
-        if (is_array($cached)) {
-            return $cached;
+        if (!$refresh) {
+            $cached = Cache::get(self::summaryKey($packId));
+            if (is_array($cached)) {
+                return $cached;
+            }
         }
 
-        $response = UpstreamHttp::json()->timeout(8)->connectTimeout(3)->get(self::PACK.$packId)->throw();
-        $pack = $this->publicPack($response->json(), $packId);
+        $response = UpstreamHttp::json()->timeout(8)->connectTimeout(3)->get(self::PACK.$packId);
+        if ($response->notFound()) {
+            if ($refresh) {
+                Cache::forget(self::summaryKey($packId));
+            }
+
+            return [];
+        }
+        $pack = $this->publicPack($response->throw(), $packId);
         if ($pack !== []) {
             Cache::put(self::summaryKey($packId), $pack, 60);
+        } elseif ($refresh) {
+            Cache::forget(self::summaryKey($packId));
         }
 
         return $pack;
     }
 
     /** @return array<string, mixed> */
-    private function publicPack(mixed $pack, string $id): array
+    private function publicPack(Response $response, string $id): array
     {
-        return is_array($pack) && self::isId($pack['id'] ?? null) && (string) $pack['id'] === $id
-            && ($pack['private'] ?? false) === false ? $pack : [];
+        $pack = $response->json();
+        if (!is_array($pack) || !self::isId($pack['id'] ?? null) || (string) $pack['id'] !== $id) {
+            throw new ModpackException('FTB returned invalid pack details.');
+        }
+        if (($pack['private'] ?? false) !== false) {
+            return [];
+        }
+
+        // Associative decoding also turns a JSON object into an array.
+        if (!is_array($response->object()?->versions ?? null)) {
+            throw new ModpackException('FTB returned an invalid version list.');
+        }
+
+        return $pack;
     }
 
     /**
@@ -212,11 +289,38 @@ final class FtbModpackSource
      * @param  array<string, mixed>  $pack
      * @param  array<string, mixed>  $version
      */
-    private function descriptor(array $pack, array $version): ModpackDescriptor
+    private function descriptor(array $pack, array $version, bool $inspect = false): ModpackDescriptor
     {
         [$loader, $loaderVersion, $minecraft] = $this->targets($version);
-        $id = (string) (int) $pack['id'];
-        $versionId = (string) (int) $version['id'];
+        $id = (string) $pack['id'];
+        $versionId = (string) $version['id'];
+        $url = self::releaseUrl($id, $versionId);
+        $manifest = null;
+        $unsupported = null;
+        if ($inspect && $url !== null) {
+            try {
+                $response = UpstreamHttp::json()->timeout(12)->connectTimeout(3)
+                    ->withOptions(['allow_redirects' => ['protocols' => ['https']]])
+                    ->get($url)->throw();
+                $manifest = FtbReleaseManifest::read($response->body(), $id, $versionId);
+            } catch (ModpackException $exception) {
+                $unsupported = $exception->getMessage();
+            } catch (Throwable $exception) {
+                report($exception);
+                $unsupported = trans('pelican-mod-manager::strings.modpacks.ftb_manifest_unavailable');
+            }
+        }
+
+        $synopsis = trim((string) ($pack['synopsis'] ?? ''));
+        $downloads = isset($pack['plays']) && is_numeric($pack['plays'])
+            ? (int) $pack['plays']
+            : (isset($pack['installs']) && is_numeric($pack['installs']) ? (int) $pack['installs'] : null);
+        $updated = isset($pack['updated']) && is_numeric($pack['updated']) && (int) $pack['updated'] > 0
+            ? gmdate('c', (int) $pack['updated'])
+            : null;
+        $author = is_string($pack['authors'][0]['name'] ?? null) && trim($pack['authors'][0]['name']) !== ''
+            ? trim($pack['authors'][0]['name'])
+            : null;
 
         return new ModpackDescriptor(
             provider: ModpackProvider::Ftb->value,
@@ -224,19 +328,22 @@ final class FtbModpackSource
             title: (string) ($pack['name'] ?? $id),
             versionId: $versionId,
             versionName: (string) ($version['name'] ?? $versionId),
-            minecraftVersion: $minecraft,
-            loader: $loader,
-            loaderVersion: $loaderVersion,
+            minecraftVersion: $manifest?->minecraftVersion ?? $minecraft,
+            loader: $manifest?->loader ?? $loader,
+            loaderVersion: $manifest?->loaderVersion ?? $loaderVersion,
             iconUrl: $this->icon($pack),
-            provisioningProfileId: 'ftb-server',
-            variables: [
-                'FTB_MODPACK_ID' => $id,
-                'FTB_MODPACK_VERSION_ID' => $versionId,
-                'FTB_SEARCH_TERM' => '',
-                'FTB_VERSION_STRING' => '',
-            ],
-            archiveAllowed: false,
-            unsupportedReason: null,
+            provisioningProfileId: null,
+            variables: [],
+            archiveAllowed: $manifest !== null,
+            unsupportedReason: $unsupported,
+            downloadUrl: $manifest === null ? null : $url,
+            artifactId: $manifest === null ? null : $versionId,
+            minimumJava: $manifest?->minimumJava,
+            manifestFingerprint: $manifest === null ? null : FtbReleaseManifest::fingerprint($manifest),
+            description: $synopsis !== '' ? $synopsis : null,
+            downloads: $downloads,
+            dateModified: $updated,
+            author: $author,
         );
     }
 

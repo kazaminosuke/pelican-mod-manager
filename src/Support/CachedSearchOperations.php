@@ -25,8 +25,34 @@ final class CachedSearchOperations
         }
 
         $result = $this->cache->swr($spec, CacheProfile::Search, $inlineBudget);
+        $result = is_array($result) ? $result : $this->emptyResult();
 
-        return is_array($result) ? $result : $this->emptyResult();
+        if (($result['hits'] ?? []) === [] && (int) ($result['total_hits'] ?? 0) === 0
+            && $this->cache->hasSearchRefreshFailure($spec)) {
+            $result['error'] = true;
+        }
+
+        return $result;
+    }
+
+    /**
+     * A provider outage without usable search rows is different from a successful
+     * search with no results. Preserve stale/partial rows and the normal
+     * render budget; consult the failure marker only for an empty result.
+     *
+     * @return array{hits: array<int, mixed>, total_hits: int, error: bool}
+     */
+    public function searchWithStatus(?SourceFetchSpec $spec): array
+    {
+        $result = $this->search($spec);
+        $hits = is_array($result['hits'] ?? null) ? $result['hits'] : [];
+        $total = max(0, (int) ($result['total_hits'] ?? 0));
+
+        return [
+            'hits' => $hits,
+            'total_hits' => $total,
+            'error' => ($result['error'] ?? false) === true,
+        ];
     }
 
     public function hasCached(?SourceFetchSpec $spec): bool

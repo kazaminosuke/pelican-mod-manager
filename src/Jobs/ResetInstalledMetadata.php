@@ -5,6 +5,7 @@ namespace Kazaminosuke\ModManager\Jobs;
 use App\Models\Server;
 use App\Models\User;
 use App\Repositories\Daemon\DaemonFileRepository;
+use Closure;
 use Illuminate\Container\Container;
 use Kazaminosuke\ModManager\Enums\ProjectType;
 use Kazaminosuke\ModManager\Services\InstalledMetadataResetService;
@@ -25,6 +26,8 @@ final class ResetInstalledMetadata
         public readonly array $projectTypes,
         public readonly array $leaseTokens,
         public readonly int $actorUserId,
+        public readonly ?int $claimEpoch = null,
+        public readonly ?Closure $heartbeat = null,
     ) {}
 
     public function uniqueId(): string
@@ -47,7 +50,7 @@ final class ResetInstalledMetadata
         foreach ($types as $type) {
             $token = $this->leaseTokens[$type->value] ?? null;
 
-            if (!is_string($token) || !$leases->refresh($this->serverId, $type, $token)) {
+            if (!is_string($token) || !$leases->refresh($this->serverId, $type, $token, epoch: $this->claimEpoch)) {
                 $this->failOwnedLeases($leases, $operations, 'operation_lease_lost');
 
                 return;
@@ -68,6 +71,7 @@ final class ResetInstalledMetadata
                         InstalledOperationManager::OPERATION_SCAN,
                         'server_not_found',
                         leaseToken: $token,
+                        leaseEpoch: $this->claimEpoch,
                     );
                 }
             }
@@ -83,6 +87,8 @@ final class ResetInstalledMetadata
             $this->leaseTokens,
             $actor,
             $operations,
+            $this->claimEpoch,
+            $this->heartbeat,
         );
     }
 
@@ -95,7 +101,7 @@ final class ResetInstalledMetadata
         foreach ($this->types() as $type) {
             $token = $this->leaseTokens[$type->value] ?? null;
 
-            if (!is_string($token) || !$leases->owns($this->serverId, $type, $token)) {
+            if (!is_string($token) || !$leases->owns($this->serverId, $type, $token, $this->claimEpoch)) {
                 continue;
             }
 
@@ -105,6 +111,7 @@ final class ResetInstalledMetadata
                 InstalledOperationManager::OPERATION_SCAN,
                 $exception === null ? 'metadata_reset_job_failed' : 'metadata_reset_job_exception',
                 leaseToken: $token,
+                leaseEpoch: $this->claimEpoch,
             );
         }
     }
@@ -135,7 +142,7 @@ final class ResetInstalledMetadata
         foreach ($this->types() as $type) {
             $token = $this->leaseTokens[$type->value] ?? null;
 
-            if (!is_string($token) || !$leases->owns($this->serverId, $type, $token)) {
+            if (!is_string($token) || !$leases->owns($this->serverId, $type, $token, $this->claimEpoch)) {
                 continue;
             }
 
@@ -145,6 +152,7 @@ final class ResetInstalledMetadata
                 InstalledOperationManager::OPERATION_SCAN,
                 $error,
                 leaseToken: $token,
+                leaseEpoch: $this->claimEpoch,
             );
         }
     }

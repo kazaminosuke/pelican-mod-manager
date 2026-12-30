@@ -4,6 +4,7 @@ namespace Kazaminosuke\ModManager\Enums;
 
 use App\Models\Server;
 use Filament\Support\Contracts\HasLabel;
+use Kazaminosuke\ModManager\Support\CatalogCompatibilityOverride;
 use Kazaminosuke\ModManager\Support\EggProfileResolver;
 
 enum ProjectType: string implements HasLabel
@@ -33,10 +34,14 @@ enum ProjectType: string implements HasLabel
         };
     }
 
-    public function getFileExtension(): string
+    public function getFileExtension(?Server $server = null): string
     {
         return match ($this) {
-            self::Mod, self::Plugin => '.jar',
+            self::Mod => '.jar',
+            self::Plugin => $server !== null && CatalogCompatibilityOverride::without(
+                $server,
+                fn (): bool => $this->getLoaderSlug($server) === MinecraftLoader::Calcite->value,
+            ) ? '.calcite' : '.jar',
             self::Datapack, self::ResourcePack => '.zip',
         };
     }
@@ -56,8 +61,14 @@ enum ProjectType: string implements HasLabel
         return match ($this) {
             self::Datapack => 'datapack',
             self::ResourcePack => null,
-            default => MinecraftLoader::fromServer($server)?->value,
+            default => MinecraftLoader::forType($server, $this)?->value,
         };
+    }
+
+    /** Whether a hybrid server also takes Bukkit-family plugins beside its mods. */
+    public static function supportsHybridPlugins(Server $server): bool
+    {
+        return MinecraftLoader::hybridPluginLoader($server) !== null;
     }
 
     /**
@@ -80,7 +91,7 @@ enum ProjectType: string implements HasLabel
         $server->loadMissing('egg');
 
         $features = $server->egg->inherit_features ?? [];
-        $tags = $server->egg->tags ?? [];
+        $tags = MinecraftLoader::normalizeTags($server->egg->tags ?? []);
 
         if (in_array('plugin_manager', $features) || (in_array('minecraft', $tags) && in_array('plugins', $features))) {
             return self::Plugin;

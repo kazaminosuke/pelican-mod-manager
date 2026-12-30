@@ -196,6 +196,10 @@ final class WarmCatalogCacheCommand extends Command
                         if ($primaryType !== null && $settings->isTypeEnabled($server, $primaryType)) {
                             $types[$primaryType->value] = $primaryType;
                         }
+                        if ($primaryType === ProjectType::Mod && $settings->isTypeEnabled($server, ProjectType::Plugin)
+                            && ProjectType::supportsHybridPlugins($server)) {
+                            $types[ProjectType::Plugin->value] = ProjectType::Plugin;
+                        }
                         if ($settings->isTypeEnabled($server, ProjectType::Datapack)
                             && ProjectType::supportsDatapacks($server)) {
                             $types[ProjectType::Datapack->value] = ProjectType::Datapack;

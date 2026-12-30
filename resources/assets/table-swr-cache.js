@@ -514,6 +514,7 @@
                     heldTable: null,
                     clearAfterMorph: false,
                     scrollTimer: null,
+                    lastRenderedKey: null,
                     lastRenderedView: null,
                     pendingLoad: null,
                 };
@@ -1272,8 +1273,23 @@
 
         const isIncomingLoading = (toEl) => toEl?.querySelector?.('.fi-ta-table-loading-ctn') !== null;
 
+        // Rows and tiles; warm catalog pages also render in place.
+        const SCROLLABLE_RECORD_SELECTOR = 'tbody > tr.fi-ta-row, .fi-ta-record';
+
+        const scrollOffset = (element, keep) => ({
+            top: keep ? (element?.scrollTop ?? 0) : 0,
+            left: keep ? (element?.scrollLeft ?? 0) : 0,
+        });
+
+        const restoreScrollOffset = (element, offset) => {
+            if (element && (element.scrollTop !== offset.top || element.scrollLeft !== offset.left)) {
+                element.scrollTo({ ...offset, behavior: 'instant' });
+            }
+        };
+
         const prepareMorph = (root, toEl) => {
             const loading = isIncomingLoading(toEl);
+            const scrollPositions = new Map();
 
             wrappersIn(root).forEach((wrapper) => {
                 const controller = getController(wrapper);
@@ -1285,15 +1301,33 @@
                     // through this synchronous morph avoids re-enabling stale
                     // row actions for even one paint.
                     stopHolding(controller, false);
+                } else if (controller.lastRenderedKey !== null) {
+                    const wire = findWire(wrapper);
+                    const content = getContent(wrapper);
+                    if (!content?.querySelector(SCROLLABLE_RECORD_SELECTOR)) {
+                        return;
+                    }
+
+                    // The wire state already describes the incoming view.
+                    // Keep the live position for the same view; a deliberate
+                    // search/pagination change starts at the top.
+                    const key = buildKey(wrapper, wire);
+                    const sameView = key === controller.lastRenderedKey;
+                    scrollPositions.set(key, {
+                        table: scrollOffset(wrapper.querySelector('.fi-ta-main'), sameView),
+                        content: scrollOffset(content, sameView),
+                    });
                 }
             });
+
+            return scrollPositions;
         };
 
         const skipHeldContentUpdate = (element) => heldContentControllers.get(element)?.holding === true;
 
         const skipHeldPaginationRemoval = (element) => heldPaginationControllers.get(element)?.holding === true;
 
-        const finishMorph = (root) => {
+        const finishMorph = (root, scrollPositions) => {
             wrappersIn(root).forEach((wrapper) => {
                 const controller = getController(wrapper);
 
@@ -1311,8 +1345,24 @@
                     setHeldState(controller, true);
                 }
 
-            });
+                if (!scrollPositions?.size) {
+                    return;
+                }
 
+                const wire = findWire(wrapper);
+                const content = getContent(wrapper);
+                if (!content?.querySelector(SCROLLABLE_RECORD_SELECTOR)) {
+                    return;
+                }
+
+                const key = buildKey(wrapper, wire);
+                const offset = scrollPositions.get(key);
+                controller.lastRenderedKey = key;
+                if (offset) {
+                    restoreScrollOffset(wrapper.querySelector('.fi-ta-main'), offset.table);
+                    restoreScrollOffset(content, offset.content);
+                }
+            });
         };
 
         const processWrapper = (wrapper) => {
@@ -1334,6 +1384,7 @@
             }
 
             const key = buildKey(wrapper, wire);
+            controller.lastRenderedKey = key;
             const pendingLoad = controller.pendingLoad;
 
             if (pendingLoad) {
@@ -1352,22 +1403,10 @@
 
             controller.lastRenderedView = debugEnabled() ? describeViewState(wire) : null;
 
-            // The Installed tab's icon/downloads/date_modified enrichment is
-            // deliberately non-blocking (see ModManagerPage::pollEnrichment()):
-            // this exact morph can be a real, complete render where those
-            // fields are still the PROJECT_ICON_PLACEHOLDER_DATA_URI placeholder because
-            // the background fetch hasn't landed yet, not a loading state
-            // .fi-ta-table-loading-ctn would catch. Caching that placeholder
-            // snapshot here would make it the "last known good" projection
-            // replayed by holdCachedProjection() on every later navigation
-            // until this exact component instance happens to re-render after
-            // enrichment finishes and overwrites it - which is what made
-            // Installed-tab icons stay blank until leaving the page and
-            // coming back started a fresh component (and a fresh, already-
-            // resolved records() read). Skipping the write here instead
-            // leaves whichever snapshot was last captured while nothing was
-            // pending in place, so a stale-but-complete preview keeps being
-            // held rather than a fresher-but-incomplete one replacing it.
+            // Installed enrichment (icons, downloads, dates) fills in after a
+            // complete render (see ModManagerPage::pollEnrichment()). Do not
+            // store a snapshot that still has placeholders: it would be
+            // replayed on later visits. Keep the last complete one instead.
             const enrichmentPending = getWireValue(wire, 'pollEnrichment', false) === true;
 
             if (getRows(content).length > 0) {
@@ -1423,8 +1462,9 @@
             // Livewire merges the incoming snapshot before this hook, so
             // buildKey() reads the view being opened, not the one being left.
             register('morph', ({ component, el, toEl }) => {
-                if (activeComponents.has(component?.el)) {
-                    prepareMorph(el, toEl);
+                const context = contextByComponent.get(component?.el);
+                if (context && activeComponents.has(component?.el)) {
+                    context.installedScrollPositions = prepareMorph(el, toEl);
                 }
             });
 
@@ -1461,6 +1501,21 @@
                 }
             });
 
+            // A failed load never morphs: release the inert preview.
+            register('commit', ({ component, fail }) => fail(() => {
+                if (!activeComponents.has(component?.el)) {
+                    return;
+                }
+
+                wrappersIn(component.el).forEach((wrapper) => {
+                    const controller = getController(wrapper);
+                    if (controller.holding) {
+                        controller.heldContent?.querySelectorAll('[data-mmr-swr-action-projection]').forEach((n) => n.remove());
+                        stopHolding(controller);
+                    }
+                });
+            }));
+
             register('morphed', ({ component, el }) => {
                 const context = contextByComponent.get(component?.el);
 
@@ -1468,7 +1523,8 @@
                     return;
                 }
 
-                finishMorph(el);
+                finishMorph(el, context.installedScrollPositions);
+                context.installedScrollPositions = null;
                 scan(context);
             });
         };

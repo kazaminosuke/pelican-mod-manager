@@ -22,22 +22,24 @@ final class ProjectPrimaryFile
         }
 
         $firstDownloadable = null;
+        $hasPrimary = false;
 
         foreach ($files as $file) {
+            $isPrimary = is_array($file) && ($file['primary'] ?? false) === true;
+            $hasPrimary = $hasPrimary || $isPrimary;
             if (!self::isDownloadable($file)) {
                 continue;
             }
 
-            if ($firstDownloadable === null) {
-                $firstDownloadable = $file;
-            }
-
-            if (($file['primary'] ?? false) === true) {
+            if ($isPrimary) {
                 return $file;
             }
+            $firstDownloadable ??= $file;
         }
 
-        return $firstDownloadable;
+        // A release can also list sources, a dev JAR or documentation. A
+        // temporarily missing primary must not turn those into the install.
+        return $hasPrimary ? null : $firstDownloadable;
     }
 
     /**

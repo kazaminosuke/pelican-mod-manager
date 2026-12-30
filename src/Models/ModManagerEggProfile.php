@@ -25,6 +25,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * @property string|null $egg_uuid
  * @property string|null $project_type
  * @property string|null $loader
+ * @property string|null $plugin_loader plugin API of a hybrid egg whose project type is mod
  * @property string|null $minecraft_version
  * @property bool $supports_datapacks
  */
@@ -38,6 +39,7 @@ class ModManagerEggProfile extends Model
         'egg_uuid',
         'project_type',
         'loader',
+        'plugin_loader',
         'minecraft_version',
         'supports_datapacks',
     ];

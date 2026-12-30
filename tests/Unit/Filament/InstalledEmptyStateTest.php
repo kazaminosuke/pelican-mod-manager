@@ -6,12 +6,14 @@ use App\Models\Egg;
 use App\Models\Server;
 use Filament\Facades\Filament;
 use Illuminate\Foundation\Testing\TestCase;
+use Illuminate\Support\Facades\DB;
 use Kazaminosuke\ModManager\Enums\ProjectType;
 use Kazaminosuke\ModManager\Filament\Server\Pages\MinecraftDatapackPage;
 use Kazaminosuke\ModManager\Filament\Server\Pages\MinecraftResourcePackPage;
 use Kazaminosuke\ModManager\Filament\Server\Pages\ModManagerPage;
 use Kazaminosuke\ModManager\Services\InstalledOperationManager;
 use Kazaminosuke\ModManager\Support\InstalledOperationState;
+use Kazaminosuke\ModManager\Tests\Support\ManualEggProfiles;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
@@ -23,6 +25,9 @@ final class InstalledEmptyStateTest extends TestCase
         parent::setUp();
 
         $this->app['translator']->addNamespace('pelican-mod-manager', dirname(__DIR__, 3).'/lang');
+        config(['database.default' => 'sqlite', 'database.connections.sqlite.database' => ':memory:']);
+        DB::purge('sqlite');
+        ManualEggProfiles::ensureTable();
     }
 
     /** @return array<string, array{class-string<ModManagerPage>, ProjectType, string, string, string}> */
@@ -167,15 +172,16 @@ final class InstalledEmptyStateTest extends TestCase
         self::assertFalse($page->exposesPendingScan());
 
         $page->installedOperation = [
-            'operation' => InstalledOperationManager::OPERATION_BULK_UPDATE,
+            'operation' => InstalledOperationManager::OPERATION_MODPACK,
             'status' => InstalledOperationState::STATUS_QUEUED,
+            'result' => ['phase' => 'resuming'],
         ];
         $page->installedScanCompletion = [
             'operation' => InstalledOperationManager::OPERATION_SCAN,
             'status' => InstalledOperationState::STATUS_COMPLETED,
             'finished_at' => now()->toIso8601String(),
         ];
-        self::assertSame('Bulk update is queued.', $page->exposeStatus()['message']);
+        self::assertSame('Modpack install is queued.', $page->exposeStatus()['message']);
         self::assertFalse($page->exposeStatus()['loading']);
 
         // 2. Metadata read or scan error shows error state.

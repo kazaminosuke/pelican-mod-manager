@@ -7,13 +7,9 @@
         // the paginator is the last auto-sized item in that column. The three
         // numbers CSS cannot derive on its own are all this script supplies.
         //
-        // Every one of them is measured so that (a) it does not depend on how
-        // far the page is scrolled and (b) applying the result cannot change
-        // what the next measurement sees. Both properties matter: the version
-        // this replaced derived the row viewport from document.scrollHeight
-        // and window.scrollY, so the answer moved with the scroll position and
-        // each pass fed the next. Because these readings are idempotent, how
-        // many things trigger a re-measure stops being a correctness concern.
+        // Each is measured so that it does not depend on the scroll position
+        // and applying it cannot change the next reading. The version this
+        // replaced read scrollHeight and scrollY, so every pass fed the next.
         const WRAPPER_SELECTOR = '.mmr-table-scroll-ctn';
         const DEBUG_STORAGE_KEY = 'mmrSwrDebug';
 
@@ -52,9 +48,15 @@
         // that is too large shrinks the table, which keeps the page fitting,
         // which keeps the reading too large. Forcing the table tall for the
         // duration of the read takes that clamp out of the picture. It happens
-        // within one task, so nothing is painted in between, and the document
-        // ends up the size it started at, so the scroll position is untouched.
+        // within one task so nothing is painted in between. The forced
+        // layout can still clamp the inner table's scroll range, however.
         const measureTrailingSpace = (target, viewport) => {
+            const content = target.querySelector(':scope > .fi-ta-content-ctn');
+            const scrollPositions = [target, content].filter(Boolean).map((element) => ({
+                element,
+                top: element.scrollTop,
+                left: element.scrollLeft,
+            }));
             const previousHeight = target.style.height;
             target.style.height = `${Math.max(viewport * 2, 2000)}px`;
 
@@ -63,6 +65,14 @@
             );
 
             target.style.height = previousHeight;
+
+            // Restore after putting the real height back. On a short table the
+            // measuring pass may have temporarily made every row fit.
+            for (const { element, top, left } of scrollPositions) {
+                if ((top || left) && (element.scrollTop !== top || element.scrollLeft !== left)) {
+                    element.scrollTo({ top, left, behavior: 'instant' });
+                }
+            }
 
             return Math.max(space, 0);
         };
@@ -90,10 +100,19 @@
             let bottom;
 
             if (modalWindow) {
-                // Inside a Filament modal, keep the table inside the viewport with
-                // breathing room for the modal footer without touching the
-                // background page's own table measurements.
-                top = Math.max(Math.round(rect.top), 0);
+                // Inside a modal, keep the table in the viewport above the footer,
+                // ignoring how far the modal itself is scrolled.
+                let scrolled = 0;
+                for (let el = target.parentElement; el && el !== document.body; el = el.parentElement) {
+                    scrolled += el.scrollTop;
+                    if (el.classList.contains('fi-modal-window-ctn')) break;
+                }
+                top = Math.max(Math.round(rect.top + scrolled), 0);
+                // The opening transform changes rect.top without resizing.
+                if (!modalWindow.mmrMeasured) {
+                    modalWindow.mmrMeasured = true;
+                    modalWindow.addEventListener('transitionend', () => measure(wrapper, 'modal-open'), { once: true });
+                }
                 const modalFooter = modalWindow.querySelector('.fi-modal-footer');
                 const footerHeight = modalFooter ? Math.round(modalFooter.getBoundingClientRect().height) : 0;
                 bottom = footerHeight + 48;
@@ -110,6 +129,13 @@
 
                 return;
             }
+
+            // Below the existing minimum usable table height, preceding
+            // controls must scroll to be accessible. Use one scroll surface
+            // rather than pairing page scrolling with a tiny nested table.
+            const rootFontSize = Number.parseFloat(window.getComputedStyle(root).fontSize) || 16;
+            const pageScroll = !modalWindow && viewport - top - bottom < Math.min(4 * rootFontSize, viewport / 5);
+            wrapper.toggleAttribute('data-mmr-page-scroll', pageScroll);
 
             const previous = {
                 top: Number(wrapper.dataset.mmrTableTop ?? NaN),

@@ -4,16 +4,24 @@ namespace Kazaminosuke\ModManager\Tests\Unit\Filament;
 
 use App\Models\Server;
 use App\Repositories\Daemon\DaemonFileRepository;
+use GuzzleHttp\Psr7\Response;
 use Illuminate\Config\Repository as LaravelConfigRepository;
 use Illuminate\Container\Container;
+use Illuminate\Contracts\Debug\ExceptionHandler;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\Factory;
+use Illuminate\Http\Client\RequestException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Facade;
 use Illuminate\Translation\ArrayLoader;
 use Illuminate\Translation\Translator;
 use Kazaminosuke\ModManager\Contracts\ProjectSourceInterface;
+use Kazaminosuke\ModManager\Enums\InstalledUpdateStatus;
+use Kazaminosuke\ModManager\Enums\ProjectOperation;
 use Kazaminosuke\ModManager\Enums\ProjectSourceKey;
 use Kazaminosuke\ModManager\Enums\ProjectType;
 use Kazaminosuke\ModManager\Filament\Server\Pages\ModManagerPage;
+use Kazaminosuke\ModManager\Repositories\InstalledMetadataRepository;
 use Kazaminosuke\ModManager\Repositories\ServerModManagerSettingRepository;
 use Kazaminosuke\ModManager\Services\InstalledOperationManager;
 use Kazaminosuke\ModManager\Services\InstalledProjectService;
@@ -22,11 +30,14 @@ use Kazaminosuke\ModManager\Support\InstalledMetadataReadResult;
 use Kazaminosuke\ModManager\Support\InstalledMetadataReadStatus;
 use Kazaminosuke\ModManager\Support\InstalledOperationState;
 use Kazaminosuke\ModManager\Support\InstalledScanResult;
+use Kazaminosuke\ModManager\Support\ProjectSourceRegistry;
 use Kazaminosuke\ModManager\Support\ServerModManagerSettings;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\Url;
 use Mockery;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
+use Psr\Log\LoggerInterface;
 use ReflectionProperty;
 
 final class TestableModManagerPage extends ModManagerPage
@@ -34,6 +45,8 @@ final class TestableModManagerPage extends ModManagerPage
     public bool $returnNullInstalledOperationForTest = false;
 
     public int $installedScanRefreshesForTest = 0;
+
+    public ?bool $mayUpdateForTest = null;
 
     /** @param array<int, ProjectSourceInterface> $sources */
     public function __construct(private readonly array $sources = []) {}
@@ -100,7 +113,7 @@ final class TestableModManagerPage extends ModManagerPage
         return $this->shouldSkipInstalledOperationPollRender($previousOperation, $state);
     }
 
-    public function displayProjectFolderForTest(Server $server, DaemonFileRepository $fileRepository, ProjectType $type): string
+    public function displayProjectFolderForTest(Server $server, DaemonFileRepository $fileRepository, ProjectType $type): ?string
     {
         return $this->getDisplayProjectFolder($server, $fileRepository, $type);
     }
@@ -124,6 +137,22 @@ final class TestableModManagerPage extends ModManagerPage
     public function formatExternalProjectDateForTest(mixed $value): string
     {
         return $this->formatExternalProjectDate($value);
+    }
+
+    protected function canManageCurrentProjectOperation(ProjectOperation $operation): bool
+    {
+        return $operation === ProjectOperation::Update && $this->mayUpdateForTest !== null
+            ? $this->mayUpdateForTest
+            : parent::canManageCurrentProjectOperation($operation);
+    }
+
+    /** @param array<string, mixed> $record */
+    public function availableUpdateDescriptionForTest(array $record): ?string
+    {
+        $this->mayUpdateForTest = true;
+        $this->updateStatusByKey['modrinth:project'] = InstalledUpdateStatus::Available;
+
+        return $this->projectRowDescription(['project_id' => 'project'] + $record);
     }
 
     public function truncateProjectDescriptionForTest(string $value): string
@@ -176,6 +205,12 @@ final class TestableModManagerPage extends ModManagerPage
     public int $flushCachedTableRecordsCallsForTest = 0;
 
     public ?string $peekedEnrichmentSignatureForTest = null;
+
+    /** @param array<string, mixed> $record */
+    public function uninstallFilenameForTest(Server $server, DaemonFileRepository $files, array $record): string
+    {
+        return $this->getUninstallTarget($server, $files, ProjectType::Plugin, ProjectSourceKey::GitHubReleases, $record)['filename'];
+    }
 
     public function currentInstalledModForOperationForTest(Server $server, DaemonFileRepository $files, ProjectType $type, string $projectId, ProjectSourceKey $source): ?array
     {
@@ -299,6 +334,289 @@ class ModManagerPagePayloadTest extends TestCase
             'custom-world/datapacks',
             $page->displayProjectFolderForTest(new Server(), $fileRepository, ProjectType::Datapack),
         );
+    }
+
+    public function test_datapack_header_handles_unavailable_world_and_uninstall_stops_before_delete(): void
+    {
+        $previousContainer = Container::getInstance();
+        $previousFacadeApplication = Facade::getFacadeApplication();
+        $container = new Container();
+        $metadata = Mockery::mock(InstalledMetadataRepository::class);
+        $metadata->shouldNotReceive('read');
+        $service = new InstalledProjectService(Mockery::mock(ProjectSourceRegistry::class), $metadata);
+        $server = new Server();
+        $files = Mockery::mock(DaemonFileRepository::class);
+        $files->shouldNotReceive('deleteFiles');
+        $files->shouldReceive('setServer')->with($server)->twice()->andReturnSelf();
+        $httpFailure = new RequestException(
+            new \Illuminate\Http\Client\Response(new Response(503)),
+        );
+        $files->shouldReceive('getContent')->with('server.properties')->twice()->andThrow($httpFailure);
+        $handler = Mockery::mock(ExceptionHandler::class);
+        $handler->shouldReceive('report')->with(Mockery::on(fn (\Exception $error): bool => $error->getPrevious() === $httpFailure))->once();
+        $container->instance(InstalledProjectService::class, $service);
+        $container->instance(ExceptionHandler::class, $handler);
+        Container::setInstance($container);
+        Facade::setFacadeApplication($container);
+
+        try {
+            $page = new TestableModManagerPage();
+            self::assertNull($page->displayProjectFolderForTest($server, $files, ProjectType::Datapack));
+            self::assertNull($page->displayProjectFolderForTest($server, $files, ProjectType::Datapack));
+
+            $this->expectExceptionMessage('Unable to verify installed project metadata');
+            $uninstall = new \ReflectionMethod(ModManagerPage::class, 'performUninstall');
+            $uninstall->invoke($page, $server, $files, ['untracked' => true, 'title' => 'test.zip'], ProjectType::Datapack);
+        } finally {
+            Facade::clearResolvedInstance(InstalledProjectService::class);
+            Container::setInstance($previousContainer);
+            Facade::setFacadeApplication($previousFacadeApplication);
+        }
+    }
+
+    #[TestWith([[['name' => 'Example.jar', 'file' => true]], false])]
+    #[TestWith([[['name' => 'example.jar', 'file' => false, 'directory' => true]], false])]
+    #[TestWith([[['name' => 'example.jar', 'file' => true, 'symlink' => true]], false])]
+    #[TestWith([[['name' => 'example.jar', 'file' => false]], false])]
+    #[TestWith([[['name' => 'example.jar', 'file' => true, 'mode' => 'prw-------']], false])]
+    #[TestWith([[['name' => 'example.jar', 'file' => true, 'size' => 11]], false])]
+    #[TestWith([[['name' => 'example.jar', 'file' => true, 'size' => 10, 'modified' => 'old', 'created' => 'new-change']], false])]
+    #[TestWith([[], true])]
+    public function test_uninstall_never_sends_delete_for_a_changed_or_missing_archive(array $listing, bool $absent): void
+    {
+        $previousContainer = Container::getInstance();
+        $previousFacade = Facade::getFacadeApplication();
+        $container = new Container();
+        $service = Mockery::mock(InstalledProjectService::class);
+        $server = new Server();
+        $files = Mockery::mock(DaemonFileRepository::class);
+        $files->shouldReceive('setServer')->with($server)->andReturnSelf();
+        $files->shouldReceive('getDirectory')->with('plugins')->andReturn($listing);
+        $files->shouldNotReceive('deleteFiles');
+        if ($absent) {
+            $service->shouldReceive('removeModMetadata')->once()->andReturn(true);
+            $service->shouldReceive('applyFileChangeToScanResult')->once()->with($server, ProjectType::Plugin, null, 'example.jar', false, null);
+        } else {
+            $service->shouldNotReceive('removeModMetadata');
+            $service->shouldNotReceive('applyFileChangeToScanResult');
+        }
+        $service->shouldNotReceive('captureManagedArchiveChange');
+        $service->shouldReceive('getProjectFolder')->andReturn('plugins');
+        $original = ['source' => 'modrinth', 'project_id' => 'example', 'project_slug' => 'example',
+            'project_title' => 'Example', 'filename' => 'example.jar', 'version_id' => 'v1',
+            'version_number' => '1.0', 'installed_at' => '2026-07-01T00:00:00Z',
+            'file_signature' => ['size' => 10, 'modified_at' => 'old', 'changed_at' => 'old-change']];
+        $document = InstalledMetadataDocument::empty()->withInstalledMods([$original]);
+        $service->shouldReceive('getInstalledMetadataReadResult')->andReturn(
+            new InstalledMetadataReadResult($document, InstalledMetadataReadStatus::Current),
+        );
+        $container->instance(InstalledProjectService::class, $service);
+        Container::setInstance($container);
+        Facade::setFacadeApplication($container);
+
+        try {
+            if (!$absent) {
+                $this->expectExceptionMessage('Rescan installed files before uninstalling.');
+            }
+            $page = new TestableModManagerPage();
+            $page->returnNullInstalledOperationForTest = true;
+            $unknownFiles = new ReflectionProperty(ModManagerPage::class, 'unknownFiles');
+            $unknownFiles->setValue($page, ['example.jar', 'other.jar']);
+            (new \ReflectionMethod(ModManagerPage::class, 'performUninstall'))->invoke(
+                $page, $server, $files, ['project_id' => 'example', 'source' => 'modrinth'], ProjectType::Plugin,
+            );
+            self::assertSame(['other.jar'], $unknownFiles->getValue($page));
+        } finally {
+            Facade::clearResolvedInstance(InstalledProjectService::class);
+            Container::setInstance($previousContainer);
+            Facade::setFacadeApplication($previousFacade);
+        }
+    }
+
+    #[TestWith(['[]', true])]
+    #[TestWith(['[{"name":"Example.jar","file":true}]', false])]
+    #[TestWith(['[{"name":"example.jar","file":true,"size":99}]', false])]
+    #[TestWith(['[{"file":true}]', false])]
+    #[TestWith(['{}', false])]
+    #[TestWith(['{"result":[]}', false])]
+    #[TestWith(['[', false])]
+    #[TestWith(['[]', false, 500])]
+    #[TestWith([null, false])]
+    public function test_uninstall_reconciles_only_after_confirming_absence(?string $body, bool $absent, int $status = 200): void
+    {
+        $previousContainer = Container::getInstance();
+        $previousFacade = Facade::getFacadeApplication();
+        $container = new Container();
+        $service = Mockery::mock(InstalledProjectService::class);
+        $server = new Server();
+        $files = Mockery::mock(DaemonFileRepository::class);
+        $files->shouldReceive('setServer')->with($server)->andReturnSelf();
+        $lost = new ConnectionException('Lost deletion acknowledgement');
+        $listing = [['name' => 'example.jar', 'file' => true]];
+        $files->shouldReceive('getDirectory')->with('plugins')->once()->ordered()->andReturn($listing);
+        $files->shouldReceive('deleteFiles')->once()->ordered()->with('/', ['plugins/example.jar'])->andThrow($lost);
+        $server->uuid = 'server-test';
+        $recheck = $files->shouldReceive('getHttpClient')->withNoArgs()->once()->ordered();
+        if ($body === null) {
+            $recheck->andThrow(new \RuntimeException('Listing unavailable'));
+        } else {
+            $http = new Factory();
+            $http->preventStrayRequests();
+            $http->fake(['https://wings.invalid/api/servers/server-test/files/list-directory?directory=plugins' => $http->response($body, $status, ['Content-Type' => 'application/json'])]);
+            $recheck->andReturn($http->baseUrl('https://wings.invalid'));
+        }
+        $verify = static fn (): ?string => 'verified';
+        $service->shouldReceive('captureManagedArchiveChange')->once()->with($server, $files, ProjectType::Plugin, 'plugins', $listing)->andReturn($verify);
+        if ($absent) {
+            $service->shouldReceive('removeModMetadata')->once()->with($server, $files, 'example', ProjectType::Plugin, ProjectSourceKey::Modrinth)->andReturn(true);
+            $service->shouldReceive('applyFileChangeToScanResult')->once()->with($server, ProjectType::Plugin, null, 'example.jar', false, null);
+        } else {
+            $service->shouldNotReceive('removeModMetadata');
+            $service->shouldNotReceive('applyFileChangeToScanResult');
+        }
+        $service->shouldReceive('getProjectFolder')->andReturn('plugins');
+        $installed = ['source' => 'modrinth', 'project_id' => 'example', 'project_slug' => 'example',
+            'project_title' => 'Example', 'filename' => 'example.jar', 'version_id' => 'v1',
+            'version_number' => '1.0', 'installed_at' => '2026-07-01T00:00:00Z',
+            'file_signature' => ['size' => 10, 'modified_at' => 'old', 'changed_at' => 'old-change']];
+        $document = InstalledMetadataDocument::empty()->withInstalledMods([$installed]);
+        $service->shouldReceive('getInstalledMetadataReadResult')->andReturn(
+            new InstalledMetadataReadResult($document, InstalledMetadataReadStatus::Current),
+        );
+        $container->instance(InstalledProjectService::class, $service);
+        Container::setInstance($container);
+        Facade::setFacadeApplication($container);
+
+        try {
+            $page = new TestableModManagerPage();
+            $page->returnNullInstalledOperationForTest = true;
+            $statuses = new ReflectionProperty(ModManagerPage::class, 'updateStatusByKey');
+            $versions = new ReflectionProperty(ModManagerPage::class, 'latestVersionsCache');
+            $statuses->setValue($page, ['modrinth:example' => InstalledUpdateStatus::Checking, 'hangar:example' => InstalledUpdateStatus::Checking]);
+            $versions->setValue($page, ['modrinth:example' => ['id' => 'v2'], 'hangar:example' => ['id' => 'v3']]);
+
+            try {
+                (new \ReflectionMethod(ModManagerPage::class, 'performUninstall'))->invoke(
+                    $page, $server, $files, ['project_id' => 'example', 'source' => 'modrinth'], ProjectType::Plugin,
+                );
+            } catch (ConnectionException $failure) {
+                self::assertFalse($absent);
+                self::assertSame($lost, $failure);
+
+                return;
+            }
+            self::assertTrue($absent);
+            self::assertSame(['hangar:example' => InstalledUpdateStatus::Checking], $statuses->getValue($page));
+            self::assertSame(['hangar:example' => ['id' => 'v3']], $versions->getValue($page));
+        } finally {
+            Facade::clearResolvedInstance(InstalledProjectService::class);
+            Container::setInstance($previousContainer);
+            Facade::setFacadeApplication($previousFacade);
+        }
+
+    }
+
+    public function test_uninstall_forgets_only_the_deleted_projects_update_status(): void
+    {
+        $previousContainer = Container::getInstance();
+        $previousFacade = Facade::getFacadeApplication();
+        $container = new Container();
+        $service = Mockery::mock(InstalledProjectService::class);
+        $server = new Server();
+        $files = Mockery::mock(DaemonFileRepository::class);
+        $files->shouldReceive('setServer')->with($server)->andReturnSelf();
+        $files->shouldReceive('getDirectory')->with('plugins')->andReturn([['name' => 'example.jar', 'file' => true]]);
+        $files->shouldReceive('deleteFiles')->once()->with('/', ['plugins/example.jar'])->andReturn(new \Illuminate\Http\Client\Response(new Response(204)));
+        $service->shouldReceive('removeModMetadata')->once()->with($server, $files, 'example', ProjectType::Plugin, ProjectSourceKey::Modrinth)->andReturn(true);
+        $verify = static fn (): ?string => 'verified';
+        $service->shouldReceive('captureManagedArchiveChange')->once()->with($server, $files, ProjectType::Plugin, 'plugins', [['name' => 'example.jar', 'file' => true]])->andReturn($verify);
+        $service->shouldReceive('applyFileChangeToScanResult')->once()->with($server, ProjectType::Plugin, null, 'example.jar', false, $verify);
+        $service->shouldReceive('getProjectFolder')->andReturn('plugins');
+        $installed = ['source' => 'modrinth', 'project_id' => 'example', 'project_slug' => 'example',
+            'project_title' => 'Example', 'filename' => 'example.jar', 'version_id' => 'v1',
+            'version_number' => '1.0', 'installed_at' => '2026-07-01T00:00:00Z',
+            'file_signature' => ['size' => 10, 'modified_at' => 'old', 'changed_at' => 'old-change']];
+        $document = InstalledMetadataDocument::empty()->withInstalledMods([$installed]);
+        $service->shouldReceive('getInstalledMetadataReadResult')->andReturn(
+            new InstalledMetadataReadResult($document, InstalledMetadataReadStatus::Current),
+        );
+        $container->instance(InstalledProjectService::class, $service);
+        Container::setInstance($container);
+        Facade::setFacadeApplication($container);
+
+        try {
+            $page = new TestableModManagerPage();
+            $page->returnNullInstalledOperationForTest = true;
+            $statuses = new ReflectionProperty(ModManagerPage::class, 'updateStatusByKey');
+            $versions = new ReflectionProperty(ModManagerPage::class, 'latestVersionsCache');
+            $statuses->setValue($page, ['modrinth:example' => InstalledUpdateStatus::Checking, 'hangar:example' => InstalledUpdateStatus::Checking]);
+            $versions->setValue($page, ['modrinth:example' => ['id' => 'v2'], 'hangar:example' => ['id' => 'v3']]);
+
+            (new \ReflectionMethod(ModManagerPage::class, 'performUninstall'))->invoke(
+                $page, $server, $files, ['project_id' => 'example', 'source' => 'modrinth'], ProjectType::Plugin,
+            );
+            self::assertSame(['hangar:example' => InstalledUpdateStatus::Checking], $statuses->getValue($page));
+            self::assertSame(['hangar:example' => ['id' => 'v3']], $versions->getValue($page));
+        } finally {
+            Facade::clearResolvedInstance(InstalledProjectService::class);
+            Container::setInstance($previousContainer);
+            Facade::setFacadeApplication($previousFacade);
+        }
+    }
+
+    public function test_uninstall_retries_only_metadata_and_reports_persistent_failure(): void
+    {
+        foreach ([true, false] as $retrySucceeded) {
+            $previousContainer = Container::getInstance();
+            $previousFacade = Facade::getFacadeApplication();
+            $container = new Container();
+            $service = Mockery::mock(InstalledProjectService::class);
+            $server = new Server();
+            $files = Mockery::mock(DaemonFileRepository::class);
+            $files->shouldReceive('setServer')->with($server)->andReturnSelf();
+            $files->shouldReceive('getDirectory')->with('plugins')->andReturn([
+                ['name' => 'example.jar', 'file' => true],
+            ]);
+            $files->shouldReceive('deleteFiles')->once()->with('/', ['plugins/example.jar'])
+                ->andReturn(new \Illuminate\Http\Client\Response(new Response(204)));
+            $service->shouldReceive('removeModMetadata')->twice()->andReturn(false, $retrySucceeded);
+            $verify = static fn (): ?string => 'verified';
+            $service->shouldReceive('captureManagedArchiveChange')->once()->andReturn($verify);
+            $service->shouldReceive('applyFileChangeToScanResult')->once()->with($server, ProjectType::Plugin, null, 'example.jar', false, $retrySucceeded ? $verify : null);
+            $logger = Mockery::mock(LoggerInterface::class);
+            $logger->shouldReceive('warning')->times($retrySucceeded ? 0 : 1);
+            $container->instance('log', $logger);
+            $service->shouldReceive('getProjectFolder')->andReturn('plugins');
+            $original = ['source' => 'modrinth', 'project_id' => 'example', 'project_slug' => 'example',
+                'project_title' => 'Example', 'filename' => 'example.jar', 'version_id' => 'v1',
+                'version_number' => '1.0', 'installed_at' => '2026-07-01T00:00:00Z'];
+            $document = InstalledMetadataDocument::empty()->withInstalledMods([$original]);
+            $service->shouldReceive('getInstalledMetadataReadResult')->andReturn(
+                new InstalledMetadataReadResult($document, InstalledMetadataReadStatus::Current),
+            );
+            $container->instance(InstalledProjectService::class, $service);
+            Container::setInstance($container);
+            Facade::setFacadeApplication($container);
+
+            try {
+                $page = new TestableModManagerPage();
+                $page->returnNullInstalledOperationForTest = true;
+                try {
+                    (new \ReflectionMethod(ModManagerPage::class, 'performUninstall'))->invoke(
+                        $page, $server, $files, ['project_id' => 'example', 'source' => 'modrinth'], ProjectType::Plugin,
+                    );
+                    self::assertTrue($retrySucceeded, 'A partial uninstall must not report success.');
+                } catch (\Exception $error) {
+                    self::assertFalse($retrySucceeded);
+                    self::assertStringContainsString('The archive was removed, but its installed metadata could not be saved.', $error->getMessage());
+                }
+            } finally {
+                Facade::clearResolvedInstance(InstalledProjectService::class);
+                Facade::clearResolvedInstance('log');
+                Container::setInstance($previousContainer);
+                Facade::setFacadeApplication($previousFacade);
+            }
+        }
     }
 
     public function test_cached_installed_tab_badge_reads_current_scan_count(): void
@@ -577,6 +895,14 @@ class ModManagerPagePayloadTest extends TestCase
         self::assertNotSame('', $page->formatExternalProjectDateForTest('2026-08-01T00:00:00Z'));
     }
 
+    public function test_update_icon_does_not_duplicate_version_text_in_project_description(): void
+    {
+        $page = new TestableModManagerPage();
+
+        self::assertSame('Project summary', $page->availableUpdateDescriptionForTest(['description' => 'Project summary']));
+        self::assertNull($page->availableUpdateDescriptionForTest([]));
+    }
+
     public function test_installed_search_and_description_helpers_are_unicode_safe(): void
     {
         $page = new TestableModManagerPage();
@@ -625,6 +951,50 @@ class ModManagerPagePayloadTest extends TestCase
             );
 
             self::assertSame('old.jar', $installed['filename']);
+        } finally {
+            Facade::clearResolvedInstance(InstalledProjectService::class);
+            Container::setInstance($previousContainer);
+            Facade::setFacadeApplication($previousFacadeApplication);
+        }
+    }
+
+    public function test_uninstall_resolves_current_archive_and_protects_newly_tracked_files(): void
+    {
+        $previousContainer = Container::getInstance();
+        $previousFacadeApplication = Facade::getFacadeApplication();
+        $container = new Container();
+        $service = Mockery::mock(InstalledProjectService::class);
+        $server = new Server();
+        $files = Mockery::mock(DaemonFileRepository::class);
+        $document = InstalledMetadataDocument::fromArray(['schema_version' => 2, 'installed_mods' => [[
+            'project_id' => 'project',
+            'project_slug' => 'project',
+            'project_title' => 'Project',
+            'version_id' => 'new',
+            'version_number' => '2.0.0',
+            'filename' => 'New.jar',
+            'installed_at' => '2026-08-01T00:00:00Z',
+            'source' => ProjectSourceKey::GitHubReleases->value,
+        ]]]);
+        self::assertNotNull($document);
+        $service->shouldReceive('getInstalledMetadataReadResult')
+            ->times(3)
+            ->with($server, $files, ProjectType::Plugin)
+            ->andReturn(new InstalledMetadataReadResult($document, InstalledMetadataReadStatus::Current));
+        $container->instance(InstalledProjectService::class, $service);
+        Container::setInstance($container);
+        Facade::setFacadeApplication($container);
+
+        try {
+            $page = new TestableModManagerPage();
+            self::assertSame('New.jar', $page->uninstallFilenameForTest($server, $files, [
+                'project_id' => 'project', 'filename' => 'old.jar',
+            ]));
+            self::assertSame('Custom.jar', $page->uninstallFilenameForTest($server, $files, [
+                'title' => 'Custom.jar', 'untracked' => true,
+            ]));
+            $this->expectExceptionMessage('This file is now tracked.');
+            $page->uninstallFilenameForTest($server, $files, ['title' => 'New.jar', 'untracked' => true]);
         } finally {
             Facade::clearResolvedInstance(InstalledProjectService::class);
             Container::setInstance($previousContainer);
@@ -771,7 +1141,7 @@ class ModManagerPagePayloadTest extends TestCase
 
         $page->markOperationHandledForTest($failed);
 
-        self::assertSame($failed->operation.':'.$failed->finishedAt, $page->handledInstalledOperation);
+        self::assertSame($failed->operation.':'.$failed->terminalReceipt(), $page->handledInstalledOperation);
         self::assertFalse($page->pollInstalledOperations);
         self::assertFalse($page->shouldPollForTest($failed));
     }
@@ -784,7 +1154,7 @@ class ModManagerPagePayloadTest extends TestCase
         $page->installedEnrichmentSignature = 'same-payload';
         $page->peekedEnrichmentSignatureForTest = 'same-payload';
 
-        $page->pollEnrichment();
+        $this->isolatedEnrichmentPoll($page);
 
         self::assertSame(1, $page->pollEnrichmentSkipRenderCallsForTest);
         self::assertSame(0, $page->flushCachedTableRecordsCallsForTest);
@@ -815,7 +1185,7 @@ class ModManagerPagePayloadTest extends TestCase
         $page->installedEnrichmentSignature = 'same-payload';
         $page->peekedEnrichmentSignatureForTest = 'same-payload';
 
-        $page->pollEnrichment();
+        $this->isolatedEnrichmentPoll($page);
 
         self::assertSame(1, $page->pollEnrichmentSkipRenderCallsForTest);
         self::assertSame(0, $page->flushCachedTableRecordsCallsForTest);
@@ -966,6 +1336,55 @@ class ModManagerPagePayloadTest extends TestCase
         self::assertSame([], $page->catalogPagesToWarmForTest(false));
     }
 
+    public function test_directory_poll_only_skips_the_matching_components_unbundled_render(): void
+    {
+        $poll = ['method' => 'pollInstalledChanges', 'params' => []];
+        $action = ['method' => 'loadTable', 'params' => []];
+        $component = static fn (string $id, array $calls, array $updates = []): array => [
+            'snapshot' => json_encode(['memo' => ['id' => $id]], JSON_THROW_ON_ERROR),
+            'calls' => $calls,
+            'updates' => $updates,
+        ];
+        foreach ([
+            'isolated' => [[$component('pmm', [$poll])], 1],
+            'wrong component first' => [[$component('other', [$poll]), $component('pmm', [$poll, $action])], 0],
+            'unrelated component first' => [[$component('other', [$action]), $component('pmm', [$poll])], 1],
+            'same component an action' => [[$component('pmm', [$poll, $action])], 0],
+            'same component model update' => [[$component('pmm', [$poll], ['tableSearch' => 'sodium'])], 0],
+            'malformed snapshot' => [[['snapshot' => '{', 'calls' => [$poll], 'updates' => []]], 0],
+        ] as $description => [$components, $count]) {
+            $page = new TestableModManagerPage();
+            $page->setId('pmm');
+            $page->pollInstalledOperations = true; // This directory poll is a no-op.
+            $this->withPollRequest($components, fn () => $page->pollInstalledChanges());
+
+            self::assertSame($count, $page->pollEnrichmentSkipRenderCallsForTest, $description);
+        }
+    }
+
+    private function withPollRequest(array $components, callable $callback): void
+    {
+        $previous = Container::getInstance();
+        $container = new Container();
+        $container->instance('request', Request::create('/livewire/update', 'POST', ['components' => $components]));
+        Container::setInstance($container);
+        try {
+            $callback();
+        } finally {
+            Container::setInstance($previous);
+        }
+    }
+
+    private function isolatedEnrichmentPoll(TestableModManagerPage $page): void
+    {
+        $page->setId('pmm');
+        $this->withPollRequest([[
+            'snapshot' => json_encode(['memo' => ['id' => 'pmm']], JSON_THROW_ON_ERROR),
+            'updates' => [],
+            'calls' => [['method' => 'pollEnrichment', 'params' => []]],
+        ]], fn () => $page->pollEnrichment());
+    }
+
     public function test_profiler_is_not_published_for_enrichment_polls(): void
     {
         $previousContainer = Container::getInstance();
@@ -1067,13 +1486,13 @@ class ModManagerPagePayloadTest extends TestCase
 
         // While signature is unchanged during cooldown, pollEnrichment skips re-render.
         $page->peekedEnrichmentSignatureForTest = 'cooldown-sig';
-        $page->pollEnrichment();
+        $this->isolatedEnrichmentPoll($page);
         self::assertSame(1, $page->pollEnrichmentSkipRenderCallsForTest);
         self::assertSame(0, $page->flushCachedTableRecordsCallsForTest);
 
         // Once cooldown expires or metadata arrives, signature changes and table records flush.
         $page->peekedEnrichmentSignatureForTest = 'recovered-sig';
-        $page->pollEnrichment();
+        $this->isolatedEnrichmentPoll($page);
         self::assertSame(1, $page->pollEnrichmentSkipRenderCallsForTest);
         self::assertSame(1, $page->flushCachedTableRecordsCallsForTest);
         self::assertSame('recovered-sig', $page->installedEnrichmentSignature);
