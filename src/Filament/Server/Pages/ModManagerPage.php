@@ -2186,6 +2186,24 @@ class ModManagerPage extends Page implements HasTable
         return trim($transition.' '.$risk.' '.$added);
     }
 
+    /**
+     * One line of the bulk update's Calcite review. Only the scalar fields
+     * go to the translator: a review also carries lists (added
+     * capabilities, dependency steps) that it cannot substitute.
+     *
+     * @param array<string, mixed> $review
+     */
+    protected function calciteBulkReviewItem(array $review): string
+    {
+        return trans('pelican-mod-manager::strings.version.calcite_bulk_item', [
+            'title' => (string) ($review['title'] ?? $review['project_id'] ?? ''),
+            'project_id' => (string) ($review['project_id'] ?? ''),
+            'current' => (string) ($review['current'] ?? trans('pelican-mod-manager::strings.page.unknown')),
+            'target' => (string) ($review['target'] ?? ''),
+            'risk' => $this->calciteReviewDescription($review),
+        ]);
+    }
+
     private function notifyManualVersionReviewChanged(): void
     {
         $this->forgetInstalledModsMetadata();
@@ -5280,10 +5298,7 @@ class ModManagerPage extends Page implements HasTable
                         ->label(trans('pelican-mod-manager::strings.version.calcite_bulk_risks'))
                         ->listWithLineBreaks()
                         ->bulleted()
-                        ->state(fn (): array => array_map(fn (array $review): string => trans(
-                            'pelican-mod-manager::strings.version.calcite_bulk_item',
-                            $review + ['risk' => $this->calciteReviewDescription($review)],
-                        ), $this->bulkCalciteReview)),
+                        ->state(fn (): array => array_map($this->calciteBulkReviewItem(...), $this->bulkCalciteReview)),
                 ])
                 ->action(function () use ($server, $type) {
                     $this->authorizeProjectOperation($server, ProjectOperation::Update);
