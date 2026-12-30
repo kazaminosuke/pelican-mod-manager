@@ -220,6 +220,7 @@ return [
         'resolved_by_signature' => '既知のegg(変数による判定)',
         'resolved_by_heuristic' => '自動推定',
         'resolved_by_manual' => '手動設定',
+        'resolved_by_server_jar' => 'サーバーJAR(MCJars)',
         'resolved_by_none' => '未検出',
     ],
 

@@ -220,6 +220,7 @@ return [
         'resolved_by_signature' => 'known egg (by variables)',
         'resolved_by_heuristic' => 'automatic guess',
         'resolved_by_manual' => 'manual configuration',
+        'resolved_by_server_jar' => 'server JAR (MCJars)',
         'resolved_by_none' => 'not detected',
     ],
 
