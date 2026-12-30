@@ -16,6 +16,7 @@ return [
         'restart_required' => 'Starte den Server neu, um Calcite-Pluginänderungen anzuwenden.',
         'settings_saved' => 'Calcite-Einstellungen gespeichert',
         'settings_failed' => 'Die Calcite-Einstellungen konnten nicht geprüft werden.',
+        'settings_save_failed' => 'Calcite-Einstellungen konnten nicht gespeichert werden',
         'none' => 'Keine',
         'added_capabilities' => 'Neu angeforderte Rechte: :capabilities.',
         'wasm_wildcard' => 'Der serverweite WASM-Platzhalter ist aktiv.',

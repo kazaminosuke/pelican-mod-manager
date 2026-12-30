@@ -3843,10 +3843,15 @@ class ModManagerPage extends Page implements HasTable
                             CheckboxList::make('grant')
                                 ->label(trans('pelican-mod-manager::strings.calcite.grant_capabilities'))
                                 ->options(fn (): array => array_combine($requested(), $requested()))
+                                ->live()
+                                // A capability is either granted or denied, never both.
+                                ->disableOptionWhen(fn (string $value, Get $get): bool => in_array($value, (array) $get('deny'), true))
                                 ->columns(2),
                             CheckboxList::make('deny')
                                 ->label(trans('pelican-mod-manager::strings.calcite.deny_capabilities'))
                                 ->options(fn (): array => array_combine($requested(), $requested()))
+                                ->live()
+                                ->disableOptionWhen(fn (string $value, Get $get): bool => in_array($value, (array) $get('grant'), true))
                                 ->columns(2),
                             TextEntry::make('restart_notice')
                                 ->hiddenLabel()
@@ -3890,8 +3895,17 @@ class ModManagerPage extends Page implements HasTable
                                 }, InstalledOperationLease::FOREGROUND_WAIT_SECONDS);
                             Notification::make()->title(trans('pelican-mod-manager::strings.calcite.settings_saved'))
                                 ->body(trans('pelican-mod-manager::strings.calcite.restart_required'))->success()->send();
-                        } catch (Exception $exception) {
+                        } catch (InstalledOperationBusyException $exception) {
                             $this->notifyProjectOperationFailure($exception, 'install_failed', $record);
+                        } catch (Exception $exception) {
+                            // Saving settings is not an install: say what failed, and why
+                            // when the reason is one of the checks above.
+                            report($exception);
+                            Notification::make()
+                                ->title(trans('pelican-mod-manager::strings.calcite.settings_save_failed'))
+                                ->body($exception instanceof RuntimeException ? $exception->getMessage() : null)
+                                ->danger()
+                                ->send();
                         } finally {
                             unset($this->calciteSettingsReviews[$id]);
                         }

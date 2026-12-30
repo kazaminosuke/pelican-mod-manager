@@ -16,6 +16,7 @@ return [
         'restart_required' => 'Calcite プラグインの変更を反映するにはサーバーを再起動してください。',
         'settings_saved' => 'Calcite 設定を保存しました',
         'settings_failed' => 'Calcite の設定を確認できませんでした。',
+        'settings_save_failed' => 'Calcite 設定を保存できませんでした',
         'none' => 'なし',
         'added_capabilities' => '新しく要求する権限は :capabilities です。',
         'wasm_wildcard' => 'サーバー全体の WASM ワイルドカードが有効です。',

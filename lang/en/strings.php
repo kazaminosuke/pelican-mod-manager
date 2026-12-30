@@ -16,6 +16,7 @@ return [
         'restart_required' => 'Restart the server to apply Calcite plugin changes.',
         'settings_saved' => 'Calcite settings saved',
         'settings_failed' => 'Calcite settings could not be reviewed.',
+        'settings_save_failed' => 'Calcite settings could not be saved',
         'none' => 'None',
         'added_capabilities' => 'New requested capabilities: :capabilities.',
         'wasm_wildcard' => 'The server-wide WASM wildcard is active.',
